@@ -46,11 +46,38 @@ def _requirements(rctx):
     listed = text[start:text.index("]", start)].split('"')[1::2]
     return ["@@%s//%s" % (hub.repo_name, label.partition("//")[2]) for label in listed]
 
+#: fsla_devtools' source as a package of the repository: each file a link at its path, never a BUILD file (its directories
+#: hold packages of this module's own graph, which a consumer does not load)
+_DEVTOOLS_BUILD = """
+filegroup(name = "devtools_package", srcs = glob(["fsla_devtools/**"]), visibility = ["//visibility:public"])
+"""
+
+def _link_devtools(rctx):
+    """fsla_devtools from this module's own source -- the pinned commit's, or the machine's checkout overriding it --
+    linked file by file into this repository and watched, so an edit there is the environment's."""
+    source = rctx.path(Label("//:pyproject.toml")).dirname.get_child("fsla_devtools")
+    rctx.watch_tree(source)
+    pending = [(source, "fsla_devtools")]
+    for _ in range(10000):
+        if not pending:
+            return
+        directory, at = pending.pop()
+        for entry in directory.readdir():
+            if entry.basename in ("BUILD.bazel", "__pycache__"):
+                continue
+            if entry.is_dir:
+                pending.append((entry, at + "/" + entry.basename))
+            else:
+                rctx.symlink(entry, at + "/" + entry.basename)
+    fail("fsla_devtools' source is deeper than the walk")
+
 def _python_impl(rctx):
     packages = [str(p) for p in rctx.attr.packages]
+    devtools = ""
     if rctx.attr.devtools:
-        #: fsla_devtools from this module's own source -- the pinned commit's, or the machine's checkout overriding it
-        packages.insert(0, str(Label("//:package")))
+        _link_devtools(rctx)
+        packages.insert(0, ":devtools_package")
+        devtools = _DEVTOOLS_BUILD
     venv = _VENV_BUILD.format(
         lock = json.encode(str(rctx.attr.lock)),
         #: the interpreter's version, from its runtime repository's name (`python_3_11_x86_64-unknown-linux-gnu`)
@@ -63,7 +90,7 @@ def _python_impl(rctx):
     rctx.file("BUILD.bazel", "load(%s, \"interpreter\")\n" % json.encode(str(Label("//bazel/private/python:interpreter.bzl"))) +
                              "load(%s, \"py_environment\")\n" % json.encode(str(Label("//bazel/private/python:environment.bzl"))) +
                              build_text(rctx, _PYTHON_BUILD) + _INTERPRETER_BUILD.format(runtime = rctx.attr.interpreter.repo_name) +
-                             venv)
+                             venv + devtools)
     return rctx.repo_metadata(reproducible = True)
 
 PYTHON_ATTRS = {

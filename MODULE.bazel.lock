@@ -203,7 +203,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%environment": {
       "general": {
-        "bzlTransitiveDigest": "3pTbZjuFSTmUL//U89V09nL/QahwPzGIJFYKxaRfg+k=",
+        "bzlTransitiveDigest": "U1JX5xog7emZoKkM6iNeIZ30LIoH5abOxzUOsYnU3II=",
         "usagesDigest": "OXmZpBySUOyDRZWVrL13lEMzY+p0CStxnt+c2jPSdGA=",
         "recordedInputs": [
           "REPO_MAPPING:,devtools_pypi rules_python++pip+devtools_pypi",

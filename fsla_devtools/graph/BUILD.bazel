@@ -12,9 +12,3 @@ exports_files([
 
 tree_part()
 
-#: this package's part of fsla-devtools' source package (the root's `:package`, which an environment composes)
-filegroup(
-    name = "package",
-    srcs = glob(["**/*"], exclude = ["BUILD.bazel", "**/__pycache__/**"]),
-    visibility = ["//:__pkg__"],
-)

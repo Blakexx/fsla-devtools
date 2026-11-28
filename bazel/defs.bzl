@@ -3,6 +3,8 @@ is a file of its own under `bazel/private/build/` (the interpreter's under `baze
 nothing. The environment extension is `bazel/extensions.bzl`, its repository rules `bazel/private/repo/`.
 
 - the interpreter an action runs and its inputs (`interpreter`, `python_inputs`): `private/python/interpreter.bzl`
+- the composed environment's provider and the wheels' version transition (`PyEnvironmentInfo`, `at_version`):
+  `private/python/environment.bzl`
 - the environment by label (`VENV_ATTR`, `environment`, `venv_line`): `private/build/common.bzl`
 - a check over the tree (`tree_test`) and a package's part of it (`tree_part`): `private/build/tree.bzl`
 - the checks of the commit (`checkout_test`, `docrefs_test`): `private/build/checkout.bzl`
@@ -49,6 +51,7 @@ load(
 )
 load("//bazel/private/build:tool.bzl", _tool_run = "tool_run", _tool_test = "tool_test")
 load("//bazel/private/build:tree.bzl", _tree_part = "tree_part", _tree_test = "tree_test")
+load("//bazel/private/python:environment.bzl", _PyEnvironmentInfo = "PyEnvironmentInfo", _at_version = "at_version")
 load(
     "//bazel/private/python:interpreter.bzl",
     _PythonStdlibInfo = "PythonStdlibInfo",
@@ -56,7 +59,9 @@ load(
     _python_inputs = "python_inputs",
 )
 
+PyEnvironmentInfo = _PyEnvironmentInfo
 PythonStdlibInfo = _PythonStdlibInfo
+at_version = _at_version
 interpreter = _interpreter
 python_inputs = _python_inputs
 

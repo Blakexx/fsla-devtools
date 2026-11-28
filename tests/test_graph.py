@@ -55,3 +55,5 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("common '--repo_env=FSLA_HOST_DEVICES=[]'", text)
 
 
+if __name__ == "__main__":
+    unittest.main()
