@@ -20,6 +20,33 @@ def row(**fields) -> dict:
     return {"owner": "//:t", "mnemonic": "Action", "argv": [], "env": {}, **fields}
 
 
+class Sandbox(unittest.TestCase):
+    """`--sandbox`: the workspace's rc holds the hermetic sandbox, its mounts are named, its opt-outs are named."""
+
+    RC = "".join(f"build {flag}\n" for flag in hermetic.SANDBOX_FLAGS)
+    ALLOW = {"mounts": {"/bin": "the shell"}, "opt_outs": {"kind:_tier_test": "the locks", "//:docs": "the history"}}
+
+    def test_an_rc_with_the_sandbox_and_named_mounts_passes(self):
+        self.assertEqual(hermetic.sandbox(self.RC + "build --sandbox_add_mount_pair=/bin\n", [], self.ALLOW), [])
+
+    def test_a_missing_flag_is_refused_naming_it(self):
+        found = hermetic.sandbox("build --spawn_strategy=linux-sandbox,local\n", [], self.ALLOW)
+        self.assertEqual(len(found), len(hermetic.SANDBOX_FLAGS) - 1)
+        self.assertTrue(all("the hermetic sandbox is off" in f for f in found))
+
+    def test_an_unnamed_mount_is_refused(self):
+        found = hermetic.sandbox(self.RC + "build --sandbox_add_mount_pair=/etc\n", [], self.ALLOW)
+        self.assertEqual(found, [".bazelrc: mounts /etc into every sandbox, which no `mounts` entry names with why"])
+
+    def test_an_opt_out_is_refused_unless_its_label_or_kind_is_named(self):
+        rows = [row(owner="//:tier", kind="_tier_test", tags=["no-sandbox"]),
+                row(owner="//:docs", kind="_docrefs_test", tags=["external", "local"]),
+                row(owner="//:gen", kind="genrule", tags=["no-sandbox", "manual"])]
+        found = hermetic.sandbox(self.RC, rows, self.ALLOW)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("//:gen (genrule): `no-sandbox`", found[0])
+
+
 class Hermetic(unittest.TestCase):
     def test_a_machine_path_anywhere_in_an_action_is_refused(self):
         for found in (hermetic.actions([row(argv=[f"{HOME}/.cache/store/venvs/k/bin/python3", "x.py"])], ALLOW),

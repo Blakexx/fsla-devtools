@@ -461,7 +461,14 @@ symlink and manifest actions is a finding of its own. It reads the repository ru
 `MODULE.bazel.lock`'s `FILE:` and `ENV:` inputs of every module extension (a module's file, or a variable `environment`
 names); the lockfile records no tool a repository rule runs, so it also reads the Starlark of the workspace's tree and of
 this module for `rctx.which("<tool>")` and `rctx.execute(["<tool>", ...])`, each tool one `tools` names. With `cc`, the
-`.bazelrc` keeps rules_cc from detecting the machine's compiler (`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`).
+`.bazelrc` keeps rules_cc from detecting the machine's compiler (`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`). With `sandbox = True`
+the workspace builds in THE HERMETIC SANDBOX: its own `.bazelrc` (never the front door's, since a bundle builds an old
+commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the hermetic linux-sandbox, no network,
+`--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why (the default
+names Bazel's action path and the C library), and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
+`no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
+`kind:<rule>`. A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
+the checks that run on a store venv wait for the environment composed in the graph.
 
 <a id="the-starlark-layout"></a>**The Starlark layout** (`starlark_layout_test`, `fsla_devtools.starlark_layout`). Bazel keys a fetched
 repository on the file that defines its rule and on everything that file loads, so a repository rule shares its file

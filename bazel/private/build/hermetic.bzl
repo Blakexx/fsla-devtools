@@ -21,12 +21,16 @@ HermeticInfo = provider(
     fields = {"rows": "depset of the row files"},
 )
 
+#: the tags that take a target out of the sandbox, the cache or the remote executor (fsla_devtools.hermetic.OPT_OUTS)
+_OPT_OUTS = ("no-sandbox", "local", "requires-network", "no-remote-exec", "external")
+
 #: the actions whose command line Starlark exposes as None: their content is their output, never a tool's run
 _NO_ARGV = ("SymlinkTree", "SourceSymlinkManifest", "RepoMappingManifest", "RunfilesTree", "Symlink",
             "ExecutableSymlink", "SolibSymlink", "UnresolvedSymlink", "TranslateBuildInfo")
 
-def _row(target, action):
-    row = {"owner": str(target.label), "mnemonic": action.mnemonic, "argv": action.argv or [], "env": action.env or {}}
+def _row(target, action, kind, tags):
+    row = {"owner": str(target.label), "mnemonic": action.mnemonic, "argv": action.argv or [], "env": action.env or {},
+           "kind": kind, "tags": tags}
     if action.argv == None and action.mnemonic not in _NO_ARGV + ("FileWrite", "TemplateExpand"):
         #: an action Starlark cannot read is a finding of its own, never a silent pass
         row["argv"] = ["<no command line exposed to Starlark>"]
@@ -51,7 +55,9 @@ def _hermetic_aspect_impl(target, ctx):
     if target.actions:
         #: one file a target and configuration: a target built in two (a transition's) has two runfiles paths
         rows = ctx.actions.declare_file("%s.%d.hermetic.json" % (target.label.name, hash(ctx.bin_dir.path) & 0xffffffff))
-        ctx.actions.write(rows, json.encode([_row(target, a) for a in target.actions]))
+        #: the target's opt-out tags, which its actions carry as execution requirements and the check reads
+        tags = [t for t in getattr(ctx.rule.attr, "tags", []) if t in _OPT_OUTS]
+        ctx.actions.write(rows, json.encode([_row(target, a, ctx.rule.kind, tags) for a in target.actions]))
         own.append(rows)
     return [HermeticInfo(rows = depset(own, transitive = under))]
 
@@ -66,7 +72,7 @@ _HERMETIC_TEST = """\
 # the hermetic check (fsla_devtools' hermetic_test): the actions under the gate's targets, the lockfile's recorded inputs,
 # the settings and the repository rules' Starlark, against the allowlists
 set -euo pipefail
-{interpreter} --rows {rows} --lock {lock} --bazelrc {bazelrc} --sources {sources} {allowlists}{cc}
+{interpreter} --rows {rows} --lock {lock} --bazelrc {bazelrc} --sources {sources} {allowlists}{cc}{sandbox}
 """
 
 #: the check on an environment's venv, which carries this module's package
@@ -112,6 +118,7 @@ def _hermetic_test_impl(ctx):
         sources = shell.quote(sources_list.short_path),
         allowlists = " ".join(["--allowlist " + shell.quote(f.short_path) for f in allowlists]),
         cc = " --cc" if ctx.attr.cc else "",
+        sandbox = " --sandbox" if ctx.attr.sandbox else "",
     ), is_executable = True)
     files = rows + starlark + env + allowlists + [rows_list, sources_list, ctx.file.lock, ctx.file.bazelrc]
     return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = files).merge(runfiles))]
@@ -126,6 +133,8 @@ _hermetic_test = rule(
         "bazelrc": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's .bazelrc"),
         "sources": attr.label_list(allow_files = True, doc = "the Starlark the repository rules are written in"),
         "cc": attr.bool(doc = "the workspace compiles C++: its one toolchain is the pinned one"),
+        "sandbox": attr.bool(doc = "the workspace builds in the hermetic sandbox: its rc's flags and mounts, and every " +
+                                   "opt-out tag, are checked against the allowlists"),
         "venv": attr.label(allow_files = True, doc = "the environment, by label (its `flags.bzl`'s `VENV`), the check's interpreter"),
         "python": attr.label(executable = True, cfg = "target", doc = "or a standard-library interpreter the check " +
                                                                       "runs on (with `check`)"),
@@ -136,7 +145,7 @@ _hermetic_test = rule(
 )
 
 def hermetic_test(name, targets, venv = None, allowlist = None, cc = False, tree = "//:tree", python = None, check = None,
-                  **kwargs):
+                  sandbox = False, **kwargs):
     """THE HERMETIC CHECK of a workspace: its gate's `targets` read whole, its lockfile, `.bazelrc`, `tree` (its tracked
     files: their `.bzl` are scanned) and this module's own repository rules, against the default allowlist and the
     workspace's `allowlist`; `cc` for a workspace that compiles C++. It runs on `venv` (an environment carrying this
@@ -149,6 +158,7 @@ def hermetic_test(name, targets, venv = None, allowlist = None, cc = False, tree
         bazelrc = "//:.bazelrc",
         sources = [tree, Label("//bazel:starlark")],
         cc = cc,
+        sandbox = sandbox,
         venv = venv,
         python = python,
         check = check,

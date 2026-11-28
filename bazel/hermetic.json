@@ -11,5 +11,18 @@
     "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine",
     "mkdir": "makes the staging directory the environment's local package is copied into: no content",
     "cp": "copies the environment's local package into its staging directory: the bytes copied are the input"
+  },
+  "mounts": {
+    "/bin": "Bazel's fixed action path and /bin/bash, the shell every script the graph writes runs in",
+    "/usr/bin": "Bazel's fixed action path: the coreutils an action's plumbing copies, lists and prints with",
+    "/usr/local/bin": "Bazel's fixed action path for its own C++ and genrule actions",
+    "/lib64": "the dynamic loader every machine binary above starts through",
+    "/lib/x86_64-linux-gnu": "the C library and the libraries those binaries load",
+    "/usr/lib/x86_64-linux-gnu": "the C library and the libraries those binaries load, by their /usr path"
+  },
+  "opt_outs": {
+    "kind:_tier_test": "a test tier or device lane takes the machine's locks in host.lock_dir and reads the dev config through the checkout's .bazel/dev-config, neither of which the sandbox holds; a device tier opens the GPU",
+    "kind:_checkout_test": "a check of the commit reads the checkout's git state, which is no file set",
+    "kind:_docrefs_test": "the doc references read the checkout's tracked files and their history in place"
   }
 }

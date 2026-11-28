@@ -20,6 +20,12 @@ It reads, and refuses:
   named by its path, `rctx.path(...)`, and never matches).
 - with `--cc`, a `.bazelrc` that lets rules_cc detect the machine's compiler: it keeps
   `--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`, so the one C++ toolchain is the pinned one.
+- with `--sandbox`, a `.bazelrc` without THE HERMETIC SANDBOX (`SANDBOX_FLAGS`: only an action's declared inputs and
+  the allowlist's `mounts` are visible to it, no network), or with a `--sandbox_add_mount_pair` no `mounts` entry names;
+  and AN OPT-OUT -- a target's `no-sandbox`, `local`, `requires-network`, `no-remote-exec` or `external` tag, as the
+  aspect reads `ctx.rule.attr.tags` -- that no `opt_outs` entry names, by the target's label or its rule's kind
+  (`kind:<rule>`). The flags live in the workspace's own rc, never the front door's: a bundle builds an old commit by
+  its own pins, whose undeclared inputs a hermetic sandbox would break.
 """
 from __future__ import annotations
 
@@ -42,7 +48,14 @@ _EXECUTE = re.compile(r"\b(?:rctx|repository_ctx|mctx|module_ctx)\.execute\(\s*\
 #: the setting that keeps rules_cc from detecting the machine's compiler
 _NO_DETECT = re.compile(r"^\s*(?:common|build)\s+--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1\s*$", re.M)
 #: an allowlist's sections, each `{entry: why}`
-SECTIONS = ("machine", "repositories", "environment", "tools")
+SECTIONS = ("machine", "repositories", "environment", "tools", "mounts", "opt_outs")
+#: THE HERMETIC SANDBOX, every flag of it a workspace's `.bazelrc` holds (`--sandbox`)
+SANDBOX_FLAGS = ("--experimental_use_hermetic_linux_sandbox",
+                 "--sandbox_default_allow_network=false", "--spawn_strategy=linux-sandbox,local")
+#: the tags that take a target out of the sandbox, the cache or the remote executor's reach
+OPT_OUTS = ("no-sandbox", "local", "requires-network", "no-remote-exec", "external")
+#: an rc line's options, for any command
+_RC_LINE = re.compile(r"^\s*(?:common|build|test|run)\s+(.*)$", re.M)
 
 
 def _allowed(path: str, machine: dict[str, str]) -> bool:
@@ -104,6 +117,26 @@ def sources(files: list[Path], allow: dict) -> list[str]:
     return found
 
 
+def sandbox(bazelrc: str, rows: list[dict], allow: dict) -> list[str]:
+    """The hermetic sandbox's findings: a flag the rc lacks, a mount the allowlist does not name, an opt-out it does
+    not name (by the target's label, or `kind:<its rule's kind>`)."""
+    words = [w.strip("'\"") for m in _RC_LINE.finditer(bazelrc) for w in m.group(1).split()]
+    found = [f".bazelrc: the hermetic sandbox is off: add `build {flag}` (an action sees only its inputs and the "
+             "allowlist's mounts)" for flag in SANDBOX_FLAGS if flag not in words]
+    for word in words:
+        if word.startswith("--sandbox_add_mount_pair="):
+            source = word.split("=", 1)[1].split(":", 1)[0]
+            if source not in allow["mounts"]:
+                found.append(f".bazelrc: mounts {source} into every sandbox, which no `mounts` entry names with why")
+    for row in rows:
+        for tag in sorted(set(row.get("tags") or []) & set(OPT_OUTS)):
+            if row["owner"] not in allow["opt_outs"] and f"kind:{row.get('kind')}" not in allow["opt_outs"]:
+                owner, kind = row["owner"], f"kind:{row.get('kind')}"
+                found.append(f"{owner} ({row.get('kind')}): `{tag}` takes it out of the hermetic sandbox; no `opt_outs` "
+                             f"entry names it -- drop the tag, or name `{owner}` or `{kind}` there with why")
+    return sorted(set(found))
+
+
 def merged(paths: list[Path]) -> dict:
     """The allowlists, the module's default first and then the repository's own, each entry with its reason."""
     allow = {section: {} for section in SECTIONS}
@@ -126,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sources", type=Path, required=True, help="a file listing the Starlark sources, one a line")
     ap.add_argument("--allowlist", type=Path, action="append", default=[], help="an allowlist, in order")
     ap.add_argument("--cc", action="store_true", help="the workspace compiles C++: its one toolchain is the pinned one")
+    ap.add_argument("--sandbox", action="store_true", help="the workspace builds in the hermetic sandbox: its rc, mounts "
+                    "and opt-outs are checked")
     a = ap.parse_args(argv)
     allow = merged(a.allowlist)
     rows = [row for listed in a.rows.read_text().split() for row in json.loads(Path(listed).read_text())]
@@ -134,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.cc and not _NO_DETECT.search(a.bazelrc.read_text()):
         found.append(".bazelrc: the machine's C++ toolchain is detectable: keep "
                      "`common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`, the one C++ toolchain is the pinned one")
+    if a.sandbox:
+        found += sandbox(a.bazelrc.read_text(), rows, allow)
     for line in found:
         print(line)
     print(f"hermetic: {len(rows)} actions, {len(starlark)} Starlark sources, the lockfile's extensions; "
