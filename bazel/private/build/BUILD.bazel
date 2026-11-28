@@ -1,0 +1,8 @@
+"""THE BUILD RULES, one family a file (`bazel/private/build/`), which `bazel/defs.bzl` re-exports."""
+
+#: this package's Starlark, part of the module's (`//bazel:starlark`, which the hermetic check and the layout lint read)
+filegroup(
+    name = "starlark",
+    srcs = glob(["*.bzl"]),
+    visibility = ["//bazel:__pkg__"],
+)

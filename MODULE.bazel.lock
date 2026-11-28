@@ -201,17 +201,18 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
-    "//bazel:environment.bzl%environment": {
+    "//bazel:extensions.bzl%environment": {
       "general": {
-        "bzlTransitiveDigest": "SuuqDeGD14l2IsdK31kN6rzU6h26QnHvpBwt2eW6G9M=",
-        "usagesDigest": "O+ju8FNe0PacWe74Woo+qoOPka5nkOMeQpQ18fGvH4A=",
+        "bzlTransitiveDigest": "LZauRXLD6TsCzBmHTXne9FmEuDPAdIxHJ/xS+VAv1v4=",
+        "usagesDigest": "a6icQXJ/8PWLpVrugISSvoejMbNjtD8IgbG4cAvBEpQ=",
         "recordedInputs": [
           "REPO_MAPPING:,python_3_11_x86_64-unknown-linux-gnu rules_python++python+python_3_11_x86_64-unknown-linux-gnu",
+          "REPO_MAPPING:,python_3_14_host rules_python++python+python_3_14_host",
           "REPO_MAPPING:,uv +environment+uv"
         ],
         "generatedRepoSpecs": {
           "devtools_env": {
-            "repoRuleId": "@@//bazel:environment.bzl%_python_repo",
+            "repoRuleId": "@@//bazel/private/repo:python_env.bzl%python_repo",
             "attributes": {
               "lock": "@@//:requirements.lock",
               "uv": "@@+environment+uv//:uv",
@@ -230,21 +231,20 @@
             }
           },
           "uv": {
-            "repoRuleId": "@@//bazel:environment.bzl%_pinned_repo",
+            "repoRuleId": "@@//bazel/private/repo:pinned.bzl%pinned_repo",
             "attributes": {
               "pin": "@@//pins:uv_pin.json",
               "build": "exports_files([\"{binary}\"], visibility = [\"//visibility:public\"])\n"
             }
           },
           "devtools_tree": {
-            "repoRuleId": "@@//bazel:environment.bzl%_tree_repo",
+            "repoRuleId": "@@//bazel/private/repo:tree.bzl%tree_repo",
             "attributes": {}
           },
           "devtools_cells": {
-            "repoRuleId": "@@//bazel:environment.bzl%_cells_repo",
+            "repoRuleId": "@@//bazel/private/repo:cells.bzl%cells_repo",
             "attributes": {
-              "uv": "@@+environment+uv//:uv",
-              "uv_pin": "@@//pins:uv_pin.json"
+              "python": "@@rules_python++python+python_3_14_host//:python"
             }
           }
         }

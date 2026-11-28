@@ -1,5 +1,5 @@
 """The timing session program (`fsla_devtools.timing.session`) on stub entries, no device: a runfiles tree laid out as
-`bazel/measure.bzl` lays one out -- the session's manifest, each entry's description and bundle manifest, each cell's
+`bazel/defs.bzl` lays one out -- the session's manifest, each entry's description and bundle manifest, each cell's
 description, and the bundle the entries import from -- and the program run on it.
 
 - A host that declares no clock lock is refused unless the session claims `unlocked`, and the record says which; a

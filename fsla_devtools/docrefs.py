@@ -9,7 +9,7 @@
     bazel run //:docrefs -- init               # pin today's references, unread; refused when a lock exists
     bazel run //:docrefs -- move OLD NEW       # a path moved: its citations and pins follow, the content proven the same
 
-A repository runs it through its `docrefs_test` target (`bazel/rules.bzl`), whose attributes are the repository's
+A repository runs it through its `docrefs_test` target (`bazel/defs.bzl`), whose attributes are the repository's
 configuration, handed here as flags: the lock (`--lock`), the package roots a dotted name resolves under (`--package
 NAME=DIR`), the mirror rules (`--mirror DOCS=SOURCES`), those that are exhaustive (`--complete DOCS`), the docs never read
 (`--exclude`), the pinned data (`--data`)

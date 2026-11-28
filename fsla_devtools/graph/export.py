@@ -1,5 +1,5 @@
 """THE BUNDLE TAG'S EXPORT: another workspace's timing entries, clock readers and diff sides, built there by its own pins
-and copied here, so a workspace measures two commits in ONE session (bazel/environment.bzl's `bundle` tag runs this, on
+and copied here, so a workspace measures two commits in ONE session (bazel/extensions.bzl's `bundle` tag runs this, on
 uv's pinned CPython, standard library only).
 
     python3 export.py --out REPO --cquery export.cquery (--checkout PATH | --commit SHA --remote URL

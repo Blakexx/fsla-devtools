@@ -1,5 +1,5 @@
 """THE TIMING SYSTEM: interleaved timing, as the session program a Bazel run target starts (`session`, over
-`bazel/measure.bzl`'s `timing_entry` and `exported_entry` targets): a session, its null gate and the memory pass.
+`bazel/defs.bzl`'s `timing_entry` and `exported_entry` targets): a session, its null gate and the memory pass.
 
 An ENTRY EXECUTOR, in the bundle, is `executor(cell, params) -> Timed`: `call()` runs one launch and returns its elapsed
 milliseconds by the stopwatch `instrument` names; `built` describes what it built; `reset()`, when the launch changes

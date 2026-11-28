@@ -15,14 +15,14 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.instrument` | an instrument run: a tool over the files it reads, laid out as a tree of copies, its JSON (or its refusal) the output; what the `instrument` rule's action runs, and a store target's run for an instrument on the device |
 | `fsla_devtools.record` | the record of a build output: the program a `results_store` run target starts, storing each output file unless its record already holds it |
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
-| `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`bazel/hermetic.bzl`'s `hermetic_test`), [below](#the-hermetic-check) |
+| `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the environment's store builder, the bundle tag's export of another workspace's entries, the test tiers' sharding plugin |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
-environment extension, generic rules and measurement rules (below).
+environment extension, generic rules and measurement rules ([below](#the-starlark-layout)), in the standard layout.
 
 ## The declarations and the tripwire
 
@@ -81,7 +81,7 @@ bazel run //:docrefs -- init                 # pin today's references, unread; r
 bazel run //:docrefs -- move OLD NEW         # a path moved: citations and pins follow, refused unless the content is the same
 ```
 
-A repository turns it on with a `docrefs_test` (`bazel/rules.bzl`), whose attributes are its configuration:
+A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attributes are its configuration:
 
 | Attribute | What it is |
 |---|---|
@@ -100,7 +100,7 @@ This repository's own (`//:docrefs`, in the gate) pins this README's citations i
 
 ## <a id="timing"></a>The timing system
 
-**A SESSION IS A BAZEL RUN TARGET** (`bazel/measure.bzl`). A `timing_bundle` is the code a tree's entries run in: its
+**A SESSION IS A BAZEL RUN TARGET** (`bazel/defs.bzl`'s measurement rules). A `timing_bundle` is the code a tree's entries run in: its
 runfiles (the code they import, what that code reads, files `layout` puts where the code reads them), the modules a
 worker must load from inside it (`binds`), and `<name>.bundle.json`, digested once for every entry over it: the
 workspace's stamp (the commit, branch, checkout name and uncommitted diff digest its `--workspace_status_command` writes
@@ -171,7 +171,7 @@ library compile a commit a machine unless the disk cache holds it.
 
 ## <a id="instruments"></a>The instruments and the records of build outputs
 
-**AN INSTRUMENT** (`instrument`, `bazel/measure.bzl`) is a tool's JSON over the files it reads: `tool` (a `.py` run on
+**AN INSTRUMENT** (`instrument`, `bazel/defs.bzl`) is a tool's JSON over the files it reads: `tool` (a `.py` run on
 the environment's interpreter as `TOOL ARGS... --json OUT`), `arguments` (`$(rootpath ...)` expanded), `data`.
 `fsla_devtools.instrument` copies every file to its path in a fresh tree, links followed, so a tool that resolves its
 own path finds the tree and never the checkout the files link into, and runs the tool there with the tree as its import
@@ -204,7 +204,7 @@ bazel run //measure:store_static_manifest -- --store-root DIR
 ## <a id="the-diff"></a>The diff
 
 "The same function in two commits" and "the kernel against its fp64 reference" are the same question asked twice, so
-`fsla_devtools.diff` asks it once. A `diff_side` (`bazel/measure.bzl`) is one side of a comparison: an executor
+`fsla_devtools.diff` asks it once. A `diff_side` (`bazel/defs.bzl`) is one side of a comparison: an executor
 (`module:function`, given a cell's description, returning `{name: tensor}`) over cells in a bundle, `device` for one on
 the device; another commit's side is an `exported_entry` of its bundle. `diff_verdict` takes two sides and one named
 STRATEGY -- `bit-identical` (a change that claims to have moved no number), `per-slot` (the oracle's clause rule: a slot
@@ -297,7 +297,7 @@ date they state, its provenance what they state (no host), and the mark says whe
 ok, utc, wall_s, semantics, provenance, error, output_path, output, extra)`, a row a sample, the JSON fields read with SQLite's JSON functions, and a tool's shape a view in `fsla_devtools/results/views/`, created after
 every index (a view that left the package leaves the database). A query's database is a cache of the machine
 (`results/<12 hex of the records path>/index.sqlite` under `host.build_cache`), rebuilt incrementally; the data
-repository's own index is a build output (`results_index`, `bazel/results.bzl`), never a file beside the records.
+repository's own index is a build output (`results_index`, `bazel/defs.bzl`), never a file beside the records.
 
 | view | from | one row per |
 |---|---|---|
@@ -419,20 +419,20 @@ It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --commit-gate` is the commit gate below.
 
-**The environment extension** (`bazel/environment.bzl`). Its tags make the repositories a graph runs on:
+**The environment extension** (`bazel/extensions.bzl`). Its tags make the repositories a graph runs on:
 
 | Tag | Repository |
 |---|---|
-| `python` | a Python environment: the pinned CPython, a hash-pinned lock's packages, then packages pinned by commit and this module's `fsla_devtools`, built once a key into the machine's shared store (`fsla_devtools.graph.make_env`, itself run on the pinned CPython); `isolated_builds = False` builds the pinned packages against the environment, for one whose build imports a locked package. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools, so the action has them wherever it runs, a sandbox or a remote executor. The environment BY LABEL is `@<name>//:venv` (its `flags.bzl`'s `VENV`): the store venv's completion mark through the repository's link to the venv, and `environment.key`, the venv's key. Every rule that runs on an environment takes it as `venv` (`bazel/rules.bzl`'s `VENV_ATTR`): a script resolves the venv from the mark's runfiles path where it runs, an action names the interpreter by its execution-root path through the link, a description carries the mark's runfiles path (`fsla_devtools.timing.interpreter`), and the key is an input of each -- so no command, script or output names the store's machine path |
+| `python` | a Python environment: the pinned CPython, a hash-pinned lock's packages, then packages pinned by commit and this module's `fsla_devtools`, built once a key into the machine's shared store (`fsla_devtools.graph.make_env`, itself run on the pinned CPython); `isolated_builds = False` builds the pinned packages against the environment, for one whose build imports a locked package. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools, so the action has them wherever it runs, a sandbox or a remote executor. The environment BY LABEL is `@<name>//:venv` (its `flags.bzl`'s `VENV`): the store venv's completion mark through the repository's link to the venv, and `environment.key`, the venv's key. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`): a script resolves the venv from the mark's runfiles path where it runs, an action names the interpreter by its execution-root path through the link, a description carries the mark's runfiles path (`fsla_devtools.timing.interpreter`), and the key is an input of each -- so no command, script or output names the store's machine path |
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
 | `host_gpu` | the machine's devices' identity, which the actions and tests that depend on them are keyed on |
 | `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
-| `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell` of `bazel/measure.bzl`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on uv's pinned CPython (`uv`, `uv_pin`) |
-| `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins and copied in (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`): a commit (`commit`, `remote`) or a local checkout the run names (`worktree_env`), exported on uv's pinned CPython (`uv`, `uv_pin`), [above](#bundles) |
+| `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
+| `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins and copied in (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`): a commit (`commit`, `remote`) or a local checkout the run names (`worktree_env`), exported on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`), [above](#bundles) |
 | `docrefs` | the doc references' tool as `@<name>//:docrefs.py`, a copy of `fsla_devtools/docrefs.py` a workspace's `docrefs_test` runs ([below](#the-doc-references)) |
-| `hermetic` | the hermetic check's code as `@<name>//:check`, a copy of `fsla_devtools.hermetic` (standard library only) a workspace with no environment of this module's runs its `hermetic_test` with ([below](#the-hermetic-check)) |
+| `hermetic` | the hermetic check's and the layout lint's code as `@<name>//:check`, a copy of `fsla_devtools.hermetic` and `fsla_devtools.starlark_layout` (standard library only) a workspace with no environment of this module's runs its `hermetic_test` and `starlark_layout_test` with ([below](#the-hermetic-check)) |
 | `host_toolchain` | the host C++ toolchain a workspace that compiles C++ registers (`register_toolchains("@<name>//:toolchain")`, and nvcc's `-ccbin`): PyTorch's own -- its manylinux_2_28 builder's gcc-toolset (GCC 13) on that builder's AlmaLinux 8 sysroot (glibc 2.28) -- from `pin`'s RPMs by digest, unpacked (`fsla_devtools/graph/rpm_root.py`) on `python`, a standard-library interpreter (rules_python's `@python_<version>_host//:python`) |
 
 `python`, `pinned`, `cuda_toolkit` and `data` are REPRODUCIBLE repositories (`repo_metadata(reproducible = True)`: their result
@@ -446,7 +446,7 @@ the `python` tag builds into: each environment build sweeps, under the store's l
 and the cached wheels nothing hardlinks, and, over the size, the oldest of them, never the environment it was asked for;
 a swept environment a checkout still names is rebuilt from the cache or the index.
 
-<a id="the-hermetic-check"></a>**The hermetic check** (`bazel/hermetic.bzl`'s `hermetic_test`, `fsla_devtools.hermetic`):
+<a id="the-hermetic-check"></a>**The hermetic check** (`hermetic_test`, `fsla_devtools.hermetic`):
 every tool an action runs is pinned, and the machine gives only what an allowlist names with its reason. A workspace's
 gate holds one over its gate's targets, `hermetic_test(name = "hermetic", targets = [...], venv = VENV)` (`allowlist`, a
 file of its own that extends this module's default, `bazel/hermetic.json`; `cc = True` for a workspace that compiles C++). A workspace with no environment of this module's -- a public module
@@ -463,6 +463,26 @@ names); the lockfile records no tool a repository rule runs, so it also reads th
 this module for `rctx.which("<tool>")` and `rctx.execute(["<tool>", ...])`, each tool one `tools` names. With `cc`, the
 `.bazelrc` keeps rules_cc from detecting the machine's compiler (`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`).
 
+<a id="the-starlark-layout"></a>**The Starlark layout** (`starlark_layout_test`, `fsla_devtools.starlark_layout`). Bazel keys a fetched
+repository on the file that defines its rule and on everything that file loads, so a repository rule shares its file
+with nothing else: an edit to a build rule, or to another repository rule, never re-fetches it (the CUDA toolkit, the
+host toolchain's RPMs, every environment). This module's Starlark is laid out so:
+
+| File | Holds |
+|---|---|
+| `bazel/defs.bzl` | every build rule, macro and provider, re-exported: the one file a workspace loads them from; it defines nothing |
+| `bazel/extensions.bzl` | the environment extension and its tags, loading each tag's repository rule |
+| `bazel/private/repo/<rule>.bzl` | one repository rule a file (`python_env`, `pinned`, `host_gpu`, `cuda_toolkit`, `tree`, `data`, `cells`, `docrefs`, `hermetic_code`, `host_toolchain`, `bundle`), each loading only `common.bzl` beside it (the store's root, a BUILD file's text, a tag's name, the interpreter attribute) |
+| `bazel/private/build/<family>.bzl` | one build-rule family a file: `common.bzl` (the environment by label, the store's naming), `tree`, `checkout`, `tool`, `tier`, `bazel_version`, `hermetic`, `layout`, `cell`, `timing`, `session`, `instrument`, `diff`, `results` |
+| `bazel/private/python/interpreter.bzl` | the interpreter an action runs and `python_inputs` |
+
+Every workspace's gate holds the layout lint over its tree, `starlark_layout_test(name = "starlark_layout", venv = VENV)`
+(or `python` and `check`, as the hermetic check takes them). It reads each `.bzl` with Python's `ast` and refuses a file
+that defines both build rules (`rule`, `aspect`) and repository rules (`repository_rule`, `module_extension`), a file
+defining a repository rule that loads anything but `@fsla_devtools//bazel/private/repo:common.bzl` and
+`@bazel_tools//tools/build_defs/repo:{http,utils}.bzl`, and a public `defs.bzl` that defines a rule rather than
+re-exporting it; each refusal names the file and the fix.
+
 **The shared pins** (`pins/`, each a workspace's `@fsla_devtools//pins:<name>_pin.json`): one pin for each tool every FSLA workspace shares.
 
 | Pin | Names |
@@ -474,23 +494,23 @@ this module for `rctx.which("<tool>")` and `rctx.execute(["<tool>", ...])`, each
 | `bazelisk_pin.json` | Bazel's launcher, the one tool a workspace bootstraps outside its graph |
 | `mold_pin.json` | the linker a workspace's graph links with (`@mold`, a `pinned` tag) |
 | `host_toolchain_pin.json` | the host C++ toolchain (`host_toolchain`): the AlmaLinux 8.10 RPMs of the gcc-toolset PyTorch's CUDA 13 manylinux_2_28 builder carries and of its glibc 2.28 sysroot, each by its repository's digest |
-| `clang_tidy_pin.json` | the analyzer of a workspace's unit lints (`@clang_tidy`, a `pinned` tag): LLVM's clang-tidy as a wheel, its binary's digest checked |
+| `clang_tidy_pin.json` | the analyzer of a workspace's unit lints (`@clang_tidy`, a `pinned` tag): LLVM's clang-tidy as a wheel, by the wheel's digest |
 | `bazel_version` | the Bazel release the pins are tested with |
 
-Each workspace keeps its own `.bazelversion`; `bazel_version_test(name, version = ".bazelversion")` (`bazel/rules.bzl`) fails
+Each workspace keeps its own `.bazelversion`; `bazel_version_test(name, version = ".bazelversion")` fails
 a workspace whose file differs from `pins/bazel_version`, the Bazel release the pins are tested with (this repository's own `.bazelversion` is held to it by the same test). A workspace puts it
 in its gate. A `pinned` tag fetches a `.tar.gz`, a `.tar.xz`, a wheel or a bare binary by its pin.
 
-**The generic rules** (`bazel/rules.bzl`): a check over the tracked tree (`tree_test`), a check of the commit
+**The generic rules** (`bazel/defs.bzl`): a check over the tracked tree (`tree_test`), a check of the commit
 (`checkout_test`), the doc references ([`docrefs_test`](#the-doc-references)), a tree tool as a test (`tool_test`) or a
 run target (`tool_run`), a package's part of the tree (`tree_part`), the pytest tiers (`pytest_tier`, `device_lane`)
 and the Bazel release check (`bazel_version_test`). Each takes the workspace's environment as an
 argument; a workspace wraps them once with its own. A check over the tree or a tier that reads another repository's
 files names it in `repos` (a label of it -> a variable): its files join the runfiles and its root is exported as that
-variable (`{"@fsla_data//:records": "FSLA_DATA"}`, the pinned data). **The results store's rules** (`bazel/results.bzl`): the records'
+variable (`{"@fsla_data//:records": "FSLA_DATA"}`, the pinned data). **The results store's rules**: the records'
 index as a build output (`results_index`), a data repository's.
 
-**The measurement rules** (`bazel/measure.bzl`): a cell's description (`cell`), a bundle (`timing_bundle`), a timing
+**The measurement rules** (`bazel/defs.bzl`): a cell's description (`cell`), a bundle (`timing_bundle`), a timing
 entry in it (`timing_entry`), an interleaved session over entries or its null gate that `bazel run` measures and stores
 (`interleaved_timing`) and a memory pass (`measure_memory`), [above](#timing); another workspace's entry
 (`exported_entry`, the `bundle` tag's), [above](#bundles); a diff side, verdict and gate (`diff_side`, `diff_verdict`,

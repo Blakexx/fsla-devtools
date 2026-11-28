@@ -1,5 +1,5 @@
 """fsla-devtools as a Bazel module: the build graph's shared machinery every FSLA repository's graph runs on -- the
-environment extension (bazel/environment.bzl) and the generic rules (bazel/rules.bzl) -- beside the Python package the
+environment extension (bazel/extensions.bzl) and the build rules (bazel/defs.bzl) -- beside the Python package the
 front door and the environment's store builder are (`fsla_devtools.graph`). A workspace depends on it by `bazel_dep`
 at a public commit (`git_override`), and its front door overrides that with the machine's checkout."""
 
@@ -13,14 +13,14 @@ bazel_dep(name = "rules_cc", version = "0.2.28")
 
 #: THIS WORKSPACE'S OWN GRAPH, when fsla-devtools is the root (a dev dependency, which a workspace depending on the
 #: module never sees): the pinned uv, the environment its gate runs on, and the tracked tree
-environment = use_extension("//bazel:environment.bzl", "environment", dev_dependency = True)
+environment = use_extension("//bazel:extensions.bzl", "environment", dev_dependency = True)
 #: the graph's actions' interpreter: rules_python's hermetic CPython at the environment's version (uv_pin.json's 3.11),
 #: beside rules_python's own default, which it leaves the default
 bazel_dep(name = "rules_python", version = "2.4.6", dev_dependency = True)
 python = use_extension("@rules_python//python/extensions:python.bzl", "python", dev_dependency = True)
 python.toolchain(python_version = "3.14", is_default = True)
 python.toolchain(python_version = "3.11")
-use_repo(python, "python_3_11_x86_64-unknown-linux-gnu")
+use_repo(python, "python_3_11_x86_64-unknown-linux-gnu", "python_3_14_host")
 environment.pinned(
     name = "uv",
     build = 'exports_files(["{binary}"], visibility = ["//visibility:public"])\n',
@@ -36,5 +36,5 @@ environment.python(
 )
 environment.tree(name = "devtools_tree")
 #: the central cells, which the measurement rules' own targets run on (tests/rules/)
-environment.cells(name = "devtools_cells", uv = "@uv//:uv", uv_pin = "//pins:uv_pin.json")
+environment.cells(name = "devtools_cells", python = "@python_3_14_host//:python")
 use_repo(environment, "devtools_cells", "devtools_env", "devtools_tree", "uv")

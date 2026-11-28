@@ -1,0 +1,97 @@
+"""THE SESSIONS OVER ENTRIES that `bazel run` starts and stores: an interleaved timing session or its null gate
+(`interleaved_timing`) and the entries' memory pass (`measure_memory`).
+"""
+
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load(":common.bzl", "VENV_ATTR", "WORKSPACE_ATTR", "environment", "label_owner", "rlocation", "store_label")
+load(":timing.bzl", "TimingEntryInfo")
+
+_SESSION = """\
+#!/bin/bash
+# a timing session (fsla_devtools' {rule}): the session program on the environment's store venv, which carries the
+# store; each entry's worker runs on its bundle's interpreter, its bundle its whole import path
+set -euo pipefail
+runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
+venv="$(dirname "$(readlink -f "$runfiles/{venv}")")"
+exec "$venv/bin/python3" -P -m fsla_devtools.timing.session --runfiles "$runfiles" --manifest {manifest} "$@"
+"""
+
+def _session_target(ctx, manifest_fields, members, rule_name):
+    manifest = ctx.actions.declare_file(ctx.label.name + ".session.json")
+    ctx.actions.write(manifest, json.encode_indent(manifest_fields) + "\n")
+    launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
+    mark, env = environment(ctx)
+    ctx.actions.write(launcher, _SESSION.format(rule = rule_name, venv = rlocation(ctx, mark),
+                                                manifest = shell.quote(rlocation(ctx, manifest))), is_executable = True)
+    runfiles = ctx.runfiles(files = [manifest] + env).merge_all([m[TimingEntryInfo].runfiles for m in members])
+    return [DefaultInfo(executable = launcher, files = depset([manifest]), runfiles = runfiles)]
+
+def _timed_only(ctx, entries):
+    for entry in entries:
+        if entry[TimingEntryInfo].kind != "timed":
+            fail("%s: %s is a %s, not a timed entry" % (ctx.label, entry.label, entry[TimingEntryInfo].kind))
+    seen = {}
+    for entry in entries:
+        owner = entry[TimingEntryInfo].owner
+        if owner in seen:
+            fail("%s: %s is named twice" % (ctx.label, owner))
+        seen[owner] = True
+
+def _interleaved_timing_impl(ctx):
+    _timed_only(ctx, ctx.attr.entries)
+    if ctx.attr.clock and ctx.attr.clock[TimingEntryInfo].kind != "clock":
+        fail("%s: %s is not a clock reader" % (ctx.label, ctx.attr.clock.label))
+    return _session_target(ctx, {
+        "session": label_owner(ctx.label),
+        "mode": "null" if ctx.attr.null_gate else "session",
+        "claim": ctx.attr.claim,
+        "rounds": ctx.attr.rounds,
+        "reps": ctx.attr.reps,
+        "warmup": ctx.attr.warmup,
+        "label": store_label(ctx),
+        "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
+        "clock": rlocation(ctx, ctx.attr.clock[TimingEntryInfo].description) if ctx.attr.clock else None,
+    }, ctx.attr.entries + ([ctx.attr.clock] if ctx.attr.clock else []), "interleaved_timing")
+
+interleaved_timing = rule(
+    implementation = _interleaved_timing_impl,
+    executable = True,
+    attrs = {
+        "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
+        "clock": attr.label(providers = [TimingEntryInfo], doc = "the clock reader that proves the host's lock"),
+        "rounds": attr.int(default = 8),
+        "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
+        "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
+        "null_gate": attr.bool(doc = "THE NULL GATE: each member set up twice, in two workers of its bundle, and the two " +
+                                     "copies timed as one session, so a worker's bias is found where their per-rep " +
+                                     "ratios put one outside their interquartile range"),
+        "workspace": WORKSPACE_ATTR,
+        "claim": attr.string(doc = "what the session claims of itself; `unlocked` admits a host with no clock lock"),
+        "venv": VENV_ATTR,
+    },
+    doc = "An interleaved timing session over entries, or their null gate: `bazel run` measures and stores it " +
+          "(`-- --no-store`, `--scratch DIR`, `--store-root DIR`).",
+)
+
+def _measure_memory_impl(ctx):
+    _timed_only(ctx, ctx.attr.entries)
+    return _session_target(ctx, {
+        "session": label_owner(ctx.label),
+        "mode": "memory",
+        "calls": ctx.attr.calls,
+        "label": store_label(ctx),
+        "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
+    }, ctx.attr.entries, "measure_memory")
+
+measure_memory = rule(
+    implementation = _measure_memory_impl,
+    executable = True,
+    attrs = {
+        "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
+        "calls": attr.int(default = 5, doc = "the calls each member's peak is read over"),
+        "workspace": WORKSPACE_ATTR,
+        "venv": VENV_ATTR,
+    },
+    doc = "A MEMORY PASS over entries: each member alone, the caching allocator's peak over its calls and what it holds " +
+          "outside it; `bazel run` measures and stores it.",
+)

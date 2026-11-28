@@ -3,8 +3,15 @@ environment and tree. Never loaded by a workspace depending on the module, which
 
 load("@devtools_env//:flags.bzl", "VENV")
 load("@devtools_tree//:tree.bzl", "TRACKED")
-load(":hermetic.bzl", _hermetic_test = "hermetic_test")
-load(":rules.bzl", _docrefs_test = "docrefs_test", _tool_run = "tool_run", _tree_part = "tree_part", _tree_test = "tree_test")
+load(
+    ":defs.bzl",
+    _docrefs_test = "docrefs_test",
+    _hermetic_test = "hermetic_test",
+    _starlark_layout_test = "starlark_layout_test",
+    _tool_run = "tool_run",
+    _tree_part = "tree_part",
+    _tree_test = "tree_test",
+)
 
 def tree_test(**kwargs):
     """A check over the tree's tracked files, the environment's tools on PATH."""
@@ -17,6 +24,11 @@ def tool_run(**kwargs):
 def hermetic_test(**kwargs):
     """The hermetic rule's gate test over this workspace's actions, on the environment's interpreter."""
     _hermetic_test(venv = VENV, **kwargs)
+
+def starlark_layout_test(**kwargs):
+    """The Starlark layout lint over this workspace's tree and this module's own Starlark, on the environment's
+    interpreter."""
+    _starlark_layout_test(venv = VENV, **kwargs)
 
 def docrefs_test(**kwargs):
     """The doc references, on the environment's interpreter, in this checkout."""

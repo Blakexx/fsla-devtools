@@ -1,4 +1,4 @@
-"""THE HERMETIC CHECK, every FSLA repository's one lint of its graph (`bazel/hermetic.bzl`'s `hermetic_test`, in each
+"""THE HERMETIC CHECK, every FSLA repository's one lint of its graph (`bazel/defs.bzl`'s `hermetic_test`, in each
 gate): every tool an action runs is pinned, and the machine gives only what the allowlists name, each entry with why.
 
     python -m fsla_devtools.hermetic --rows LIST --lock MODULE.bazel.lock --bazelrc .bazelrc --sources LIST

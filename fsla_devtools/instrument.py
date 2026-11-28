@@ -2,7 +2,7 @@
 
     python -m fsla_devtools.instrument --files LIST --tool PATH --out FILE [--device] -- ARGS...
 
-`bazel/measure.bzl`'s `instrument` rule names a tool, its arguments and the files it reads; this module copies each
+`bazel/defs.bzl`'s `instrument` rule names a tool, its arguments and the files it reads; this module copies each
 file to its path in a fresh tree (links followed, so a tool resolving its own path finds the tree and never the checkout
 the files link into), and runs the tool there on the environment's interpreter with the tree as its import path:
 `TOOL ARGS... --json OUT`. The tool's contract: it writes its JSON to `OUT` and exits 0; a tool that cannot run on what it
@@ -29,7 +29,7 @@ from pathlib import Path
 REFUSED = "refused"
 
 
-#: AN ENVIRONMENT'S COMPLETION MARK (an environment repository's `venv/.complete`, bazel/rules.bzl's `environment`): laid out
+#: AN ENVIRONMENT'S COMPLETION MARK (an environment repository's `venv/.complete`, bazel/defs.bzl's `environment`): laid out
 #: as its directory, a link to the store venv it resolves to, so a description in the tree resolves to its interpreter
 #: (`fsla_devtools.timing.interpreter`); a copy of the mark would resolve to the tree
 MARK = ("venv", ".complete")

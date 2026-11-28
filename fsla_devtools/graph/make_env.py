@@ -17,7 +17,7 @@ carries the build backend). The key hashes the lock, every package, the Python v
 and the isolation, so a change to any is a new environment and an unchanged one is never rebuilt. uv's cache in the
 store hardlinks package files, so environments share their bytes.
 
-Run by the `fsla_devtools` module's environment extension (bazel/environment.bzl) under the machine's `python3`;
+Run by the `fsla_devtools` module's environment extension (bazel/extensions.bzl) under the machine's `python3`;
 prints the environment's paths as JSON on its last line.
 """
 from __future__ import annotations

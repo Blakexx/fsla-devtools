@@ -1,0 +1,9 @@
+"""THE REPOSITORY RULES, one file a rule (`bazel/private/repo/`), which `bazel/extensions.bzl` loads: each loads only this
+package's `common.bzl`, so a rule's edit re-keys its own repositories alone."""
+
+#: this package's Starlark, part of the module's (`//bazel:starlark`, which the hermetic check and the layout lint read)
+filegroup(
+    name = "starlark",
+    srcs = glob(["*.bzl"]),
+    visibility = ["//bazel:__pkg__"],
+)

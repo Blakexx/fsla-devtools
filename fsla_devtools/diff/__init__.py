@@ -1,6 +1,6 @@
 """THE DIFF: two sides over the same cells, one comparison rule, and a claim a gate can fail on.
 
-`bazel/measure.bzl`'s `diff_side` is a side: an executor (`module:function`, taking a cell's description and returning
+`bazel/defs.bzl`'s `diff_side` is a side: an executor (`module:function`, taking a cell's description and returning
 `{name: tensor}`) over cells in a bundle; another commit's side is the same description over a bundle the `bundle` tag
 built (`exported_entry`). `diff_verdict` compares two sides under one named rule (`strategies.py`: `bit-identical`,
 `per-slot`, `support-equal`): its tool, `verdict.py`, produces each side on its own bundle's interpreter (`side.py`) and

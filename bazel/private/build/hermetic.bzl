@@ -14,7 +14,7 @@ and `check`, the environment extension's `hermetic` repository's `:check`.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load(":rules.bzl", "environment", "venv_line")
+load(":common.bzl", "environment", "venv_line")
 
 HermeticInfo = provider(
     doc = "The action rows of a target and everything under it, one JSON file a target and configuration.",

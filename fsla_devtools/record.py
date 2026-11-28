@@ -5,7 +5,7 @@ sample of the record its semantics key, unless the record already holds it.
     bazel run //measure:store_oracle_tier [-- --no-store] [--scratch DIR]
     python -m fsla_devtools.record --runfiles DIR --record PATH [...]   # what the target's launcher runs
 
-`bazel/measure.bzl`'s `results_store` builds `<name>.record.json`: the source's label, the store target's own label
+`bazel/defs.bzl`'s `results_store` builds `<name>.record.json`: the source's label, the store target's own label
 (which keys its samples), the digest of every input the source's output depends on (the `inputs` it names, and an
 instrument's tool, files and device identity), each output file of the source, and the workspace's stamp. Each output
 file is one sample: its SEMANTICS are the source, the file's name, the inputs' digests (and an instrument's arguments),

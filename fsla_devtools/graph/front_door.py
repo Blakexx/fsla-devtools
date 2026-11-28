@@ -102,7 +102,7 @@ def machine_rc() -> Path:
 
 #: THE MACHINE'S DEV CONFIG AS A TEST FINDS IT: a link in the checkout's output-link directory (`.bazel/`, ignored) to the
 #: directory the front door was run with, which a test that takes the machine's locks (a tier, a check of the commit,
-#: bazel/rules.bzl) reads from the checkout it resolves -- never a test environment variable, whose value would key every
+#: bazel/defs.bzl) reads from the checkout it resolves -- never a test environment variable, whose value would key every
 #: test by the machine's path
 DEV_CONFIG_LINK = Path(".bazel") / "dev-config"
 

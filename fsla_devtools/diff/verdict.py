@@ -5,7 +5,7 @@ by quantity under one rule (`strategies.py`); and a diff's gate over that verdic
          [--threads N] --json OUT                                             # the verdict, an instrument's tool
     python -m fsla_devtools.diff.verdict --check --runfiles DIR --spec PATH    # a `diff_test`
 
-`bazel/measure.bzl`'s `diff_verdict` is an instrument whose tool is this: it runs in the instrument's tree, where both
+`bazel/defs.bzl`'s `diff_verdict` is an instrument whose tool is this: it runs in the instrument's tree, where both
 sides' runfiles are laid out, starts `fsla_devtools.diff.side` for each side on the side's bundle's interpreter (the
 tensors go to a scratch directory that never outlives the run), then compares. Over host sides it is the rule's action,
 seeing no device; over a side on the device it runs in the run phase of its store target, or in its test, and takes

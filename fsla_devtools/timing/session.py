@@ -5,7 +5,7 @@
     bazel run //measure:memory               # a memory pass
     python -m fsla_devtools.timing.session --runfiles DIR --manifest PATH [...]   # what the target's launcher runs
 
-`bazel/measure.bzl`'s `interleaved_timing` builds everything a session needs -- each entry's BUNDLE (its code, its
+`bazel/defs.bzl`'s `interleaved_timing` builds everything a session needs -- each entry's BUNDLE (its code, its
 library, its build's facts, its stamped commit), each cell's description, and the session's manifest -- and its launcher
 starts this program on them. Nothing outlives the run: the program starts one entry worker per bundle
 (`fsla_devtools.timing.entry_worker`, on the bundle's interpreter, with the bundle's runfiles as its whole import path),

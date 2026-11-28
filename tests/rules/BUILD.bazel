@@ -1,4 +1,4 @@
-"""THE MEASUREMENT RULES ON THEIR OWN TARGETS (bazel/measure.bzl), so this workspace's gate builds each one: a bundle of
+"""THE MEASUREMENT RULES ON THEIR OWN TARGETS (bazel/private/build/, through bazel/defs.bzl), so this workspace's gate builds each one: a bundle of
 the stub sides and entries (tests/fake_sides.py, tests/fake_entries.py), two diff sides over central cells, the verdict
 between them -- an action, its tool producing each side on the bundle's interpreter and comparing them -- and its gate,
 which must see the planted difference; a timing entry, a session, its null gate and a memory pass, built (their run
@@ -6,7 +6,7 @@ needs the device and the machine's locks)."""
 
 load("@devtools_env//:flags.bzl", "VENV")
 load(
-    "//bazel:measure.bzl",
+    "//bazel:defs.bzl",
     "diff_side",
     "diff_test",
     "diff_verdict",

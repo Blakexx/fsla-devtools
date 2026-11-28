@@ -1,5 +1,5 @@
 """THE HOST C++ TOOLCHAIN'S ROOT: RPMs unpacked into one directory, as the package manager would lay them out under `/`
-(bazel/environment.bzl's `host_toolchain` tag runs this on the interpreter it is handed, standard library only; the RPMs are
+(bazel/extensions.bzl's `host_toolchain` tag runs this on the interpreter it is handed, standard library only; the RPMs are
 fetched and checked against the pin's digests before it runs).
 
     python3 rpm_root.py --out ROOT RPM...

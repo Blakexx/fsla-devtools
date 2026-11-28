@@ -1,6 +1,6 @@
 """The interpreter an action runs (`interpreter.bzl`): its rule and `python_inputs`, which the rules and the environment repositories load."""
 
-#: this package's Starlark, part of the module's (`//bazel:starlark`, which the hermetic check reads)
+#: this package's Starlark, part of the module's (`//bazel:starlark`, which the hermetic check and the layout lint read)
 filegroup(
     name = "starlark",
     srcs = glob(["*.bzl"]),
