@@ -39,6 +39,8 @@ def _requirements(rctx):
     """The hub's every locked library, by canonical label: `all_requirements` of its `requirements.bzl` names them by
     the hub's apparent name, which this repository does not see."""
     hub = rctx.attr.requirements
+    if hub == None:
+        return []
     text = rctx.read(hub)
     start = text.find("all_requirements = [")
     if start < 0:
@@ -95,8 +97,8 @@ def _python_impl(rctx):
 
 PYTHON_ATTRS = {
     "lock": attr.label(mandatory = True, doc = "the hash-pinned lock (`uv pip compile --generate-hashes`) the hub reads"),
-    "requirements": attr.label(mandatory = True, doc = "the lock's `pip.parse` hub's `requirements.bzl` " +
-                                                       "(`@<hub>//:requirements.bzl`): every locked wheel's library"),
+    "requirements": attr.label(doc = "the lock's `pip.parse` hub's `requirements.bzl` (`@<hub>//:requirements.bzl`): " +
+                                     "every locked wheel's library; none for a lock that holds no package"),
     "interpreter": attr.label(mandatory = True, doc = "the graph's actions' interpreter: rules_python's runtime repository " +
                                                       "at the environment's version, by any of its files " +
                                                       "(`@python_3_11_x86_64-unknown-linux-gnu//:python`)"),
