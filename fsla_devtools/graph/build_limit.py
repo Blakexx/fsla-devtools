@@ -317,8 +317,8 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
                  + ", ".join(f"{k} {v or 'absent'}" for k, v in held.items()) + ")", "bazel run //:dev_slice"))
     for s in servers(proc):
         inside = s.cgroup == server_cgroup(s.workspace)
-        rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs in its scope of {SLICE} "
-                     f"({s.cgroup or 'no cgroup'})",
+        rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs "
+                     + ("in its scope of " if inside else "outside its scope of ") + f"{SLICE}: {s.cgroup or 'no cgroup'}",
                      f"its next command through the front door restarts it there, or `bazel shutdown` in {s.workspace}"))
     return rows
 
