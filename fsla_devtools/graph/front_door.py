@@ -3,8 +3,8 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, the environment
-store's bound `host.store_max_gb` and `host.store_max_age_days`, as an rc file read after the workspace's), and, where
+`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, as an rc file
+read after the workspace's), and, where
 the workspace depends on the `fsla_devtools` module, the machine's fsla-devtools checkout as that module's override (a
 second rc file, the workspace's own), so a change made there is the one the graph runs and nothing names a machine path
 -- except in a commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
@@ -81,10 +81,6 @@ def machine_rc() -> Path:
         f"common --disk_cache={cache / 'disk'}\n"
         f"common --repository_cache={cache / 'repository'}\n"
         f"common --repo_env=FSLA_GRAPH_STORE={cache / 'store'}\n"
-        #: the store's bound, read by the environment's builder from the repository environment (not recorded: a changed
-        #: bound is not a new environment)
-        f"common --repo_env=FSLA_GRAPH_STORE_MAX_BYTES={config.machine('host.store_max_gb') * 1024**3}\n"
-        f"common --repo_env=FSLA_GRAPH_STORE_MAX_AGE_DAYS={config.machine('host.store_max_age_days')}\n"
         #: read by no graph since a compile's `--threads` became its architecture count; an older commit a `bundle` builds
         #: by its own pins still writes its flags from it, under this front door
         f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n"

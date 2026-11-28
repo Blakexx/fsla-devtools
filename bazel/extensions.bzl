@@ -1,5 +1,5 @@
 """THE GRAPH'S ENVIRONMENT, every FSLA repository's: a module extension whose tags make the repositories a workspace's
-graph runs on -- a Python environment built from a lock into the machine's shared store (`python`), a release pinned
+graph runs on -- a Python environment composed in the graph from a lock's wheel repositories (`python`), a release pinned
 by digest (`pinned`), the machine's devices' identity (`host_gpu`), a pinned CUDA toolkit (`cuda_toolkit`), the
 checkout's tracked files (`tree`), the data repository at one commit (`data`), every central cell's description as a
 target (`cells`, a `cell` each), the doc references' tool (`docrefs`, which a `docrefs_test` runs), the hermetic check's
@@ -12,8 +12,7 @@ repositories. Docs: README.md#the-build-graph.
 
     environment = use_extension("@fsla_devtools//bazel:extensions.bzl", "environment")
     environment.pinned(name = "uv", pin = "@fsla_devtools//pins:uv_pin.json", build = UV_BUILD)
-    environment.python(name = "env", lock = "//:requirements.lock", uv = "@uv//:uv",
-                       uv_pin = "@fsla_devtools//pins:uv_pin.json",
+    environment.python(name = "env", lock = "//:requirements.lock", requirements = "@pypi//:requirements.bzl",
                        interpreter = "@python_3_11_x86_64-unknown-linux-gnu//:python")
     environment.tree(name = "tree")
     use_repo(environment, "env", "tree", "uv")

@@ -31,10 +31,9 @@ def tree_entry(f):
 def run_instrument(ctx, tool, args, files, placed, inputs, devices):
     """An instrument's providers: on the device, what its store target or test runs; else the action that runs it."""
     name = ctx.label.name + ".json"
-    #: the environment it runs on: its key is an input of the output, as its files are of the tree
-    mark, env = environment(ctx)
-    files = depset(env, transitive = [files])
-    inputs = inputs + [(label_owner(ctx.attr.venv.label), depset(env))]
+    #: the environment it runs on: its key is an input of the output
+    env = environment(ctx)
+    inputs = inputs + [(label_owner(ctx.attr.venv.label), depset([env.key]))]
     if devices:
         inputs = inputs + [(label_owner(devices.label), devices.files)]
 
@@ -59,16 +58,13 @@ def run_instrument(ctx, tool, args, files, placed, inputs, devices):
     run.add("--")
     run.add_all(args)
     ctx.actions.run(
-        #: the store venv's interpreter by its execution-root path, through the environment repository's link
-        executable = mark.dirname + "/bin/python3",
+        #: the environment's interpreter, its launcher with its runfiles
+        executable = env.tool,
         arguments = [run],
-        inputs = depset([files_list] + [f for _path, f in placed], transitive = [files]),
+        inputs = depset([files_list, env.key] + [f for _path, f in placed], transitive = [files]),
         outputs = [output],
         mnemonic = "Instrument",
         progress_message = "Running %{label}'s tool",
-        #: the environment's interpreter reads its packages from the store, which neither the sandbox nor a remote
-        #: executor holds; the environment's key, an input, keys the action by it
-        execution_requirements = {"no-sandbox": "1", "no-remote-exec": "1"},
     )
     return [DefaultInfo(files = depset([output])), InstrumentInfo(tool = tree_path(tool), args = args, files = files,
                                                                   placed = placed, inputs = inputs, output = output,

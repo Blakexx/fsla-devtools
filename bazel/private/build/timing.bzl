@@ -57,7 +57,7 @@ TimingBundleInfo = provider(
     fields = {
         "root": "the bundle's root, the runfiles directory of the workspace that built it",
         "manifest": "its `bundle.json`",
-        "venv": "the environment its workers run on: its completion mark's runfiles path, which resolves to the venv",
+        "venv": "the environment its workers run on: its mark's runfiles path (`<root>/pyvenv.cfg`), whose directory is the environment",
         "binds": "the modules a worker must load from inside it",
         "runfiles": "its files, its manifest among them",
     },
@@ -98,8 +98,8 @@ def _timing_bundle_impl(ctx):
         [d[DefaultInfo].default_runfiles for d in ctx.attr.data],
     )
     root = ctx.label.workspace_name or ctx.workspace_name
-    mark, env = environment(ctx)
-    keys = [f for f in env if f.basename == "environment.key"]
+    env = environment(ctx)
+    keys = [env.key]
 
     #: THE BUNDLE'S MANIFEST: the workspace's stamp (a failed status command fails the build) and the content digest
     manifest = ctx.actions.declare_file(ctx.label.name + ".bundle.json")
@@ -125,8 +125,8 @@ def _timing_bundle_impl(ctx):
     )
     return [
         DefaultInfo(files = depset([manifest])),
-        TimingBundleInfo(root = root, manifest = manifest, venv = rlocation(ctx, mark), binds = ctx.attr.binds,
-                         runfiles = runfiles.merge(ctx.runfiles(files = [manifest] + env))),
+        TimingBundleInfo(root = root, manifest = manifest, venv = env.mark, binds = ctx.attr.binds,
+                         runfiles = runfiles.merge_all([ctx.runfiles(files = [manifest]), env.runfiles])),
     ]
 
 timing_bundle = rule(

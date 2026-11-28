@@ -29,6 +29,20 @@ tool_run(
     module = "fsla_devtools.graph.build_limit",
 )
 
+#: FSLA_DEVTOOLS AS A SOURCE PACKAGE: every file of the Python package, each at its path in this repository, which a
+#: workspace's environment places in its site-packages (the `python` tag's `devtools`, `py_environment`'s `packages`)
+filegroup(
+    name = "package",
+    srcs = glob(
+        ["fsla_devtools/**/*"],
+        exclude = [
+            "fsla_devtools/graph/**",
+            "**/__pycache__/**",
+        ],
+    ) + ["//fsla_devtools/graph:package"],
+    visibility = ["//visibility:public"],
+)
+
 #: this package's part of the tree, and the whole tree: every package's tracked files
 tree_part()
 

@@ -12,7 +12,7 @@ _SESSION = """\
 # store; each entry's worker runs on its bundle's interpreter, its bundle its whole import path
 set -euo pipefail
 runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
-venv="$(dirname "$(readlink -f "$runfiles/{venv}")")"
+venv="$(dirname "$runfiles/{venv}")"
 exec "$venv/bin/python3" -P -m fsla_devtools.timing.session --runfiles "$runfiles" --manifest {manifest} "$@"
 """
 
@@ -20,10 +20,10 @@ def _session_target(ctx, manifest_fields, members, rule_name):
     manifest = ctx.actions.declare_file(ctx.label.name + ".session.json")
     ctx.actions.write(manifest, json.encode_indent(manifest_fields) + "\n")
     launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
-    ctx.actions.write(launcher, _SESSION.format(rule = rule_name, venv = rlocation(ctx, mark),
+    env = environment(ctx)
+    ctx.actions.write(launcher, _SESSION.format(rule = rule_name, venv = env.mark,
                                                 manifest = shell.quote(rlocation(ctx, manifest))), is_executable = True)
-    runfiles = ctx.runfiles(files = [manifest] + env).merge_all([m[TimingEntryInfo].runfiles for m in members])
+    runfiles = ctx.runfiles(files = [manifest]).merge_all([env.runfiles] + [m[TimingEntryInfo].runfiles for m in members])
     return [DefaultInfo(executable = launcher, files = depset([manifest]), runfiles = runfiles)]
 
 def _timed_only(ctx, entries):

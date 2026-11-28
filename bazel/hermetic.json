@@ -3,14 +3,13 @@
     "/bin/bash": "Bazel's own shell: its test wrapper and genrule setup are bash scripts, and every script the graph writes runs in it; what runs in it is plumbing (redirection, exec), whose bytes no shell release changes",
     "/bin": "the action search path Bazel fixes (never the client's): the machine's coreutils copy, list and print, transforming no content the graph keys on",
     "/usr/bin": "the action search path Bazel fixes (never the client's): the machine's coreutils copy, list and print, transforming no content the graph keys on",
-    "/usr/local/bin": "the action search path Bazel fixes for its own C++ and genrule actions (never the client's)"
+    "/usr/local/bin": "the action search path Bazel fixes for its own C++ and genrule actions (never the client's)",
+    "/usr/bin/env": "rules_python's own wheel-record rewriter (`wheel_record_rewriter_py`, a script rules_python expands for a wheel whose scripts it rewrites): its shebang, which no graph action runs -- the environment runs every Python file on its own interpreter"
   },
   "repositories": {},
   "environment": {},
   "tools": {
-    "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine",
-    "mkdir": "makes the staging directory the environment's local package is copied into: no content",
-    "cp": "copies the environment's local package into its staging directory: the bytes copied are the input"
+    "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine"
   },
   "mounts": {
     "/bin": "Bazel's fixed action path and /bin/bash, the shell every script the graph writes runs in",

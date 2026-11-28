@@ -98,8 +98,9 @@ def _hermetic_test_impl(ctx):
              ctx.label)
     runfiles = ctx.runfiles()
     if ctx.attr.venv:
-        mark, env = environment(ctx)
-        interpreter = _ON_VENV.format(venv = venv_line(mark))
+        venv = environment(ctx)
+        interpreter = _ON_VENV.format(venv = venv_line(venv))
+        env, runfiles = [], venv.runfiles
     else:
         runtime = ctx.attr.python[DefaultInfo]
         python = runtime.files_to_run.executable

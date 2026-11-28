@@ -47,7 +47,7 @@ _NO_DEVICE = 'export CUDA_VISIBLE_DEVICES=""\n'
 
 def _tier_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
+    env = environment(ctx)
     if bool(ctx.attr.cmd) == bool(ctx.attr.tests) or (ctx.attr.cmd and ctx.attr.marks):
         fail("%s: a pytest tier names its paths (`tests`, with `marks`), a lane its command (`cmd`): exactly one" % ctx.label)
     #: a lane reaches a tool by its path alone: a `cmd` word naming it in braces (`{compute-sanitizer}`) is that path
@@ -71,13 +71,13 @@ def _tier_impl(ctx):
     repos, repo_files = repo_exports(ctx)
     carried = [target.files for target in ctx.attr.tools] + repo_files
     toolkit = _TOOLKIT.format(nvcc = ctx.file.nvcc.short_path) if ctx.attr.nvcc else ""
-    body = _TIER.format(venv = venv_line(mark), anchor = shell.quote(ctx.file.anchor.short_path), machine = "" if ctx.attr.devices else _NO_DEVICE, toolkit = toolkit, repos = repos,
+    body = _TIER.format(venv = venv_line(env), anchor = shell.quote(ctx.file.anchor.short_path), machine = "" if ctx.attr.devices else _NO_DEVICE, toolkit = toolkit, repos = repos,
                         run = run)
     ctx.actions.write(script, body, is_executable = True)
     #: a device tier's pass is its devices': their identity is one of its inputs
     identity = [ctx.file.devices] if ctx.attr.devices else []
-    files = depset(ctx.files.data + ctx.files.toolkit + identity + env + [ctx.file.anchor], transitive = carried)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files))]
+    files = depset(ctx.files.data + ctx.files.toolkit + identity + [ctx.file.anchor], transitive = carried)
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
 
 _tier_test = rule(
     implementation = _tier_impl,

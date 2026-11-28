@@ -26,10 +26,10 @@ def _checkout_test_impl(ctx):
         resolve.append('tool%d="$(readlink -f "$TEST_SRCDIR/_main/%s")"\n' % (i, found[0].short_path))
         words += [flag, '"$tool%d"' % i]
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
-    ctx.actions.write(script, _CHECKOUT_TEST.format(resolve = "".join(resolve), venv = venv_line(mark),
+    env = environment(ctx)
+    ctx.actions.write(script, _CHECKOUT_TEST.format(resolve = "".join(resolve), venv = venv_line(env),
                                                     cmd = " ".join(words)), is_executable = True)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [ctx.file.anchor] + tools + env))]
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [ctx.file.anchor] + tools).merge(env.runfiles))]
 
 _checkout_test = rule(
     implementation = _checkout_test_impl,

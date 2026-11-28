@@ -4,26 +4,26 @@ label a stored sample is keyed by, a file's runfiles path, a repository by its o
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/private/python:environment.bzl", "PyEnvironmentInfo")
 
 #: THE ENVIRONMENT A SCRIPT OR AN ACTION RUNS ON, by label: the `venv` attribute of every rule that runs on one (an
-#: environment repository's `:venv`, `VENV` in its `flags.bzl`) -- its files the store venv's completion mark and the
-#: environment's key, so the key is an input of what runs on it and no command or script names the store's path
-VENV_ATTR = attr.label(mandatory = True, allow_files = True, doc = "the environment, by label (its `flags.bzl`'s `VENV`)")
+#: environment repository's `:venv`, `VENV` in its `flags.bzl`) -- the environment composed in the graph
+#: (`py_environment`): a test or a run takes its runfiles, an action runs its launcher as a tool, and its key is an input
+#: of what runs on it, so no command or script names a machine path
+VENV_ATTR = attr.label(mandatory = True, providers = [PyEnvironmentInfo], doc = "the environment, by label (its `flags.bzl`'s `VENV`)")
 
 def environment(ctx, venv = None):
-    """The environment's completion mark (the file whose resolved directory is the store venv) and every file of it:
-    `venv`'s, a target, else the rule's `venv` attribute's."""
+    """The environment (`venv`'s, a target, else the rule's `venv` attribute's): its `PyEnvironmentInfo` fields and
+    `tool`, its launcher with its runfiles, for an action that runs it."""
     venv = venv or ctx.attr.venv
-    files = venv[DefaultInfo].files.to_list()
-    marks = [f for f in files if f.basename == ".complete"]
-    if len(marks) != 1:
-        fail("%s: %s is no environment's `:venv` (one completion mark)" % (ctx.label, venv.label))
-    return marks[0], files
+    info = venv[PyEnvironmentInfo]
+    return struct(root = info.root, mark = info.mark, launcher = info.launcher, key = info.key, runfiles = info.runfiles,
+                  tool = venv[DefaultInfo].files_to_run)
 
-def venv_line(mark):
-    """The script's first line: `$venv`, the store venv, resolved from the mark's runfiles path -- relative to the
-    runfiles' workspace directory a test or a `bazel run` starts in, so it runs before the script moves."""
-    return 'venv="$(dirname "$(readlink -f %s)")"\n' % shell.quote(mark.short_path)
+def venv_line(env):
+    """The script's first line: `$venv`, the environment's directory in the runfiles -- beside the runfiles' workspace
+    directory a test or a `bazel run` starts in, so it runs before the script moves."""
+    return 'venv="$(cd ../%s && pwd)"\n' % shell.quote(env.root)
 
 #: ANOTHER REPOSITORY A CHECK READS (the pinned data, a module's files): its files in the runfiles, and its root -- the
 #: runfiles' directory of that repository -- exported as the variable the check reads it by

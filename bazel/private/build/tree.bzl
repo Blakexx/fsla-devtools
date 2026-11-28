@@ -24,11 +24,11 @@ _TREE_GIT = "git init -q && git add -A\n"
 def _tree_test_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     repos, files = repo_exports(ctx)
-    mark, env = environment(ctx)
-    body = _TREE_TEST.format(venv = venv_line(mark), git = _TREE_GIT if ctx.attr.git else "", repos = repos,
+    env = environment(ctx)
+    body = _TREE_TEST.format(venv = venv_line(env), git = _TREE_GIT if ctx.attr.git else "", repos = repos,
                              cmd = " ".join([shell.quote(w) for w in ctx.attr.cmd]))
     ctx.actions.write(script, body, is_executable = True)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = depset(ctx.files.data + env, transitive = files)))]
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = depset(ctx.files.data, transitive = files)).merge(env.runfiles))]
 
 tree_test = rule(
     implementation = _tree_test_impl,

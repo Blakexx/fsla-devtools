@@ -63,10 +63,10 @@ def _tool_run_impl(ctx):
         fail("%s: a tool run names its script (`tool`) or its module (`module`): exactly one" % ctx.label)
     what = shell.quote(ctx.attr.tool) if ctx.attr.tool else "-m " + shell.quote(ctx.attr.module)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
-    venv = venv_line(mark) if ctx.attr.environment else _CHECKOUT_VENV
+    env = environment(ctx) if ctx.attr.environment else None
+    venv = venv_line(env) if env else _CHECKOUT_VENV
     ctx.actions.write(script, _TOOL_RUN.format(venv = venv, what = what), is_executable = True)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = env if ctx.attr.environment else []))]
+    return [DefaultInfo(executable = script, runfiles = env.runfiles if env else ctx.runfiles())]
 
 tool_run = rule(
     implementation = _tool_run_impl,

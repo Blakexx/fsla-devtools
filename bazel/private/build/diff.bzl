@@ -83,7 +83,7 @@ _DIFF_TEST = """\
 # a diff's gate (fsla_devtools' diff_test): its verdict read, or, over a side on the device, run now
 set -euo pipefail
 runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
-venv="$(dirname "$(readlink -f "$runfiles/{venv}")")"
+venv="$(dirname "$runfiles/{venv}")"
 exec "$venv/bin/python3" -I -m fsla_devtools.diff.verdict --check --runfiles "$runfiles" --spec {spec}
 """
 
@@ -101,11 +101,11 @@ def _diff_test_impl(ctx):
                  [[path, rlocation(ctx, f)] for path, f in instrument.placed],
     }) + "\n")
     launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
-    ctx.actions.write(launcher, _DIFF_TEST.format(venv = rlocation(ctx, mark),
+    env = environment(ctx)
+    ctx.actions.write(launcher, _DIFF_TEST.format(venv = env.mark,
                                                   spec = shell.quote(rlocation(ctx, spec))), is_executable = True)
     carried = [instrument.output] if instrument.output else files + [f for _path, f in instrument.placed]
-    return [DefaultInfo(executable = launcher, runfiles = ctx.runfiles(files = [spec] + carried + env))]
+    return [DefaultInfo(executable = launcher, runfiles = ctx.runfiles(files = [spec] + carried).merge(env.runfiles))]
 
 diff_test = rule(
     implementation = _diff_test_impl,

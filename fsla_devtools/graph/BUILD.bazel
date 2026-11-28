@@ -1,4 +1,4 @@
-"""The environment's store builder, which the environment extension runs (bazel/extensions.bzl), the bundle tag's
+"""The package's graph tools: the bundle tag's
 export of another workspace's entries (export.py, export.cquery), and the host C++ toolchain's root, unpacked from its
 RPMs (rpm_root.py, the `host_toolchain` tag)."""
 
@@ -7,8 +7,14 @@ load("//bazel:workspace.bzl", "tree_part")
 exports_files([
     "export.cquery",
     "export.py",
-    "make_env.py",
     "rpm_root.py",
 ])
 
 tree_part()
+
+#: this package's part of fsla-devtools' source package (the root's `:package`, which an environment composes)
+filegroup(
+    name = "package",
+    srcs = glob(["**/*"], exclude = ["BUILD.bazel", "**/__pycache__/**"]),
+    visibility = ["//:__pkg__"],
+)

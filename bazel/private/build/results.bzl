@@ -78,7 +78,7 @@ _RECORD_RUN = """\
 # stores each output file unless its record already holds it (an instrument on the device runs first)
 set -euo pipefail
 runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
-venv="$(dirname "$(readlink -f "$runfiles/{venv}")")"
+venv="$(dirname "$runfiles/{venv}")"
 exec "$venv/bin/python3" -I -m fsla_devtools.record --runfiles "$runfiles" --record {record} "$@"
 """
 
@@ -134,11 +134,11 @@ def _results_store_impl(ctx):
         progress_message = "Stamping and digesting %{label}'s record",
     )
     launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
-    mark, env = environment(ctx)
-    ctx.actions.write(launcher, _RECORD_RUN.format(venv = rlocation(ctx, mark),
+    env = environment(ctx)
+    ctx.actions.write(launcher, _RECORD_RUN.format(venv = env.mark,
                                                    record = shell.quote(rlocation(ctx, record))), is_executable = True)
     return [DefaultInfo(executable = launcher, files = depset([record]),
-                        runfiles = ctx.runfiles(files = [record] + env, transitive_files = carried))]
+                        runfiles = ctx.runfiles(files = [record], transitive_files = carried).merge(env.runfiles))]
 
 results_store = rule(
     implementation = _results_store_impl,
@@ -161,14 +161,14 @@ def _results_index_impl(ctx):
     records = [f for f in ctx.files.records if f.short_path.startswith(ctx.attr.directory + "/")]
     if not records:
         fail("%s: no file of `records` is under %s/" % (ctx.label, ctx.attr.directory))
-    mark, env = environment(ctx)
+    env = environment(ctx)
     ctx.actions.run_shell(
-        #: the environment by its files: the key keys the index, the mark resolves to the store venv where it runs
-        inputs = records + env,
+        #: the environment as the action's tool: its launcher, its runfiles staged beside it, its key an input
+        inputs = records + [env.key],
+        tools = [env.tool],
         outputs = [db],
-        command = 'venv="$(dirname "$(readlink -f "$1")")" && PYTHONDONTWRITEBYTECODE=1 "$venv/bin/python3" ' +
-                  '-m fsla_devtools.results --root "$2" index --db "$3" >/dev/null',
-        arguments = [mark.path, ctx.attr.directory, db.path],
+        command = 'PYTHONDONTWRITEBYTECODE=1 "$1" -m fsla_devtools.results --root "$2" index --db "$3" >/dev/null',
+        arguments = [env.launcher.path, ctx.attr.directory, db.path],
         mnemonic = "ResultsIndex",
         progress_message = "indexing %d stored files of %s" % (len(records), ctx.attr.directory),
     )

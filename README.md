@@ -112,7 +112,7 @@ up, call, reset, one stopwatch) in a bundle, on cells named as targets (`cell`, 
 `cells.bzl`, every cell's fields, so a macro selects cells by their facts). `kind = "clock"` is the in-kernel clock read
 that proves a session's lock. An `interleaved_timing` names entries, a clock reader, `rounds`, `reps`, `warmup`, its
 `workspace` (the session is stored at its own label, `@<workspace>//<package>:<name>`) and a `claim`, and `bazel run`
-starts the SESSION PROGRAM (`python -m fsla_devtools.timing.session`, on the environment's store venv, `venv`) on its
+starts the SESSION PROGRAM (`python -m fsla_devtools.timing.session`, on the environment, `venv`) on its
 manifest:
 
 ```bash
@@ -177,7 +177,7 @@ the environment's interpreter as `TOOL ARGS... --json OUT`), `arguments` (`$(roo
 own path finds the tree and never the checkout the files link into, and runs the tool there with the tree as its import
 path. A tool that cannot run on what it was handed writes `{"refused": WHY}` and exits 0: the refusal is its output and
 stops nothing else. A tool that fails, or exits 0 without its JSON, fails. Without a device an instrument is an action
-(outside the sandbox, since the environment's interpreter reads the store), its JSON a build output; it sees no device
+(the environment's launcher its tool), its JSON a build output; it sees no device
 and no machine's home. ON THE DEVICE (`devices`, the devices' identity, which keys its record) it is never an action: a
 build holds the quiet lock, and the GPU taken under it deadlocks against a measurement, which takes the GPU first, so
 it runs in the run phase of the store target that records it, in the run's environment, taking the machine's locks
@@ -423,7 +423,7 @@ first trims the repository cache's unused downloads when a trim is due. `bazel -
 
 | Tag | Repository |
 |---|---|
-| `python` | a Python environment: the pinned CPython, a hash-pinned lock's packages, then packages pinned by commit and this module's `fsla_devtools`, built once a key into the machine's shared store (`fsla_devtools.graph.make_env`, itself run on the pinned CPython); `isolated_builds = False` builds the pinned packages against the environment, for one whose build imports a locked package. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools, so the action has them wherever it runs, a sandbox or a remote executor. The environment BY LABEL is `@<name>//:venv` (its `flags.bzl`'s `VENV`): the store venv's completion mark through the repository's link to the venv, and `environment.key`, the venv's key. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`): a script resolves the venv from the mark's runfiles path where it runs, an action names the interpreter by its execution-root path through the link, a description carries the mark's runfiles path (`fsla_devtools.timing.interpreter`), and the key is an input of each -- so no command, script or output names the store's machine path |
+| `python` | a Python environment by label, built in the graph: `:venv` is `py_environment` (`bazel/private/python/environment.bzl`), the interpreter's binary and standard library, every wheel of the lock (`requirements`: the workspace's `pip.parse` hub's `requirements.bzl`, rules_python's wheel repositories, one a wheel, fetched by Bazel's downloader against the lock's hashes and held once in the shared repository cache), the source packages pinned by commit (`packages`: an `http_archive`'s filegroup) and this module's `fsla_devtools` (`devtools`, the root's `:package`), composed as RUNFILES: one link a file in a tree of real directories (`<name>.venv/`: `bin/python3`, `pyvenv.cfg`, `lib/python3.X/site-packages/`, the wheels' scripts in `bin/`), so a wheel's `$ORIGIN/../../nvidia/...` resolves inside the tree as in one installed site-packages (a tree of directory links would climb out of it, item 3's probe) and nothing is copied or lives outside Bazel. A test or a run takes the environment's runfiles; an action runs its launcher (the target's executable, `$0.runfiles/<root>/bin/python3`) as a tool, whose runfiles Bazel stages beside it in a sandbox and on an executor; its key (`<name>.key`: the lock's digest, the wheel repositories by name, the packages' files' digests) is an input of every record made on it. uv compiles the lock (`lock_update`) and builds nothing. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`, `PyEnvironmentInfo`): a script finds it beside its runfiles' workspace directory (`venv_line`), an action runs its launcher, a description carries its mark's runfiles path (`<root>/pyvenv.cfg`, `fsla_devtools.timing.interpreter`) -- so no command, script or output names a machine path |
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
 | `host_gpu` | the machine's devices' identity, which the actions and tests that depend on them are keyed on, written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
@@ -440,11 +440,6 @@ is fixed by their pins and the files they read), so Bazel unpacks each once into
 (`host.build_cache`'s `repository/contents`) and every checkout's output base links it; `host_gpu` reads the dev config's
 `host.devices` and `tree` the workspace, `cells` and `docrefs` are made from this module's source, `bundle` is another
 workspace's build, and each is made per checkout.
-
-**The environment store is bounded.** `host.store_max_gb` and `host.store_max_age_days` (the dev config) bound the store
-the `python` tag builds into: each environment build sweeps, under the store's lock, the environments idle past the age
-and the cached wheels nothing hardlinks, and, over the size, the oldest of them, never the environment it was asked for;
-a swept environment a checkout still names is rebuilt from the cache or the index.
 
 <a id="the-hermetic-check"></a>**The hermetic check** (`hermetic_test`, `fsla_devtools.hermetic`):
 every tool an action runs is pinned, and the machine gives only what an allowlist names with its reason. A workspace's

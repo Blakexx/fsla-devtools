@@ -58,12 +58,7 @@ MACHINE: dict[str, dict[str, Key]] = {
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
-                           "and the environment store (`bazel/`), the results index (`results/`); wipeable"),
-        "store_max_gb": Key("int", 20, "the environment store's size bound in GiB (uv's wheel cache and the venvs built "
-                            "from it, beside the build cache's `bazel/disk`, which fsla's rc bounds): each environment build "
-                            "sweeps the wheels and environments no live environment holds, oldest first, "
-                            "down to it"),
-        "store_max_age_days": Key("int", 30, "an environment or cached wheel idle this many days is swept"),
+                           "and the bundles' checkouts (`bazel/`), the results index (`results/`); wipeable"),
         #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
