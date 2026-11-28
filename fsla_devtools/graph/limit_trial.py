@@ -2,7 +2,7 @@
 cannot hold without systemd; run by hand on a quiet machine, after the slice is set up (`bazel run //:dev_slice`):
 
     python3 -m fsla_devtools.graph.limit_trial place --config DIR W1 W2 [-- BUILD ARGS]
-    python3 -m fsla_devtools.graph.limit_trial overload
+    python3 -m fsla_devtools.graph.limit_trial overload [--high-mb 3072 --max-mb 4096]
     python3 -m fsla_devtools.graph.limit_trial compare --before-config DIR --before W1 W2 --after-config DIR \\
         --after W3 W4 [--target //:library] [-- BUILD ARGS]
 
@@ -11,13 +11,17 @@ Bazel server is read where it runs: green when every server ran in its own scope
 
 `overload`: a process of the trial's own inside the slice, never a build -- first to between MemoryHigh and MemoryMax,
 which must be throttled (the slice's `memory.events` `high` rises) and live (`oom_kill` unchanged); then past MemoryMax
-with no swap of its own, which must be killed, its throttling counted before the kill. Refused while a server is busy.
+with no swap of its own and the throttle lifted (a process that cannot swap is throttled past MemoryHigh without end),
+which must be killed. Refused while a Bazel server runs
+in the slice; `--high-mb`/`--max-mb` set smaller limits for the trial alone (reverted after), where the machine's other
+processes would not leave a hog of the slice's own size room.
 
-`compare`: the same cold builds (`bazel clean`, no disk cache) of `--target` in N checkouts at once, under one config and
-then the other -- the slot pool's (a commit before the build limit) and the slice's: each checkout's wall time from its
-launch (the slot pool's queue before Bazel starts included), Bazel's own elapsed time, the wait between them, and the
-machine's peak memory in use (MemTotal - MemAvailable, sampled every half second), with the slice's `memory.peak` and
-`memory.events` under the slice. One JSON document on stdout, a table on stderr.
+`compare`: the same cold builds (fetched and analysed first, untimed; then `bazel clean`, each on an empty disk cache of
+its own) of `--target` in N checkouts at once, under one config and then the other -- the slot pool's (a commit before
+the build limit) and the slice's: each checkout's wall time from its launch (the slot pool's queue before Bazel starts
+included), Bazel's own elapsed time, the wait between them, and the machine's peak memory in use (MemTotal -
+MemAvailable, sampled every half second), with the slice's `memory.peak` and `memory.events` under the slice. One JSON
+document on stdout, a table on stderr.
 """
 from __future__ import annotations
 
@@ -25,8 +29,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -72,21 +78,42 @@ def _env(config: Path) -> dict:
     return {**os.environ, "FSLA_DEV_CONFIG": str(config)}
 
 
-def _builds(config: Path, checkouts: list[Path], args: list[str]) -> list[dict]:
-    """Each checkout's build at once: its launch-to-end wall time, Bazel's elapsed time and its exit."""
-    procs = []
+def _builds(config: Path, checkouts: list[Path], args: list[str], cold: bool = False) -> list[dict]:
+    """Each checkout's build at once: its launch-to-end wall time, Bazel's elapsed time and its exit. `cold`: each on an
+    empty disk cache of its own, deleted after, and no remote cache (a machine's rc may name one): under Bazel 9.3.1
+    neither `--disk_cache=` nor `--noremote_accept_cached` refuses the disk cache's hits."""
+    procs, caches = [], []
     for c in checkouts:
-        procs.append((c, time.monotonic(), subprocess.Popen(["bazel", "build", *args], cwd=c, env=_env(config),
+        own = []
+        if cold:
+            caches.append(tempfile.mkdtemp(prefix="limit-trial-"))
+            own = [f"--disk_cache={caches[-1]}", "--remote_cache="]
+        procs.append((c, time.monotonic(), subprocess.Popen(["bazel", "build", *own, *args], cwd=c, env=_env(config),
                                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)))
-    rows = []
-    for c, start, p in procs:
+    #: each build's output read and its end stamped by a thread of its own: read one after another, a build that ended
+    #: first would be stamped when the one before it in the list did
+    ended: dict[int, tuple[str, float]] = {}
+
+    def finish(i: int, p: subprocess.Popen) -> None:
         out, _ = p.communicate()
-        wall = time.monotonic() - start
+        ended[i] = (out, time.monotonic())
+
+    readers = [threading.Thread(target=finish, args=(i, p)) for i, (_, _, p) in enumerate(procs)]
+    for r in readers:
+        r.start()
+    for r in readers:
+        r.join()
+    rows = []
+    for i, (c, start, p) in enumerate(procs):
+        out, end = ended[i]
+        wall = end - start
         found = ELAPSED.findall(out)
         elapsed = float(found[-1]) if found else None
         rows.append({"checkout": str(c), "rc": p.returncode, "wall_s": round(wall, 1), "bazel_elapsed_s": elapsed,
                      "wait_s": round(wall - elapsed, 1) if elapsed is not None else None,
                      "tail": out.strip().splitlines()[-3:]})
+    for cache in caches:
+        shutil.rmtree(cache, ignore_errors=True)
     return rows
 
 
@@ -96,6 +123,8 @@ def place(a) -> int:
     rows = _builds(a.config, a.checkouts, a.args or ["//:library"])
     sampler.done.set()
     sampler.join()
+    for c in a.checkouts:
+        subprocess.run(["bazel", "clean", "--expunge"], cwd=c, env=_env(a.config), capture_output=True)
     ok = all(r["rc"] == 0 for r in rows)
     for c in a.checkouts:
         seen = sampler.placements[str(c.resolve())]
@@ -113,35 +142,52 @@ HOG = ("import sys, time\nmb, hold = int(sys.argv[1]), float(sys.argv[2])\nchunk
        "time.sleep(hold)\nprint('held', mb, flush=True)\n")
 
 
+def _set(*properties: str) -> None:
+    subprocess.run(["systemctl", "--user", "set-property", "--runtime", bl.SLICE, *properties], capture_output=True,
+                   check=True)
+
+
 def _hog(mb: int, *properties: str) -> subprocess.CompletedProcess:
     cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={bl.SLICE}",
            *(f"--property={p}" for p in properties), "--", sys.executable, "-c", HOG, str(mb), "3"]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 
 
-def overload(_a) -> int:
-    busy = [s for s in bl.servers() if bl.busy(s)]
-    if busy:
-        raise SystemExit(f"overload: refused -- {len(busy)} server(s) are building ({[str(s.workspace) for s in busy]}); "
-                         "run it on a quiet machine")
+def overload(a) -> int:
+    inside = [s for s in bl.servers() if s.cgroup.startswith(bl.slice_cgroup())]
+    if inside:
+        raise SystemExit(f"overload: refused -- {len(inside)} Bazel server(s) run in {bl.SLICE} "
+                         f"({[str(s.workspace) for s in inside]}), whose memory a hog would take: `bazel shutdown` them")
     limits = [(_group() / name).read_text().strip() for name in ("memory.high", "memory.max")]
     if not all(v.isdigit() for v in limits):
         raise SystemExit(f"overload: refused -- {bl.SLICE} holds no memory limits ({limits}): bazel run //:dev_slice")
-    high, top = (int(v) // 2**20 for v in limits)
-    before = _events()
-    throttled = _hog((high + top) // 2)
-    mid = _events()
-    killed = _hog(top + 1024, "MemorySwapMax=0")
-    after = _events()
+    #: the slice's own limits, or smaller ones set for the trial alone (`--runtime`, reverted after): the machine's other
+    #: processes hold memory beside the slice, so a hog sized to the machine's limits would press the whole machine
+    if a.high_mb:
+        _set(f"MemoryHigh={a.high_mb}M", f"MemoryMax={a.max_mb}M")
+    high, top = (int((_group() / n).read_text()) // 2**20 for n in ("memory.high", "memory.max"))
+    try:
+        before = _events()
+        throttled = _hog((high + top) // 2)
+        mid = _events()
+        #: past MemoryHigh a process that cannot swap is throttled without end, never reaching MemoryMax (measured: a
+        #: 5 GB hog under a 3 GB MemoryHigh still stalled after 15 minutes), so the kill is shown with the throttle lifted
+        _set("MemoryHigh=infinity")
+        killed = _hog(top + 1024, "MemorySwapMax=0")
+        after = _events()
+    finally:
+        subprocess.run(["systemctl", "--user", "revert", bl.SLICE], capture_output=True, check=True)
+        back = ", ".join(f"{n} {(_group() / n).read_text().strip()}" for n in ("memory.high", "memory.max"))
+        print(f"{bl.SLICE}: its unit's limits back ({back})")
     rows = [
         (throttled.returncode == 0, f"a hog of {(high + top) // 2} MB (between MemoryHigh {high} and MemoryMax {top}) "
          f"lived: exit {throttled.returncode}"),
         (mid["high"] > before["high"], f"it was throttled: memory.events high {before['high']} -> {mid['high']}"),
         (mid["oom_kill"] == before["oom_kill"], f"nothing was killed: oom_kill {before['oom_kill']} -> {mid['oom_kill']}"),
         (killed.returncode != 0, f"a hog of {top + 1024} MB with no swap of its own was stopped: exit {killed.returncode}"),
-        (after["oom_kill"] > mid["oom_kill"] and after["high"] > mid["high"],
-         f"throttled before it was killed: high {mid['high']} -> {after['high']}, oom_kill {mid['oom_kill']} -> "
-         f"{after['oom_kill']}, max {mid.get('max')} -> {after.get('max')}"),
+        (after["oom_kill"] > mid["oom_kill"],
+         f"killed only past MemoryMax: oom_kill {mid['oom_kill']} -> {after['oom_kill']}, max {mid.get('max')} -> "
+         f"{after.get('max')}"),
     ]
     for ok, what in rows:
         print(f"{'ok ' if ok else 'RED'}  {what}")
@@ -149,13 +195,16 @@ def overload(_a) -> int:
 
 
 def _arm(name: str, config: Path, checkouts: list[Path], args: list[str], slice_: bool) -> dict:
+    #: every checkout's repositories fetched and its graph analysed first, one at a time and untimed, then its outputs
+    #: cleaned (`bazel clean` keeps the fetched repositories): the timed builds are the compiles alone
     for c in checkouts:
+        subprocess.run(["bazel", "build", "--nobuild", *args], cwd=c, env=_env(config), capture_output=True, check=True)
         subprocess.run(["bazel", "clean"], cwd=c, env=_env(config), capture_output=True, check=True)
     events = _events() if slice_ else None
     sampler = Sampler(checkouts)
     sampler.start()
     start = time.monotonic()
-    rows = _builds(config, checkouts, args)
+    rows = _builds(config, checkouts, args, cold=True)
     makespan = time.monotonic() - start
     sampler.done.set()
     sampler.join()
@@ -166,13 +215,14 @@ def _arm(name: str, config: Path, checkouts: list[Path], args: list[str], slice_
         doc["slice_memory_peak_mb"] = int(peak.read_text()) // 2**20 if peak.exists() else None
         after = _events()
         doc["slice_memory_events"] = {k: after[k] - events.get(k, 0) for k in after}
+    #: the arm's output bases go with it: a trial leaves the disk as it found it
     for c in checkouts:
-        subprocess.run(["bazel", "shutdown"], cwd=c, env=_env(config), capture_output=True)
+        subprocess.run(["bazel", "clean", "--expunge"], cwd=c, env=_env(config), capture_output=True)
     return doc
 
 
 def compare(a) -> int:
-    args = ["--disk_cache=", a.target, *a.args]
+    args = [a.target, *a.args]
     doc = {"target": a.target, "args": a.args,
            "arms": [_arm("slot pool", a.before_config, a.before, args, False),
                     _arm("slice", a.after_config, a.after, args, True)]}
@@ -195,7 +245,9 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("place")
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("checkouts", type=Path, nargs="+")
-    sub.add_parser("overload")
+    o = sub.add_parser("overload")
+    o.add_argument("--high-mb", type=int, help="the slice's MemoryHigh for the trial alone (with --max-mb)")
+    o.add_argument("--max-mb", type=int, help="its MemoryMax for the trial alone")
     c = sub.add_parser("compare")
     c.add_argument("--before-config", type=Path, required=True)
     c.add_argument("--before", type=Path, nargs="+", required=True)
