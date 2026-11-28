@@ -1,24 +1,25 @@
-"""THE `host_gpu` TAG'S REPOSITORY: the machine's devices' identity, an input of every device test tier.
+"""THE `host_gpu` TAG'S REPOSITORY: the machine's devices' identity, an input of every device test tier, written from the
+dev config's `host.devices` (fsla_devtools.graph.devices) -- never detected: no tool runs here.
 """
 
 def _host_gpu_impl(rctx):
-    #: only a device tier reads this repository, and a device tier on a machine that cannot name its devices refuses
-    smi = rctx.which("nvidia-smi")
-    if not smi:
-        fail("no nvidia-smi on PATH: a device test tier is keyed on the machine's devices -- load the NVIDIA driver, " +
-             "whose nvidia-smi names them, or run a tier that needs none")
-    #: read again when the driver moves: its tools move with it
-    rctx.watch(smi)
-    found = rctx.execute([smi, "--query-gpu=index,name,uuid,driver_version,compute_cap,memory.total", "--format=csv,noheader"])
-    if found.return_code != 0 or not found.stdout.strip():
-        fail("nvidia-smi names no device (exit %d): %s -- a device test tier needs one" % (found.return_code, found.stderr))
-    rctx.file("identity.txt", "# THE MACHINE'S DEVICES, an input of every device test tier\n" + found.stdout)
+    #: the devices the front door hands every repository rule (`--repo_env=FSLA_HOST_DEVICES`, from `host.devices`); read
+    #: through the repository environment, so a changed config re-fetches this repository and nothing else
+    encoded = rctx.getenv("FSLA_HOST_DEVICES")
+    if encoded == None:
+        fail("FSLA_HOST_DEVICES is unset: run Bazel through its front door, `bazel` (fsla_devtools.graph.front_door)")
+    devices = json.decode(encoded)
+    if not devices:
+        #: only a device tier reads this repository, and a device tier on a machine that names no device refuses
+        fail("host.devices names no device: a device test tier is keyed on the machine's devices -- set them in the dev " +
+             "config's host.json (`bazel run //:check` prints the line from nvidia-smi), or run a tier that needs none")
+    lines = ["%d, %s, %s, %s, %s, %d MiB\n" % (i, d["name"], d["uuid"], d["driver"], d["compute_cap"], d["memory_mib"])
+             for i, d in enumerate(devices)]
+    rctx.file("identity.txt", "# THE MACHINE'S DEVICES, an input of every device test tier\n" + "".join(lines))
     rctx.file("BUILD.bazel", 'exports_files(["identity.txt"], visibility = ["//visibility:public"])\n')
 
 host_gpu_repo = repository_rule(
     implementation = _host_gpu_impl,
-    #: read at every fetch, so a device swapped under one driver is the key's too
-    local = True,
-    doc = "The machine's devices (each one's name, UUID, driver and compute capability), an input of every device " +
-          "test tier: a pass is the device's, never replayed for another.",
+    doc = "The machine's devices (each one's name, UUID, driver and compute capability) from the dev config, an input " +
+          "of every device test tier: a pass is the device's, never replayed for another.",
 )

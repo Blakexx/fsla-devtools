@@ -9,7 +9,6 @@
   "environment": {},
   "tools": {
     "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine",
-    "nvidia-smi": "the devices' identity (`host_gpu`): a device test's pass is its device's, and the GPU driver is a device test's input by design",
     "mkdir": "makes the staging directory the environment's local package is copied into: no content",
     "cp": "copies the environment's local package into its staging directory: the bytes copied are the input"
   }

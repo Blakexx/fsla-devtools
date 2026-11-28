@@ -35,7 +35,7 @@ from pathlib import Path
 
 from fsla_devtools import config
 from fsla_devtools.disk import downloads, floor, worktrees
-from fsla_devtools.graph import build_limit
+from fsla_devtools.graph import build_limit, devices
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -93,6 +93,8 @@ def machine_rc() -> Path:
            is not None else "")
         + (f"common --repo_contents_cache_gc_max_age={days}d\n"
            if (days := config.machine('host.repo_contents_max_age_days')) is not None else "")
+        #: the machine's devices, as the config names them (fsla_devtools.graph.devices): the `host_gpu` repository's input
+        + devices.rc_line(devices.configured())
         #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
         + "".join(f"build {flag}\n" for flag in build_limit.resources(build_limit.budget())))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own

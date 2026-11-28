@@ -50,6 +50,10 @@ class FrontDoor(unittest.TestCase):
         text = front_door.machine_rc().read_text()
         self.assertIn(f"--disk_cache={self.root / 'cache' / 'bazel' / 'disk'}", text)
 
+    def test_the_machine_rc_hands_the_config_s_devices_to_the_repositories(self):
+        text = front_door.machine_rc().read_text()
+        self.assertIn("common '--repo_env=FSLA_HOST_DEVICES=[]'", text)
+
     def test_the_machine_rc_names_the_store_s_bound(self):
         (self.root / "config" / "host.json").write_text(
             f'{{"build_cache": "{self.root / "cache"}", "store_max_gb": 3, "store_max_age_days": 7}}')

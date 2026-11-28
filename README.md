@@ -18,7 +18,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the environment's store builder, the bundle tag's export of another workspace's entries, the test tiers' sharding plugin |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the environment's store builder, the bundle tag's export of another workspace's entries, the test tiers' sharding plugin |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
@@ -370,7 +370,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk)), `clock` (the SM
+machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -426,7 +426,7 @@ first trims the repository cache's unused downloads when a trim is due. `bazel -
 | `python` | a Python environment: the pinned CPython, a hash-pinned lock's packages, then packages pinned by commit and this module's `fsla_devtools`, built once a key into the machine's shared store (`fsla_devtools.graph.make_env`, itself run on the pinned CPython); `isolated_builds = False` builds the pinned packages against the environment, for one whose build imports a locked package. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools, so the action has them wherever it runs, a sandbox or a remote executor. The environment BY LABEL is `@<name>//:venv` (its `flags.bzl`'s `VENV`): the store venv's completion mark through the repository's link to the venv, and `environment.key`, the venv's key. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`): a script resolves the venv from the mark's runfiles path where it runs, an action names the interpreter by its execution-root path through the link, a description carries the mark's runfiles path (`fsla_devtools.timing.interpreter`), and the key is an input of each -- so no command, script or output names the store's machine path |
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
-| `host_gpu` | the machine's devices' identity, which the actions and tests that depend on them are keyed on |
+| `host_gpu` | the machine's devices' identity, which the actions and tests that depend on them are keyed on, written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
 | `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
@@ -437,8 +437,8 @@ first trims the repository cache's unused downloads when a trim is due. `bazel -
 
 `python`, `pinned`, `cuda_toolkit` and `data` are REPRODUCIBLE repositories (`repo_metadata(reproducible = True)`: their result
 is fixed by their pins and the files they read), so Bazel unpacks each once into the repo contents cache
-(`host.build_cache`'s `repository/contents`) and every checkout's output base links it; `host_gpu` and `tree` read the
-machine or the workspace, `cells` and `docrefs` are made from this module's source, `bundle` is another
+(`host.build_cache`'s `repository/contents`) and every checkout's output base links it; `host_gpu` reads the dev config's
+`host.devices` and `tree` the workspace, `cells` and `docrefs` are made from this module's source, `bundle` is another
 workspace's build, and each is made per checkout.
 
 **The environment store is bounded.** `host.store_max_gb` and `host.store_max_age_days` (the dev config) bound the store

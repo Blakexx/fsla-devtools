@@ -36,6 +36,11 @@ MACHINE: dict[str, dict[str, Key]] = {
     "host": {
         "nvcc_threads": Key("int", 2, "the nvcc -t the front door hands an older commit a `bundle` builds by its own "
                             "pins (FSLA_NVCC_THREADS); today's graph compiles with a unit's architecture count"),
+        #: THE MACHINE'S DEVICES (fsla_devtools.graph.devices), chosen here and never detected: what every device tier
+        #: is keyed on (the `host_gpu` repository), held to the driver's by the machine check
+        "devices": Key("devices?", None, "the machine's GPUs, each {\"name\", \"uuid\", \"driver\", \"compute_cap\", "
+                       "\"memory_mib\"} as nvidia-smi names them (`bazel run //:check` prints the line); the identity "
+                       "every device test is keyed on. Null or []: no device"),
         #: THE BUILD'S LIMIT (fsla_devtools.graph.build_limit), chosen here and never detected
         "build_limit": Key("str", "server", "how the machine's builds are limited: \"server\", each Bazel server "
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
@@ -108,6 +113,18 @@ def directory() -> Path:
     return Path(pointer).expanduser() if pointer else Path.home() / ".config" / "fsla"
 
 
+#: one device of `host.devices` (fsla_devtools.graph.devices.FIELDS): its strings, and its memory in MiB
+_DEVICE_STRINGS = ("name", "uuid", "driver", "compute_cap")
+
+
+def _devices(value: Any) -> bool:
+    """A `host.devices` value: a list of devices, each exactly its fields."""
+    return isinstance(value, list) and all(
+        isinstance(d, dict) and sorted(d) == sorted((*_DEVICE_STRINGS, "memory_mib"))
+        and all(isinstance(d[f], str) and "'" not in d[f] for f in _DEVICE_STRINGS)
+        and isinstance(d["memory_mib"], int) and not isinstance(d["memory_mib"], bool) for d in value)
+
+
 def _check(section: str, name: str, key: Key, value: Any) -> Any:
     kind, optional = key.kind.rstrip("?"), key.kind.endswith("?")
     where = f"{directory() / (section + '.json')}: {name}"
@@ -118,7 +135,7 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
     strings = isinstance(value, list) and all(isinstance(x, str) for x in value)
     ok = {"path": isinstance(value, str), "str": isinstance(value, str), "int": isinstance(value, int)
           and not isinstance(value, bool), "float": isinstance(value, (int, float)) and not isinstance(value, bool),
-          "bool": isinstance(value, bool), "argv": strings, "paths": strings}
+          "bool": isinstance(value, bool), "argv": strings, "paths": strings, "devices": _devices(value)}
     if not ok[kind]:
         raise SystemExit(f"{where} must be {kind}, got {value!r} ({key.doc})")
     if kind == "paths":
