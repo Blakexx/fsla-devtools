@@ -1,29 +1,32 @@
-"""THE HOST-COMPUTE BUDGET, ONE POOL FOR EVERY CPU-HEAVY TOOL (moved from fsla's `tools/host_budget.py`; LOCKS brief,
-Blake 2026-08-29: "add locks around our tooling where it makes sense ... maybe semaphores, allow some controlled level
-of parallelism").
+"""THE HOST'S QUIET LOCK AND ITS FILE LOCKS: no build beside a measurement, and one writer of a shared file.
 
-**WHY ONE POOL.** fsla's `build_lock.py` once counted `cicc` processes only -- but a `compute-sanitizer` run, a
-`clang-tidy --cuda-host-only` pass over one translation unit, and a pytest tier that forks workers are all host-CPU-heavy
-in the same way a compile is, and none of them drew from the budget a compile did. Three of those beside a full-budget
-compile is the "12+ cicc on one host" shape with a different process name on each contender. Slot counts live in exactly
-one place -- here -- and every build draws its compile slots from this pool (the graph's front door, around each build
-phase).
+**THE QUIET LOCK.** A measurement needs the host to itself: no compile, test shard or sanitizer competing for its CPU
+while a number is read (fsla's docs/measurement.md, "no build runs beside a session"). `quiet()` is that exclusion and
+nothing else -- one reader/writer lock in `host.lock_dir`: every build phase (the graph's front door), a CPU-only test
+shard and a CPU-heavy command under this module's CLI hold it SHARED, any number at once; a measurement (a timing
+session, its memory pass, a diff over a side on the device) holds it EXCLUSIVE, after the GPU lock. It counts nothing:
+how much CPU and memory the builds take is the build's limit (`fsla_devtools.graph.build_limit`: each Bazel server's
+`--local_resources`, and the machine's slice where `host.build_limit` is "machine"), never a pool of slots.
 
-**THE MECHANISM**, the one `fsla_devtools.locks.gpu` also uses, generalized to N callers: `budget_slots()` lock files
-under `host.lock_dir` (dev config; default `/tmp/fsla-locks`, made on first use -- a test points every acquirer at a
-throwaway directory instead of the real, possibly contended, locks). `acquire(n)` waits for at least one free slot
-(never proceeds with zero), then opportunistically takes up to `n` more that are free right now without waiting further
-for them -- so N concurrent callers each make some progress rather than one winning the whole budget or all of them
-deadlocking. `acquire(n, exclusive=True)` waits for and holds every slot (a gate draw).
+**THE LOCK ORDER IS THE GPU, THEN THE QUIET LOCK.** A measurement takes the GPU exclusive and then waits here for the
+builds to finish; a holder of the GPU lock (a device test, the sanitizer) never also takes this lock -- the GPU lock
+already keeps it apart from a measurement -- and a shared holder here never waits on the GPU, so the two orders never
+cross.
 
-**REENTRANT BY CONSTRUCTION**: an acquire sets `FSLA_HOST_BUDGET_HELD` in the process environment; a nested acquire that
-finds the marker set is a no-op, so an outer tool that holds slots and calls an inner tool that also acquires cannot
-self-deadlock. `host.locks_trace` prints every acquire and release with the holder pid and slot count, for every lock in
-this module and `fsla_devtools.locks.gpu` alike.
+**REENTRANT BY CONSTRUCTION**: a hold sets `FSLA_QUIET_HELD` in the process environment; a nested `quiet()` that finds
+it set is a no-op, so an outer tool that holds the lock and starts an inner one that also takes it cannot deadlock on
+itself (a session's entry workers, a CLI command that runs a tool). `host.locks_trace` prints every hold and release,
+for every lock here and in `fsla_devtools.locks.gpu` alike.
+
+**THE READER/WRITER PRIMITIVE** (`rw_lock`) is the GPU lock's too: one `{base}.rw` file locked shared or exclusive, and
+one admission mutex `{base}.wq` held across an exclusive request's wait, because Linux's `flock()` gives a pending
+exclusive request no priority over a fresh shared one -- without it a steady stream of builds would keep a measurement
+waiting forever (found by `fsla_devtools.locks.gpu`'s own gate: a second shared holder walked past a pending exclusive
+one).
 
 **FILE LOCKS.** A handful of tools write ONE shared artifact from potentially-concurrent invocations (a ratify manifest,
-a generated header) -- not a counting resource, just mutual exclusion over one output. `file_lock(name)` is that
-primitive: one named exclusive lock, short-held, reentrant the same way.
+a generated header, a workspace's Bazel server start): `file_lock(name)` is one named exclusive lock, short-held,
+reentrant the same way.
 """
 from __future__ import annotations
 
@@ -33,36 +36,12 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from ..config import machine
 
-
-def _default_slots() -> int:
-    """Cores - 2, capped by host memory: a cicc peaks near 2.3 GB on fsla's templated translation units (3 GB with
-    headroom) and the host also runs the coordinating pythons (a torch import is 1-2 GB), so 8 GB is reserved and the
-    budget never admits more compilers than the machine holds without swapping (the 2026-08-29 freeze was 13 cicc on a
-    23 GB host)."""
-    cores = max(1, (os.cpu_count() or 4) - 2)
-    try:
-        with open("/proc/meminfo") as f:
-            total_kb = int(next(line for line in f if line.startswith("MemTotal:")).split()[1])
-        gb = total_kb / 1024 / 1024
-        by_memory = max(1, int((gb - 8.0) / 3.0))
-    except (OSError, StopIteration, ValueError):
-        by_memory = 4
-    return max(1, min(cores, by_memory))
-
-
-def budget_slots() -> int:
-    """The pool's size: `host.budget_slots`, else derived from the cores and memory (`_default_slots`). Cores - 2 leaves
-    headroom for the interactive shell and the agent driving the tool."""
-    return machine("host.budget_slots") or _default_slots()
-
-
-HELD_MARKER = "FSLA_HOST_BUDGET_HELD"
+QUIET_MARKER = "FSLA_QUIET_HELD"
 
 
 def _lock_dir() -> Path:
@@ -71,10 +50,6 @@ def _lock_dir() -> Path:
     path = Path(machine("host.lock_dir"))
     path.mkdir(parents=True, exist_ok=True)
     return path
-
-
-def _slot_path(i: int) -> Path:
-    return _lock_dir() / f"fsla_host_budget_slot_{i}.lock"
 
 
 def trace(msg: str) -> None:
@@ -96,95 +71,50 @@ def lower_priority(who: str) -> None:
     subprocess.run([ionice, "-c", "3", "-p", str(os.getpid())], check=False, capture_output=True)
 
 
-def _try_acquire(i: int):
-    fd = open(_slot_path(i), "w")  # noqa: SIM115 -- lock handle outlives this call
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fd.close()
-        return None
-    return fd
-
-
-def _blocking_acquire(i: int, label: str):
-    fd = open(_slot_path(i), "w")  # noqa: SIM115 -- see _try_acquire
-    trace(f"waiting for host-budget slot {i} ({label}) ...")
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    return fd
+def _open(path: str) -> int:
+    #: the lock directory is made on first use (a fresh boot's /tmp holds none)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    return os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
 
 
 @contextmanager
-def acquire(n: int = 1, *, exclusive: bool = False, label: str = "host-budget"):
-    """Hold `held` slots (yielded) of the host-compute budget for the block.
-
-    `exclusive=True`: waits for and holds ALL `budget_slots()` slots -- a
-    gate draw, for a caller that wants the whole host to itself.
-    `exclusive=False` (default): waits for at least one free slot, then takes
-    up to `n` more that are free right now without waiting further.
-    """
-    if HELD_MARKER in os.environ:
-        trace(f"reentrant acquire ({label}); an ancestor already holds the budget")
-        yield budget_slots() if exclusive else max(1, n)
-        return
-
-    total = budget_slots()
-    n = total if exclusive else max(1, min(n, total))
-    held: list = []
+def rw_lock(base: str, *, exclusive: bool):
+    """`{base}.rw` held shared or exclusive for the block, admitted through `{base}.wq` (the module docstring): an
+    exclusive request holds `wq` across its whole wait, so no new shared holder joins while it is outstanding; a shared
+    request holds `wq` only for its own uncontended join."""
+    wq = _open(f"{base}.wq")
+    rw = _open(f"{base}.rw")
     try:
-        if exclusive:
-            # An exclusive draw collects every slot; two exclusive drawers collecting
-            # at once would each hold a subset and wait on the other's forever, so
-            # the collection itself runs under one admission mutex.
-            trace(f"exclusive draw ({label}): waiting for all {total} slot(s) ...")
-            with open(_lock_dir() / "fsla_host_budget_exclusive.lock", "a+") as admission:
-                fcntl.flock(admission, fcntl.LOCK_EX)
-                try:
-                    for i in range(total):
-                        held.append(_blocking_acquire(i, label))
-                finally:
-                    fcntl.flock(admission, fcntl.LOCK_UN)
-        else:
-            for i in range(total):
-                if len(held) >= n:
-                    break
-                fd = _try_acquire(i)
-                if fd is not None:
-                    held.append(fd)
-            if not held:
-                #: NEVER a hardcoded slot index here: with more than one
-                #: caller contending, WHICH slot each already holds is a
-                #: race, so waiting on slot 0 specifically can wait forever
-                #: on a slot nobody is about to free while a DIFFERENT one
-                #: frees immediately (found by this module's own gate: a
-                #: release of "the other" holder never unblocked a waiter
-                #: pinned to slot 0). Poll the whole sweep instead -- ANY
-                #: slot freeing is progress.
-                while not held:
-                    for i in range(total):
-                        fd = _try_acquire(i)
-                        if fd is not None:
-                            held.append(fd)
-                            break
-                    if not held:
-                        time.sleep(0.01)
-                for i in range(total):
-                    if len(held) >= n:
-                        break
-                    fd = _try_acquire(i)
-                    if fd is not None:
-                        held.append(fd)
-        trace(f"holding {len(held)}/{total} host-budget slot(s) ({label})")
-        os.environ[HELD_MARKER] = str(os.getpid())
+        fcntl.flock(wq, fcntl.LOCK_EX)
         try:
-            yield len(held)
+            fcntl.flock(rw, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         finally:
-            os.environ.pop(HELD_MARKER, None)
+            fcntl.flock(wq, fcntl.LOCK_UN)
+            os.close(wq)
+        yield
     finally:
-        for fd in held:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            fd.close()
-        if held:
-            trace(f"released {len(held)} host-budget slot(s) ({label})")
+        fcntl.flock(rw, fcntl.LOCK_UN)
+        os.close(rw)
+
+
+@contextmanager
+def quiet(*, exclusive: bool = False, label: str = "quiet"):
+    """The quiet lock for the block: shared for a build or a CPU-heavy tool, exclusive for a measurement (the module
+    docstring). Reentrant through `FSLA_QUIET_HELD`."""
+    if QUIET_MARKER in os.environ:
+        trace(f"reentrant quiet ({label}); an ancestor already holds it")
+        yield
+        return
+    mode = "exclusive" if exclusive else "shared"
+    trace(f"waiting for the quiet lock {mode} ({label}) ...")
+    with rw_lock(str(_lock_dir() / "fsla_quiet"), exclusive=exclusive):
+        trace(f"holding the quiet lock {mode} ({label})")
+        os.environ[QUIET_MARKER] = str(os.getpid())
+        try:
+            yield
+        finally:
+            os.environ.pop(QUIET_MARKER, None)
+            trace(f"released the quiet lock ({label})")
 
 
 #: One marker per named file lock, so holding the manifest lock does not make
@@ -198,9 +128,8 @@ def _file_held_marker(name: str) -> str:
 def file_lock(name: str, *, label: str | None = None):
     """One short-held EXCLUSIVE lock over a single named shared artifact.
 
-    Not a counting resource like `acquire()` -- this is mutual exclusion over
-    ONE output (the records database, a ratify manifest, the generated
-    selection header), so two concurrent writers of the same artifact
+    Not a counting resource -- this is mutual exclusion over ONE output (the records database, a ratify manifest, the
+    generated selection header, a workspace's Bazel server start), so two concurrent writers of the same artifact
     serialize instead of interleaving their writes.
     """
     label = label or name
@@ -227,28 +156,28 @@ def file_lock(name: str, *, label: str | None = None):
 
 
 def _main(argv: list[str]) -> int:
-    """`python -m fsla_devtools.locks.host [--slots N] [--exclusive] -- <command...>`
+    """`python -m fsla_devtools.locks.host [--exclusive] -- <command...>`
 
-    The one CLI for running a command under the host budget: a census compile, a clang-tidy
-    translation unit, anything CPU-heavy that is not `setup.py` (which acquires itself).
-    `--exclusive` is a gate draw. The command runs niced (`host.nice`).
+    A CPU-heavy command that is not a Bazel action (a census compile, a clang-tidy translation unit run by hand) as a
+    build runs: under the quiet lock shared (`--exclusive`: alone, as a measurement), niced (`host.nice`), and, where
+    `host.build_limit` is "machine", inside the build's slice (`fsla_devtools.graph.build_limit.in_slice`).
     """
     import argparse
 
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--slots", type=int, default=1)
+    from ..graph import build_limit
+
+    ap = argparse.ArgumentParser(prog="python -m fsla_devtools.locks.host")
     ap.add_argument("--exclusive", action="store_true")
     ap.add_argument("--label", default="cli")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
-        print("usage: python -m fsla_devtools.locks.host [--slots N] [--exclusive] -- <command...>",
-              file=sys.stderr)
+        print("usage: python -m fsla_devtools.locks.host [--exclusive] -- <command...>", file=sys.stderr)
         return 2
-    with acquire(a.slots, exclusive=a.exclusive, label=a.label):
-        lower_priority("host_budget")
-        return subprocess.run(cmd).returncode
+    with quiet(exclusive=a.exclusive, label=a.label):
+        lower_priority("host")
+        return subprocess.run(build_limit.in_slice(cmd)).returncode
 
 
 if __name__ == "__main__":

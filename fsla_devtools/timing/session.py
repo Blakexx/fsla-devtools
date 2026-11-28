@@ -11,7 +11,7 @@ starts this program on them. Nothing outlives the run: the program starts one en
 (`fsla_devtools.timing.entry_worker`, on the bundle's interpreter, with the bundle's runfiles as its whole import path),
 holds the machine's locks for the session, and stops every worker before it stores.
 
-In order, it: takes the GPU lock exclusive, then the host budget whole (no build runs during a session, and nothing lowers
+In order, it: takes the GPU lock exclusive, then the quiet lock exclusive (no build runs during a session, and nothing lowers
 its priority), then the machine's clock lock; refuses a host that declares no clock lock unless the session's claim says
 `unlocked`, and a locked host whose session names no clock reader; reads the machine's devices; sets every entry up on
 every cell it takes BEHIND A BARRIER, each worker reporting the digest of the code it draws cells with and the file each
@@ -31,7 +31,7 @@ session with every member set up TWICE, each copy in a worker of its own (`<owne
 cell, the per-rep ratios of the two copies, a over b, and `trusted` where their interquartile range holds one, so a
 comparison across workers is read beside what the gate found (`fsla_devtools.results.verdict`). THE MEMORY PASS
 (`measure_memory`, `mode` `memory`, stored at its own label) takes each entry on each cell alone under the GPU lock
-and the host budget: the caching allocator's peak over its calls and what it holds outside it, `memory.json`.
+and the quiet lock: the caching allocator's peak over its calls and what it holds outside it, `memory.json`.
 """
 from __future__ import annotations
 
@@ -275,7 +275,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
 
     seed, pool = seed_of(run), Pool()
     try:
-        with gpu_lock(mode="exclusive"), host.acquire(exclusive=True, label=f"timing session {p['session']}"), \
+        with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=f"timing session {p['session']}"), \
                 clock.held() as cfg:
             if cfg is None and p["claim"] != UNLOCKED:
                 raise Refused(f"this host declares no clock lock (its dev config's clock.json): a session here is "
@@ -324,7 +324,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
 
 
 def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
-    """THE MEMORY PASS: each entry on each cell alone, under the GPU lock and the host budget whole -- the caching
+    """THE MEMORY PASS: each entry on each cell alone, under the GPU lock and the quiet lock -- the caching
     allocator's peak over its `calls` (each after its reset), what stayed allocated, and the bytes it holds outside the
     allocator. A member that cannot set up is that row's failure; none that ran fails the pass."""
     p = manifest
@@ -332,7 +332,7 @@ def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devi
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in entries}
     portable, pool, cells, rows = _portable(runfiles), Pool(), {}, []
     try:
-        with gpu_lock(mode="exclusive"), host.acquire(exclusive=True, label=f"memory pass {p['session']}"):
+        with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=f"memory pass {p['session']}"):
             facts = {"devices": read_devices()}
             for entry in entries:
                 worker = _worker(pool, runfiles, entry)

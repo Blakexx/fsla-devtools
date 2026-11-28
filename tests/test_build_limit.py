@@ -1,0 +1,236 @@
+"""The build's limit (`fsla_devtools.graph.build_limit`) where it can be held without systemd: on a fake process table,
+a fake lock table and a fake cgroup tree, never a live slice (the live one is `fsla_devtools.graph.limit_trial`).
+
+- The budget is sized from the machine: its CPUs less the headroom, MemoryHigh and MemoryMax shares of its memory; the
+  slice's unit file and each server's `--local_resources` say it.
+- The slice's cgroup nests under the slice its name's prefix names; a workspace's scope is one leaf of it, which its
+  server's startup option names under "machine" and nothing names under "server".
+- The process table's Bazel servers are found with their workspace, output base and cgroup; one is busy while its output
+  base's lock is held.
+- Under "server" a command is refused while another server is busy, naming "machine"; never for its own workspace's
+  server, an ancestor of the command, or under the override.
+- The machine check's rows: under "server" one row; under "machine" each missing piece -- systemd, the delegated
+  controllers, the slice's unit and limits, a server outside its scope -- red with its fix.
+- `dev_slice` refuses under "server", and under "machine" writes the unit even before the user manager answers.
+`python -m unittest tests.test_build_limit`"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from fsla_devtools import config
+from fsla_devtools.graph import build_limit as bl
+
+UID = os.getuid()
+
+
+class Limit(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        saved = {k: os.environ.get(k) for k in (config.POINTER, "XDG_CONFIG_HOME", bl.OVERRIDE)}
+
+        def restore():
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+            config.reload()
+
+        self.addCleanup(restore)
+        os.environ.pop(bl.OVERRIDE, None)
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
+        self.mode("server")
+        meminfo = self.tmp / "meminfo"
+        meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\n")
+        self.b = bl.budget(cpus=16, meminfo=meminfo)
+
+    def mode(self, which: str) -> None:
+        root = self.tmp / f"config-{which}"
+        root.mkdir(exist_ok=True)
+        (root / "host.json").write_text(json.dumps({"build_limit": which, "gpu_shared_slots": 2}))
+        os.environ[config.POINTER] = str(root)
+        config.reload()
+
+    def fake_server(self, proc: Path, pid: int, workspace: Path, cgroup: str) -> Path:
+        output_base = self.tmp / f"ob{pid}"
+        output_base.mkdir()
+        (output_base / "lock").write_text("pid=1\nowner=client\n")
+        entry = proc / str(pid)
+        entry.mkdir(parents=True)
+        argv = ["bazel(x)", "-XX:+UseParallelGC", "-jar", "/install/abc/A-server.jar", f"--output_base={output_base}",
+                f"--workspace_directory={workspace}", "--max_idle_secs=10800"]
+        (entry / "cmdline").write_bytes(b"\0".join(w.encode() for w in argv) + b"\0")
+        (entry / "cgroup").write_text(f"0::{cgroup}\n")
+        return output_base
+
+    @staticmethod
+    def locks_holding(path: Path, at: Path) -> Path:
+        st = path.stat()
+        at.write_text(f"1: FLOCK  ADVISORY  WRITE 4242 {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:"
+                      f"{st.st_ino} 0 EOF\n")
+        return at
+
+
+class Budget(Limit):
+    def test_the_budget_is_the_machines_less_its_headroom(self):
+        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=21000))
+
+    def test_the_slices_unit_and_each_servers_share_say_it(self):
+        unit = bl.slice_unit(self.b)
+        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=21000M", "CPUQuota=1400%"):
+            self.assertIn(line + "\n", unit)
+        self.assertEqual(bl.resources(self.b), ["--local_resources=cpu=14", "--local_resources=memory=18000",
+                                                "--local_resources=gpu=2"])
+
+
+class Paths(Limit):
+    def test_the_slice_nests_under_its_prefix_and_a_workspace_has_one_leaf(self):
+        uid = 1000
+        self.assertEqual(bl.slice_cgroup(uid), f"/user.slice/user-{uid}.slice/user@{uid}.service/fsla.slice/fsla-build.slice")
+        ws = self.tmp / "ws"
+        ws.mkdir()
+        leaf = bl.server_cgroup(ws, 1000)
+        self.assertTrue(leaf.startswith(bl.slice_cgroup(1000) + "/fsla-bazel-") and leaf.endswith(".scope"))
+        self.assertEqual(bl.scope(ws), bl.scope(ws / "."))
+        self.assertNotEqual(bl.scope(ws), bl.scope(self.tmp))
+
+    def test_the_startup_option_names_the_leaf_under_machine_and_nothing_under_server(self):
+        ws = self.tmp
+        self.assertEqual(bl.startup(ws), [])
+        self.assertEqual(bl.in_slice(["make"]), ["make"])
+        self.mode("machine")
+        self.assertEqual(bl.startup(ws), [f"--experimental_cgroup_parent={bl.server_cgroup(ws)}"])
+        self.assertEqual(bl.in_slice(["make"])[:3], ["systemd-run", "--user", "--scope"])
+        self.assertIn(f"--slice={bl.SLICE}", bl.in_slice(["make"]))
+
+    def test_a_mode_outside_the_two_is_refused(self):
+        self.mode("slice")
+        with self.assertRaisesRegex(SystemExit, "one of"):
+            bl.mode()
+
+
+class Servers(Limit):
+    def test_the_servers_are_found_and_one_is_busy_while_its_lock_is_held(self):
+        proc = self.tmp / "proc"
+        (proc / "1").mkdir(parents=True)
+        (proc / "1" / "cmdline").write_bytes(b"/sbin/init\0")
+        (proc / "1" / "cgroup").write_text("0::/init.scope\n")
+        a = self.fake_server(proc, 101, self.tmp / "a", "/non-systemd")
+        self.fake_server(proc, 102, self.tmp / "b", "/x.scope")
+        found = bl.servers(proc)
+        self.assertEqual([(s.pid, s.workspace.name, s.cgroup) for s in found],
+                         [(101, "a", "/non-systemd"), (102, "b", "/x.scope")])
+        locks = self.locks_holding(a / "lock", self.tmp / "locks")
+        self.assertEqual([bl.busy(s, locks) for s in found], [True, False])
+
+
+class Refusal(Limit):
+    def setUp(self):
+        super().setUp()
+        self.proc = self.tmp / "proc"
+        self.mine = self.tmp / "mine"
+        self.mine.mkdir()
+        other = self.fake_server(self.proc, 201, self.tmp / "other", "/non-systemd")
+        own = self.fake_server(self.proc, 202, self.mine, "/non-systemd")
+        self.locks = self.tmp / "locks"
+        self.locks.write_text(self.locks_holding(other / "lock", self.tmp / "l1").read_text()
+                              + self.locks_holding(own / "lock", self.tmp / "l2").read_text())
+
+    def test_another_busy_server_is_refused_naming_machine(self):
+        with self.assertRaisesRegex(SystemExit, r'another Bazel server is building.*"build_limit": "machine"'):
+            bl.refuse_busy(self.mine, proc=self.proc, locks=self.locks)
+
+    def test_the_override_says_why_and_passes(self):
+        os.environ[bl.OVERRIDE] = "the other build stops now"
+        bl.refuse_busy(self.mine, proc=self.proc, locks=self.locks)
+
+    def test_its_own_server_and_an_ancestor_are_never_refused(self):
+        bl.refuse_busy(self.mine, proc=self.proc, locks=self.locks.parent / "l2")
+        ancestor = self.tmp / "proc2"
+        ob = self.fake_server(ancestor, os.getppid(), self.tmp / "outer", "/non-systemd")
+        bl.refuse_busy(self.mine, proc=ancestor, locks=self.locks_holding(ob / "lock", self.tmp / "l3"))
+
+
+class Checks(Limit):
+    def machine(self) -> dict:
+        self.mode("machine")
+        sysfs = self.tmp / "sys"
+        manager = sysfs / bl.manager_cgroup().lstrip("/")
+        manager.mkdir(parents=True)
+        (manager / "cgroup.controllers").write_text("cpuset cpu io memory pids\n")
+        group = sysfs / bl.slice_cgroup().lstrip("/")
+        group.mkdir(parents=True)
+        (group / "memory.high").write_text(f"{18000 * 1024 * 1024}\n")
+        (group / "memory.max").write_text(f"{21000 * 1024 * 1024}\n")
+        (group / "cpu.max").write_text("1400000 100000\n")
+        unit = self.tmp / "unit"
+        unit.write_text(bl.slice_unit(self.b))
+        run = self.tmp / "run"
+        run.mkdir()
+        proc = self.tmp / "proc"
+        proc.mkdir()
+        return {"sys_cgroup": sysfs, "run_systemd": run, "proc": proc, "unit": unit, "up": True, "b": self.b}
+
+    @staticmethod
+    def red(rows) -> list[tuple[str, str]]:
+        return [(what, fix) for ok, what, fix in rows if not ok]
+
+    def test_server_mode_is_one_row(self):
+        rows = bl.checks(proc=self.tmp, b=self.b)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0][0] and '"server"' in rows[0][1])
+
+    def test_a_whole_machine_setup_is_green(self):
+        self.assertEqual(self.red(bl.checks(**self.machine())), [])
+
+    def test_no_systemd_names_the_wsl_line(self):
+        paths = self.machine()
+        paths["run_systemd"] = self.tmp / "absent"
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("systemd runs", what)
+        self.assertIn("[boot] systemd=true", fix)
+
+    def test_undelegated_controllers_name_the_drop_in(self):
+        paths = self.machine()
+        (paths["sys_cgroup"] / bl.manager_cgroup().lstrip("/") / "cgroup.controllers").write_text("memory pids\n")
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("delegated", what)
+        self.assertIn(str(bl.DELEGATE), fix)
+        self.assertIn("Delegate=cpu", fix)
+
+    def test_a_missing_unit_and_absent_limits_name_dev_slice(self):
+        paths = self.machine()
+        paths["unit"].unlink()
+        for name in ("memory.high", "memory.max", "cpu.max"):
+            (paths["sys_cgroup"] / bl.slice_cgroup().lstrip("/") / name).unlink()
+        red = self.red(bl.checks(**paths))
+        self.assertEqual(len(red), 2)
+        self.assertTrue(all(fix == "bazel run //:dev_slice" for _, fix in red))
+
+    def test_a_server_outside_its_scope_is_red_and_one_inside_is_not(self):
+        paths = self.machine()
+        inside, outside = self.tmp / "in", self.tmp / "out"
+        self.fake_server(paths["proc"], 301, inside, bl.server_cgroup(inside))
+        self.fake_server(paths["proc"], 302, outside, "/non-systemd")
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("pid 302", what)
+        self.assertIn("bazel shutdown", fix)
+
+
+class Install(Limit):
+    def test_it_refuses_under_server_and_writes_the_unit_under_machine(self):
+        self.assertEqual(bl.install(self.b), 1)
+        self.assertFalse(bl.unit_path().exists())
+        self.mode("machine")
+        up, bl.manager_up = bl.manager_up, lambda: False
+        self.addCleanup(setattr, bl, "manager_up", up)
+        self.assertEqual(bl.install(self.b), 1)
+        self.assertEqual(bl.unit_path(), self.tmp / "xdg" / "systemd" / "user" / bl.SLICE)
+        self.assertEqual(bl.unit_path().read_text(), bl.slice_unit(self.b))
+
+
+if __name__ == "__main__":
+    unittest.main()

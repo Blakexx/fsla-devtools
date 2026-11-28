@@ -25,7 +25,7 @@ name). Docs: README.md#timing, README.md#bundles, README.md#the-diff, README.md#
 
 An instrument is a tool run over the files it reads, laid out as a tree (`fsla_devtools.instrument`): its JSON, or
 `{"refused": WHY}` when it cannot run, which stops nothing else. Without a device it is an action, its JSON a build
-output; on the device it runs in the run phase of the store target that records it, since a build holds the host budget
+output; on the device it runs in the run phase of the store target that records it, since a build holds the quiet lock
 and the GPU taken under it deadlocks against a measurement, which takes the GPU first. A diff verdict is an instrument
 whose tool produces both sides, each on its own bundle's interpreter, and compares them: the sides' tensors never
 leave that run. A store target's record keys each output file by its source, its name and the content digest of every

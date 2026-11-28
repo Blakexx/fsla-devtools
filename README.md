@@ -17,7 +17,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`bazel/hermetic.bzl`'s `hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
-| `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the host-compute budget and named file locks, the SM clock lock (the machine's, counted by its holders) |
+| `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the environment's store builder, the bundle tag's export of another workspace's entries, the test tiers' sharding plugin |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads |
 
@@ -121,7 +121,7 @@ bazel run //measure:session_entmax -- --no-store       # measure, keep session.j
 bazel run //measure:session_entmax -- --store-root DIR --scratch DIR
 ```
 
-The program takes the GPU lock exclusive, then the host budget whole, then the machine's clock lock, and lowers no
+The program takes the GPU lock exclusive, then the quiet lock exclusive (no build beside it), then the machine's clock lock, and lowers no
 priority; refuses a host whose dev config declares no clock lock unless the claim is `unlocked`, and a locked host's
 session without a clock reader; starts one entry worker per bundle, on the bundle's interpreter with the bundle's
 runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each worker reporting the
@@ -140,7 +140,7 @@ a worker of its own (`<owner>#a`, `<owner>#b`), stored at its own label with one
 ratios of the copies, a over b, and `trusted` where their interquartile range holds one. A comparison across workers
 is read beside it: the verdict (`fsla_devtools.results.verdict`) reports each unit's gate, and does not judge a unit
 whose gate found a worker's bias. THE MEMORY PASS is `measure_memory(entries, calls)`: each member alone under the GPU
-lock and the host budget, the caching allocator's peak over its calls (each after its reset), what stayed allocated
+lock and the quiet lock, the caching allocator's peak over its calls (each after its reset), what stayed allocated
 and what it holds outside the allocator, stored at its own label.
 
 ## <a id="bundles"></a>Bundles: another commit in the same session
@@ -179,7 +179,7 @@ path. A tool that cannot run on what it was handed writes `{"refused": WHY}` and
 stops nothing else. A tool that fails, or exits 0 without its JSON, fails. Without a device an instrument is an action
 (outside the sandbox, since the environment's interpreter reads the store), its JSON a build output; it sees no device
 and no machine's home. ON THE DEVICE (`devices`, the devices' identity, which keys its record) it is never an action: a
-build holds the host budget, and the GPU taken under it deadlocks against a measurement, which takes the GPU first, so
+build holds the quiet lock, and the GPU taken under it deadlocks against a measurement, which takes the GPU first, so
 it runs in the run phase of the store target that records it, in the run's environment, taking the machine's locks
 itself.
 
@@ -215,7 +215,7 @@ mutant that goes unseen is the failure. The verdict is an INSTRUMENT whose tool 
 starts `fsla_devtools.diff.side` for each side on the side's bundle's interpreter, in the bundle, and compares what they
 produced. Over host sides it is an action, cached on both bundles and the comparing environment, its sides at
 `threads` torch threads; over a side on the device it runs in the run phase of its store target, or in its test,
-holding the GPU and the host budget. `diff_test` is its gate: a claim not held fails it, or, with
+holding the GPU and the quiet lock. `diff_test` is its gate: a claim not held fails it, or, with
 `on_difference = "record"`, is printed and passes; `results_store` records the verdict.
 
 Two lessons from the tool this replaces are built in rather than left to arrangement. A side NAMES the library it is
@@ -370,7 +370,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-compute budget, niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk)), `clock` (the SM
+build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -383,16 +383,21 @@ from fsla_devtools.locks.gpu import gpu_lock
 from fsla_devtools.locks import host
 
 with gpu_lock():                      # a measurement: the device to itself (mode="shared" for a correctness run)
-    ...
-with host.acquire(4, label="tidy"):   # up to 4 host-compute slots, at least one
+    with host.quiet(exclusive=True):  # ...and the host: it waits for every build phase, and none starts beside it
+        ...
+with host.quiet(label="tidy"):        # a CPU-heavy tool, as a build: never beside a measurement
     ...
 ```
 
-`python -m fsla_devtools.locks.host [--slots N] [--exclusive] -- <command...>` runs a command under the budget, and
+The quiet lock counts nothing: it is one reader/writer lock in `host.lock_dir`, held shared by every build phase (the
+front door), a CPU-only test shard and the CLI's command, exclusive by a measurement after the GPU, an exclusive request
+holding back new shared holders while it waits. How much CPU and memory the builds take is the build's limit
+([below](#the-builds-limit)). `python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy
+command that is not a Bazel action as a build runs (the quiet lock shared, niced, inside the slice under "machine"), and
 `python -m fsla_devtools.locks.gpu [--shared] -- <command...>` one under the GPU lock (a binary with no `gpu_lock()` of
 its own: `cuda-gdb`, `ncu` by hand). A nested
 acquire in the same process or a child is a no-op, so an outer tool that locks can start an inner tool that locks. A
-shared GPU holder and the budget's CLI command lower their own priority (`host.nice`); an exclusive holder, a
+shared GPU holder and the quiet lock's CLI command lower their own priority (`host.nice`); an exclusive holder, a
 measurement, never does. `with fsla_devtools.locks.clock.held():` holds the machine's clock lock the host declares: its
 first holder on the machine runs the lock command and its last runs the unlock, each holder a locked file under
 `host.lock_dir`, so one process exiting never unlocks the clock under another's session; the caller proves the lock with
@@ -409,7 +414,8 @@ Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door`, found thro
 so every Bazel command in a checkout goes through one implementation. It hands Bazel the machine's settings from the
 dev config (the shared caches and the environment's store), overrides the repository's pin of this module with the
 machine's checkout (an rc file of the workspace's own), so a change made here is the one every graph on the machine
-runs, and holds the host budget around each build phase. It holds the machine's disk ([below](#the-machines-disk)): a
+runs, holds the quiet lock shared around each build phase and holds the build's limit ([below](#the-builds-limit)).
+It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --commit-gate` is the commit gate below.
 
@@ -493,6 +499,49 @@ entry in it (`timing_entry`), an interleaved session over entries or its null ga
 refusing a workspace that stamps no commit), the provenance of what a program run by `bazel run` measures and stores
 itself (fsla's lab).
 
+## <a id="the-builds-limit"></a>The build's limit
+
+`host.build_limit` chooses how the machine's Bazel servers are held (`fsla_devtools.graph.build_limit`); it is set, never
+detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at 75 % of its memory and MemoryMax at
+87.5 %, the rest kept for the shells and agents that drive the builds.
+
+- **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
+  told the budget (`--local_resources` cpu, memory, and `gpu` = `host.gpu_shared_slots`), and nothing is set up. A
+  command is refused while another server on the machine is busy with one (its output base's lock held), naming
+  "machine"; the override says why, `BUILD_LIMIT_OVERRIDE="<why>"`. An idle server, and a server waiting on this
+  command (a bundle built from its repository rule), is never a refusal.
+- **"machine"** (a desk, where several checkouts build at once). Every server runs inside one systemd user slice,
+  `fsla-build.slice`, whose `MemoryHigh=`, `MemoryMax=` and `CPUQuota=` are the budget, so the sum over every server is
+  the kernel's to hold: memory past MemoryHigh is throttled and reclaimed, a process is killed only past MemoryMax. Each
+  server is still told the whole budget, so a lone build is the fastest one and several at once share the slice. The
+  front door starts a workspace's server through `systemd-run --user --scope` in a scope of the slice of its own
+  (`fsla-bazel-<key>.scope`: a shell's process cannot move itself into the user manager's tree), the server carrying
+  `--experimental_cgroup_parent` naming that scope; a server it finds running elsewhere -- started before the slice, or
+  by a command whose startup options differ -- it shuts down and starts again there, and says so.
+
+Every compile declares what it takes (a repository's `resource_set`), and a device test takes the server's `gpu`
+resource (`resources:gpu:1`, `pytest_tier` and `device_lane`); the GPU lock holds the machine's device.
+
+**Setting "machine" up.** Once, as root (the owner's step; both are read at WSL's next start, `wsl.exe --shutdown`):
+
+```ini
+# /etc/wsl.conf
+[boot]
+systemd=true
+```
+
+```ini
+# /etc/systemd/system/user@.service.d/delegate.conf -- systemd 249 delegates only pids and memory to a user's manager
+[Service]
+Delegate=cpu cpuset io memory pids
+```
+
+Then `"build_limit": "machine"` in the dev config's `host.json` and `bazel run //:dev_slice` in any repository: it writes
+`~/.config/systemd/user/fsla-build.slice` sized from the machine, reloads the user's manager and starts the slice
+(rewritten when the machine changes). The machine check (fsla's `bazel run //:check`) holds it: systemd running, the
+user manager answering, the cpu and memory controllers delegated, the slice installed and its limits in force, and every
+live server inside its scope, each failure with its fix.
+
 ## <a id="the-machines-disk"></a>The machine's disk
 
 A development machine fills its disk with what the checkouts leave behind: worktrees, each with a Bazel output base
@@ -539,8 +588,14 @@ none. Every Bazel command through the front door deletes the downloads (`content
 a second trimmer does not wait for, and prints one line of what it deleted. A download is safe to delete: the next
 fetch that needs it downloads it again and checks it against the same pinned digest, so a deletion costs a download,
 never a different result. "Unused" is the entry's `file`'s modification time, which Bazel 9.3 updates on every cache
-hit. The repo contents cache beside it (`contents/`) is Bazel's own to collect (`--repo_contents_cache_gc_max_age`), and
-nothing else of a cache is deleted. Null `host.downloads_max_age_days` trims nothing.
+hit. The repo contents cache beside it (`contents/`) is Bazel's own to collect, and nothing else of a cache is deleted.
+Null `host.downloads_max_age_days` trims nothing.
+
+**Bazel's caches are bounded** (the machine's rc file, from the dev config): the shared disk cache at
+`host.disk_cache_max_gb` (15 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
+idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
+`--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
+28 GB without it). Null leaves either unbounded.
 
 ## Tests and the gate
 

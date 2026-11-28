@@ -9,7 +9,7 @@ by quantity under one rule (`strategies.py`); and a diff's gate over that verdic
 sides' runfiles are laid out, starts `fsla_devtools.diff.side` for each side on the side's bundle's interpreter (the
 tensors go to a scratch directory that never outlives the run), then compares. Over host sides it is the rule's action,
 seeing no device; over a side on the device it runs in the run phase of its store target, or in its test, and takes
-the GPU exclusive and the host budget whole first.
+the GPU exclusive and the quiet lock exclusive first.
 
 THE CLAIM. `expect` "same" is a gate on an invariant (a refactor that changed no number, a kernel inside its oracle's
 band), "different" the non-vacuity half -- a planted difference that must be seen. A cell either side failed to
@@ -129,7 +129,7 @@ def message(out: dict) -> str:
 def verdict(left: Path, right: Path, *, strategy: str, params: dict, expect: str, minimum: int, threads: int,
             tree: Path = Path(".")) -> dict:
     """Both sides produced into a scratch directory of this run, then compared; over a side on the device, under the
-    GPU lock and the whole host budget."""
+    GPU lock and the quiet lock, both exclusive."""
     devices = any(json.loads(p.read_text()).get("device") for p in (left, right))
     with contextlib.ExitStack() as held, tempfile.TemporaryDirectory(prefix="diff-") as scratch:
         if devices:
@@ -137,7 +137,7 @@ def verdict(left: Path, right: Path, *, strategy: str, params: dict, expect: str
             from ..locks.gpu import gpu_lock
 
             held.enter_context(gpu_lock(mode="exclusive"))
-            held.enter_context(host.acquire(exclusive=True, label="a diff over a side on the device"))
+            held.enter_context(host.quiet(exclusive=True, label="a diff over a side on the device"))
         sides = [_side(p, tree, Path(scratch) / name, threads) for p, name in ((left, "left"), (right, "right"))]
         return compare(*sides, strategy=strategy, params=params, expect=expect, minimum=minimum)
 

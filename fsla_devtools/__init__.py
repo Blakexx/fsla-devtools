@@ -16,7 +16,7 @@
   stored unless its record already holds it.
 - `fsla_devtools.process`: a command stopped whole, profiler and measured process included.
 - `fsla_devtools.config`: the dev config reader, and the machine sections (`host`, `clock`, `store`) every repository shares.
-- `fsla_devtools.locks`: the GPU lock, the host-compute budget and file locks, the clock lock.
-- `fsla_devtools.graph`: the build graph's machinery -- the front door, the environment's store builder, the bundle
-  tag's export of another workspace's entries.
+- `fsla_devtools.locks`: the GPU lock, the quiet lock and file locks, the clock lock.
+- `fsla_devtools.graph`: the build graph's machinery -- the front door and the build's limit (`build_limit`), the
+  environment's store builder, the bundle tag's export of another workspace's entries.
 """

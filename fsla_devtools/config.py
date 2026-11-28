@@ -5,7 +5,7 @@ section. A SCHEMA declares each section's keys with their type, default and mean
 section does not declare is refused, so a typo fails loudly instead of silently taking a default, and a missing file or
 key takes the declared default.
 
-`MACHINE` is the part every FSLA repository shares -- the host's locks and budget (`host`), its clock (`clock`) and
+`MACHINE` is the part every FSLA repository shares -- the host's locks and build limit (`host`), its clock (`clock`) and
 the measurements store (`store`) -- and `machine(key)` reads it; the locks read nothing else. A repository with
 sections of its own reads its whole schema with `read(schema, owns_directory=True)`, which also refuses a file no
 section declares (fsla's `tools/dev_config.py`).
@@ -34,17 +34,24 @@ class Key:
 
 MACHINE: dict[str, dict[str, Key]] = {
     "host": {
-        "nvcc_threads": Key("int", 2, "nvcc -t for each compile job"),
-        "budget_slots": Key("int?", None, "the machine-wide compute slots every build and census compile shares; "
-                            "null derives cores - 2 bounded by memory (fsla_devtools.locks.host)"),
+        "nvcc_threads": Key("int", 2, "the nvcc -t the front door hands an older commit a `bundle` builds by its own "
+                            "pins (FSLA_NVCC_THREADS); today's graph compiles with a unit's architecture count"),
+        "budget_slots": Key("int?", None, "read by nothing since the build's limit replaced the slot pool "
+                            "(`build_limit`); a loader refuses a key it does not declare, so it stays declared while "
+                            "machine files carry it"),
+        #: THE BUILD'S LIMIT (fsla_devtools.graph.build_limit), chosen here and never detected
+        "build_limit": Key("str", "server", "how the machine's builds are limited: \"server\", each Bazel server "
+                           "sized to the machine (`--local_resources`), one building at a time, no setup; "
+                           "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
+                           "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
         #: THE ONE LOCK PATH: the machine's locks in one directory of their own, the same path on every machine -- a
         #: container's launcher mounts its host's there, so the two serialize on one set of files with no detection
-        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's locks live (the host budget's slots, the file "
-                        "locks, the GPU lock beside them): one path on every machine, a container's mounted from its host"),
+        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's locks live (the quiet lock, the file locks, the "
+                        "GPU lock beside them): one path on every machine, a container's mounted from its host"),
         "gpu_lock": Key("path", "/tmp/fsla-locks/fsla_gpu.lock", "the GPU lock file, in the lock directory, so one mount "
                         "shares every lock"),
         "gpu_shared_slots": Key("int", 2, "correctness runs that may hold the GPU lock shared at once"),
-        "nice": Key("bool", True, "a shared GPU holder (a correctness run) and a command under the host budget's CLI "
+        "nice": Key("bool", True, "a shared GPU holder (a correctness run) and a command under the quiet lock's CLI "
                     "lower their own CPU and IO priority; a measurement never does"),
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
@@ -55,6 +62,13 @@ MACHINE: dict[str, dict[str, Key]] = {
                             "sweeps the wheels and environments no live environment holds, oldest first, "
                             "down to it"),
         "store_max_age_days": Key("int", 30, "an environment or cached wheel idle this many days is swept"),
+        #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
+        "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
+                                 "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
+                                 "null: unbounded"),
+        "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
+                                          "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
+                                          "(each move of a module's pin extracts its toolkits again); null: never"),
         "tools_dir": Key("path", "~/.local/share/fsla/tools", "where fsla's `tools/dev.py init` installs pinned tools"),
         #: THE MACHINE'S DISK (fsla_devtools.disk): a cap on live worktrees, and a free-space floor under every build
         "repositories": Key("paths?", None, "the main checkouts of the machine's FSLA repositories, whose linked "

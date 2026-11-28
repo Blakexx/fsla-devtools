@@ -2,7 +2,7 @@
 package's project file and the files its install reads), and this workspace's own checks and gate."""
 
 load("//bazel:rules.bzl", "bazel_version_test")
-load("//bazel:workspace.bzl", "docrefs_test", "hermetic_test", "tree_part", "tree_test")
+load("//bazel:workspace.bzl", "docrefs_test", "hermetic_test", "tool_run", "tree_part", "tree_test")
 
 exports_files([
     "LICENSE",
@@ -18,6 +18,15 @@ exports_files(
         "tests/fake_sides.py",
     ],
     visibility = ["//tests/rules:__pkg__"],
+)
+
+#: THE BUILD'S SLICE (fsla_devtools.graph.build_limit): `bazel run //:dev_slice` writes fsla-build.slice sized from the
+#: machine, reloads the user's systemd manager and starts it, where `host.build_limit` is "machine"; every workspace that
+#: depends on this module names the same target
+tool_run(
+    name = "dev_slice",
+    environment = True,
+    module = "fsla_devtools.graph.build_limit",
 )
 
 #: this package's part of the tree, and the whole tree: every package's tracked files

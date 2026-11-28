@@ -10,7 +10,7 @@ was handed (a binary that lacks what it reads, a host without the device it need
 so the refusal is the instrument's recorded output and stops nothing else; a tool that crashes, or exits 0 without its
 JSON, fails. The rule's action runs it for an instrument without a device, its output a build output; an instrument on
 the device runs in the run phase of the store target that records it (`fsla_devtools.record`), since a build phase holds
-the host budget and the GPU taken under it deadlocks against a measurement, which takes the GPU first. An instrument
+the quiet lock and the GPU taken under it deadlocks against a measurement, which takes the GPU first. An instrument
 without a device sees none, and no machine's dev config reaches it (its home is the tree's own); a device instrument
 runs in the run's environment and takes the machine's locks itself.
 """

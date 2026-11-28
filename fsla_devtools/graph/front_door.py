@@ -3,16 +3,19 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.build_cache`, the environment store's bound `host.store_max_gb` and `host.store_max_age_days`, as an rc file read
-after the workspace's), and, where the workspace depends on the `fsla_devtools` module, the machine's fsla-devtools
-checkout as that module's override (a second rc file, the workspace's own), so a change made there is the one the graph
-runs and nothing names a machine path -- except in a commit the `bundle` tag builds by its own pins (`OWN_PINS`). It
-links the dev config it ran with into the checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the
-machine's locks finds it, so no test is keyed by the machine's config path. It runs every BUILD under the host budget
-(`fsla_devtools.locks.host`): a command's build phase holds the slots free when it starts, at least one, and runs one
-compile job a `host.nvcc_threads` of them; its test or run phase holds none, so a test or a measurement takes its own
-locks as it does outside the graph -- a GPU test under a held budget is the deadlock the host's lock order exists to
-prevent.
+`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, the environment
+store's bound `host.store_max_gb` and `host.store_max_age_days`, as an rc file read after the workspace's), and, where
+the workspace depends on the `fsla_devtools` module, the machine's fsla-devtools checkout as that module's override (a
+second rc file, the workspace's own), so a change made there is the one the graph runs and nothing names a machine path
+-- except in a commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
+checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the machine's locks finds it, so no test is keyed by
+the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `host.build_limit`): every
+command's server is told the machine's budget (`--local_resources`, in the machine's rc file), and under "machine" the
+server runs in its scope of the machine's slice (started there, or restarted into it), while under "server" a command is
+refused while another server on the machine is building. A command's build phase holds the quiet lock shared
+(`fsla_devtools.locks.host`), so no build runs beside a measurement; its test or run phase holds none, so a test or a
+measurement takes its own locks as it does outside the graph -- a GPU test under a held quiet lock is the deadlock the
+lock order (the GPU first) exists to prevent.
 
 It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refused before Bazel starts while a watched
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
@@ -32,9 +35,10 @@ from pathlib import Path
 
 from fsla_devtools import config
 from fsla_devtools.disk import downloads, floor, worktrees
+from fsla_devtools.graph import build_limit
 from fsla_devtools.locks import host
 
-#: the commands whose whole run is a build, and those whose build comes before a phase that holds no budget
+#: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
 BUILDS = ("build",)
 TESTS = ("test",)
 #: the test command's options the build command refuses: they shape only the test summary
@@ -83,7 +87,14 @@ def machine_rc() -> Path:
         f"common --repo_env=FSLA_GRAPH_STORE_MAX_AGE_DAYS={config.machine('host.store_max_age_days')}\n"
         #: read by no graph since a compile's `--threads` became its architecture count; an older commit a `bundle` builds
         #: by its own pins still writes its flags from it, under this front door
-        f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n")
+        f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n"
+        #: the caches' bounds: the disk cache's size, the extracted repositories' age
+        + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_max_gb'))
+           is not None else "")
+        + (f"common --repo_contents_cache_gc_max_age={days}d\n"
+           if (days := config.machine('host.repo_contents_max_age_days')) is not None else "")
+        #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
+        + "".join(f"build {flag}\n" for flag in build_limit.resources(build_limit.budget())))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own
     # file instead of overwriting the other's mid-run (the write itself is a rename, and skipped when unchanged)
     return _write(cache / f"machine-{hashlib.sha256(text.encode()).hexdigest()[:12]}.bazelrc", text)
@@ -140,12 +151,10 @@ def _wait(argv: list[str]) -> int:
             continue
 
 
-def under_budget(head: list[str], command: str, rest: list[str]) -> int:
-    """The command under the host budget: the slots free now (at least one), one compile job a `host.nvcc_threads` of
-    them -- nvcc runs that many cicc at once, one an architecture."""
-    with host.acquire(host.budget_slots(), label=f"bazel {command}") as held:
-        jobs = max(1, held // config.machine("host.nvcc_threads"))
-        return _wait([*head, command, f"--jobs={jobs}", *rest])
+def building(head: list[str], command: str, rest: list[str]) -> int:
+    """A command's build phase under the quiet lock shared: no build runs beside a measurement."""
+    with host.quiet(label=f"bazel {command}"):
+        return _wait([*head, command, *rest])
 
 
 #: the gate's report lines a failing run prints: everything but Bazel's progress chatter
@@ -207,31 +216,35 @@ def main(argv: list[str], workspace: Path) -> int:
     downloads.trim_if_due()
     startup, command, rest = _split(argv)
     if command == "coverage":
-        raise SystemExit("bazel coverage is refused: its instrumented build differs from the budgeted one and would run "
-                         "outside the host budget, and the graph has no coverage target")
+        raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's and would run "
+                         "outside the quiet lock, and the graph has no coverage target")
     if command in floor.FLOORED:
         floor.hold(command)
     dev_config_link(workspace)
     own = workspace_rc(workspace)
-    head = [real, *startup, f"--bazelrc={machine_rc()}", *([f"--bazelrc={own}"] if own else [])]
+    if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
+        raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")
+    head = [real, *startup, *build_limit.startup(workspace), f"--bazelrc={machine_rc()}",
+            *([f"--bazelrc={own}"] if own else [])]
+    build_limit.hold(workspace, head, command)
     if command in BUILDS:
-        return under_budget(head, command, rest)
+        return building(head, command, rest)
     if command in TESTS:
-        built = under_budget(head, "build", [w for w in rest if w.split("=")[0] not in TEST_SUMMARY_ONLY])
+        built = building(head, "build", [w for w in rest if w.split("=")[0] not in TEST_SUMMARY_ONLY])
         if built:
             return built
     elif command == "run" and not any(w.startswith("--script_path") for w in rest):
-        #: the run's build under the budget writes the launch script, which then runs holding nothing
+        #: the run's build under the quiet lock writes the launch script, which then runs holding nothing
         scratch = Path(config.machine("host.scratch"))
         scratch.mkdir(parents=True, exist_ok=True)
         fd, script = tempfile.mkstemp(prefix="bazel_run_", suffix=".sh", dir=scratch)
         os.close(fd)
-        built = under_budget(head, command, [f"--script_path={script}", *rest])
+        built = building(head, command, [f"--script_path={script}", *rest])
         text = Path(script).read_text() if not built else ""
         os.unlink(script)
         if built:
             return built
         os.execv("/bin/bash", ["/bin/bash", "-c", text])
     elif command == "run":
-        return under_budget(head, command, rest)
+        return building(head, command, rest)
     os.execv(real, [*head, *([command] if command else []), *rest])

@@ -8,7 +8,7 @@ description, and the bundle the entries import from -- and the program run on it
 - A bound module loaded from outside its entry's bundle, or a worker drawing with other code than its cell's
   description, is that member's failure.
 - The order's seed is the run's, stored; two runs walk different orders.
-- The session holds the GPU and the host budget whole, and its workers run at its own priority.
+- The session holds the GPU and the quiet lock exclusive, and its workers run at its own priority.
 - A null gate times each member against a copy of itself in a second worker and finds a worker's bias; a copy that
   could not run is no finding, named. The memory pass takes each member alone, a member that cannot set up its row's
   failure.
@@ -61,7 +61,7 @@ class Session(unittest.TestCase):
             {"stamp": STAMP, "digest": "d" * 64, "files": 3, "environment": "env0"}))
         (self.tmp / "config").mkdir()
         self.config({"gpu_lock": str(self.tmp / "locks" / "gpu.lock"), "lock_dir": str(self.tmp / "locks"),
-                     "budget_slots": 2, "scratch": str(self.tmp / "scratch")})
+                     "scratch": str(self.tmp / "scratch")})
         self.saved = {k: os.environ.get(k) for k in (config.POINTER, "FAKE_CLOCK_GHZ")}
         os.environ[config.POINTER] = str(self.tmp / "config")
         config.reload()
@@ -147,13 +147,13 @@ class Session(unittest.TestCase):
             orders.append([s["member"] for s in doc["samples"]])
         self.assertNotEqual(*orders)
 
-    def test_the_session_holds_the_gpu_and_the_whole_host_budget_and_its_workers_run_at_its_priority(self):
+    def test_the_session_holds_the_gpu_and_the_quiet_lock_and_its_workers_run_at_its_priority(self):
         probe = self.entry("probe", "probe")
         doc, _semantics, _provenance = self.measure(self.manifest([probe]))
         built = doc["members"][0]["built"]
         self.assertTrue(built["gpu"] and built["host"])
         self.assertEqual(built["nice"], os.nice(0))
-        self.assertEqual(len(list((self.tmp / "locks").glob("fsla_host_budget_slot_*.lock"))), 2)
+        self.assertTrue((self.tmp / "locks" / "fsla_quiet.rw").is_file())
 
     def test_two_stopwatches_fail_the_session(self):
         with self.assertRaisesRegex(session.Refused, "one stopwatch"):

@@ -29,7 +29,7 @@ device to itself, nothing else touching it while a number is read; CORRECTNESS w
 unit tiers, the sanitizer) only needs the device not to be mid-measurement, and two such runs interleaving corrupts
 neither's answer. `mode="exclusive"` (default) holds the reader/writer file exclusively, so it also excludes every
 shared holder. `mode="shared"` holds it shared plus one of `host.gpu_shared_slots` slot files, so that many correctness
-runs proceed concurrently. The gate/iteration shape of `fsla_devtools.locks.host`, applied to a fixed pool.
+runs proceed concurrently: the reader/writer lock of `fsla_devtools.locks.host` (`rw_lock`), plus a fixed pool.
 
 **A MEASUREMENT RUNS AT ITS OWN PRIORITY.** A shared holder lowers its own CPU and IO priority (`host.nice`), so a
 correctness run yields to the host's other work; an exclusive holder never does: a measured process that host work can
@@ -54,22 +54,10 @@ from . import host
 HELD_MARKER = "FSLA_GPU_LOCK_HELD"
 
 
-def _open_ex(path: str) -> int:
-    #: the lock directory is made on first use (a fresh boot's /tmp holds none)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    return os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
-
-
-def _blocking_acquire(path: str, lock_type: int):
-    fd = _open_ex(path)
-    fcntl.flock(fd, lock_type)
-    return fd
-
-
-def _try_acquire(path: str, lock_type: int):
-    fd = _open_ex(path)
+def _try_acquire(path: str):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
     try:
-        fcntl.flock(fd, lock_type | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
@@ -80,24 +68,16 @@ def _try_acquire(path: str, lock_type: int):
 def gpu_lock(path: str | None = None, *, mode: str = "exclusive"):
     """GPU access, held for the `with` block's duration.
 
-    Built on ONE reader/writer lock file (`{base}.rw`, native `flock(LOCK_SH
-    | LOCK_EX)`) plus a `host.gpu_shared_slots`-sized counting pool that caps
-    concurrent SHARED holders, plus one admission mutex (`{base}.wq`) that
-    closes a starvation gap PLAIN `flock()` leaves open: Linux's `flock()`
-    does not give a PENDING exclusive request priority over a fresh shared
-    one -- a new `LOCK_SH` succeeds immediately as long as no `LOCK_EX` is
-    CURRENTLY GRANTED, so a steady stream of shared acquirers can keep an
-    exclusive acquirer waiting forever even though it asked first (found by
-    this file's own gate: a three-process repro where a second shared
-    acquirer walked straight past a pending exclusive one). Every acquirer,
-    either mode, takes `{base}.wq` FIRST and holds it for its whole admission
-    step: `mode="exclusive"` holds `wq` across the (possibly long) wait for
-    `rw`'s `LOCK_EX`, so no new shared acquirer can even attempt `rw` while an
-    exclusive request is outstanding; `mode="shared"` holds `wq` only across
-    its own (uncontended, since a live shared holder never blocks another)
-    `LOCK_SH` grab, then releases it immediately -- so shared acquirers still
-    admit concurrently once no writer is queued, and only serialize with each
-    other for the instant it takes to join.
+    ONE reader/writer lock (`fsla_devtools.locks.host.rw_lock`: `{base}.rw`,
+    admitted through `{base}.wq`, which closes the starvation gap plain
+    `flock()` leaves -- a pending exclusive request has no priority over a
+    fresh shared one, so a steady stream of shared acquirers could keep an
+    exclusive one waiting forever; found by this file's own gate: a
+    three-process repro where a second shared acquirer walked straight past a
+    pending exclusive one) plus a `host.gpu_shared_slots`-sized counting pool
+    that caps concurrent SHARED holders. `mode="exclusive"` holds `rw`
+    exclusive, so no shared holder runs beside it; `mode="shared"` holds it
+    shared and one slot file.
 
     Reentrant: if `FSLA_GPU_LOCK_HELD` is already set (this process or an ancestor
     already holds a `gpu_lock()`, in EITHER mode), this is a no-op context -- it
@@ -109,31 +89,11 @@ def gpu_lock(path: str | None = None, *, mode: str = "exclusive"):
         yield
         return
     base = path or machine("host.gpu_lock")
-    wq_path = f"{base}.wq"
-    rw_path = f"{base}.rw"
     slot_paths = [f"{base}.slot{i}" for i in range(machine("host.gpu_shared_slots"))]
-    held: list[int] = []
-    try:
-        if mode == "exclusive":
-            wq_fd = _blocking_acquire(wq_path, fcntl.LOCK_EX)
-            try:
-                held.append(_blocking_acquire(rw_path, fcntl.LOCK_EX))
-            finally:
-                fcntl.flock(wq_fd, fcntl.LOCK_UN)
-                os.close(wq_fd)
-        else:
-            wq_fd = _blocking_acquire(wq_path, fcntl.LOCK_EX)
-            try:
-                held.append(_blocking_acquire(rw_path, fcntl.LOCK_SH))
-            finally:
-                fcntl.flock(wq_fd, fcntl.LOCK_UN)
-                os.close(wq_fd)
-            for slot in slot_paths:
-                fd = _try_acquire(slot, fcntl.LOCK_EX)
-                if fd is not None:
-                    held.append(fd)
-                    break
-            if len(held) == 1:
+    slot = None
+    with host.rw_lock(base, exclusive=mode == "exclusive"):
+        try:
+            if mode == "shared":
                 #: NEVER a hardcoded slot index here: which slot a given
                 #: holder ends up with is a race, so waiting on slot 0
                 #: specifically can wait on a slot nobody is about to free
@@ -141,25 +101,24 @@ def gpu_lock(path: str | None = None, *, mode: str = "exclusive"):
                 #: gate found it: releasing "the other" shared holder never
                 #: unblocked a waiter pinned to slot 0). Poll the whole sweep
                 #: instead -- any slot freeing is progress.
-                while len(held) == 1:
-                    for slot in slot_paths:
-                        fd = _try_acquire(slot, fcntl.LOCK_EX)
-                        if fd is not None:
-                            held.append(fd)
+                while slot is None:
+                    for candidate in slot_paths:
+                        slot = _try_acquire(candidate)
+                        if slot is not None:
                             break
-                    if len(held) == 1:
+                    if slot is None:
                         time.sleep(0.01)
-        os.environ[HELD_MARKER] = str(os.getpid())
-        if mode == "shared":
-            host.lower_priority("gpu_lock")
-        try:
-            yield
+            os.environ[HELD_MARKER] = str(os.getpid())
+            if mode == "shared":
+                host.lower_priority("gpu_lock")
+            try:
+                yield
+            finally:
+                os.environ.pop(HELD_MARKER, None)
         finally:
-            os.environ.pop(HELD_MARKER, None)
-    finally:
-        for fd in held:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            if slot is not None:
+                fcntl.flock(slot, fcntl.LOCK_UN)
+                os.close(slot)
 
 
 def _main(argv: list[str]) -> int:

@@ -54,7 +54,7 @@ def probe(cell, params) -> Timed:
     """What a worker runs under: the locks its session holds (the markers it inherited) and its priority."""
     nice = os.nice(0)
     return Timed(call=lambda: 1.0, built={"gpu": os.environ.get("FSLA_GPU_LOCK_HELD"),
-                                          "host": os.environ.get("FSLA_HOST_BUDGET_HELD"), "nice": nice},
+                                          "host": os.environ.get("FSLA_QUIET_HELD"), "nice": nice},
                  instrument="fixed")
 
 

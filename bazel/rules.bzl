@@ -368,17 +368,22 @@ _tier_test = rule(
     },
 )
 
+#: a device's test takes the server's GPU resource (the front door's `--local_resources=gpu`, the GPU lock's shared
+#: slots): a server runs no more device tests at once than the machine's GPU lock admits, and its other tests and
+#: builds run beside them; the GPU lock holds the machine
+GPU = "resources:gpu:1"
+
 def pytest_tier(name, devices = None, tags = [], **kwargs):
     """A test tier as one target, outside the sandbox (`no-sandbox`): it takes the machine's locks itself -- a device
-    tier the GPU lock (`host.gpu_lock`), a sharded tier a host slot a shard (`host.lock_dir`) -- and both live in `/tmp`
-    by default, which a sandboxed test sees as its own. A device tier (`devices`, the devices' identity) runs alone
-    (`exclusive`)."""
-    _tier_test(name = name, devices = devices, tags = tags + ["no-sandbox"] + (["exclusive"] if devices else []), **kwargs)
+    tier the GPU lock (`host.gpu_lock`), a CPU tier's shard the quiet lock (`host.lock_dir`) -- and both live in `/tmp`
+    by default, which a sandboxed test sees as its own. A device tier (`devices`, the devices' identity) takes the GPU
+    (`GPU`)."""
+    _tier_test(name = name, devices = devices, tags = tags + ["no-sandbox"] + ([GPU] if devices else []), **kwargs)
 
 def device_lane(name, cmd, devices, tags = [], **kwargs):
-    """A device lane: a command over the tree on the machine's device, as a device tier runs (alone, outside the sandbox,
-    keyed on the devices), never part of a suite a commit runs (`manual`)."""
-    _tier_test(name = name, cmd = cmd, devices = devices, tags = tags + ["no-sandbox", "exclusive", "manual"], **kwargs)
+    """A device lane: a command over the tree on the machine's device, as a device tier runs (the GPU, outside the
+    sandbox, keyed on the devices), never part of a suite a commit runs (`manual`)."""
+    _tier_test(name = name, cmd = cmd, devices = devices, tags = tags + ["no-sandbox", GPU, "manual"], **kwargs)
 
 _BAZEL_VERSION_TEST = """\
 #!/bin/bash

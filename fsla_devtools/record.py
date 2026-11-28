@@ -14,7 +14,7 @@ ASKED whether a sample of that key already holds the outcome (`Store.put(..., un
 stored when one does: a second run over the same build stores
 nothing, into whatever store it is pointed at. An instrument's refusal (`{"refused": WHY}`) is stored as a failed sample
 naming why. A source that is an instrument on the device runs here first (`fsla_devtools.instrument`), in the run phase,
-which holds no host budget; its output is written into the scratch directory and deleted once stored.
+which holds no quiet lock; its output is written into the scratch directory and deleted once stored.
 """
 from __future__ import annotations
 
