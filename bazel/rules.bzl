@@ -6,6 +6,7 @@ environment extension's `python` tag), so each rule takes it as an argument: `ve
 `flags.bzl`'s `VENV`, the repository's `:venv`), and `python`, its interpreter's label. A workspace wraps these once with its own environment.
 """
 
+load("//bazel/private/python:interpreter.bzl", "PythonStdlibInfo")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 
 #: THE ENVIRONMENT A SCRIPT OR AN ACTION RUNS ON, by label: the `venv` attribute of every rule that runs on one (an
@@ -93,7 +94,9 @@ def _tool_test_impl(ctx):
         tool = shell.quote(ctx.file.tool.short_path),
         args = " ".join(args),
     ), is_executable = True)
-    runfiles = ctx.runfiles(files = ctx.files.data + [ctx.file.tool, ctx.file.python])
+    #: the interpreter's files beside its binary (`interpreter`'s), so the test has them wherever it runs
+    runfiles = ctx.runfiles(files = ctx.files.data + [ctx.file.tool, ctx.file.python],
+                            transitive_files = ctx.attr.python[PythonStdlibInfo].files)
     return [DefaultInfo(executable = script, runfiles = runfiles)]
 
 tool_test = rule(
@@ -103,7 +106,8 @@ tool_test = rule(
         "tool": attr.label(mandatory = True, allow_single_file = [".py"], doc = "the tree's tool, standard library only"),
         "args_": attr.string_list(doc = "its arguments, `$(rootpath ...)` and `$(rootpaths ...)` of `data` expanded"),
         "data": attr.label_list(allow_files = True, doc = "what its arguments name"),
-        "python": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "the environment's interpreter"),
+        "python": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", providers = [PythonStdlibInfo],
+                             doc = "the environment's interpreter (its `:python`, an `interpreter`)"),
     },
     doc = "A check that is one run of a tree tool over files the graph names.",
 )

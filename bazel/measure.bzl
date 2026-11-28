@@ -48,6 +48,7 @@ the same bundle and cells, declared as its own target, so its label (the member'
 twin's.
 """
 
+load("//bazel/private/python:interpreter.bzl", "python_inputs")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":rules.bzl", "VENV_ATTR", "environment")
 
@@ -133,7 +134,7 @@ def _workspace_stamp_impl(ctx):
     ctx.actions.run(
         executable = ctx.file.python,
         arguments = [args],
-        inputs = [ctx.info_file],
+        inputs = python_inputs(ctx.attr.python, [ctx.info_file]),
         outputs = [out],
         mnemonic = "WorkspaceStamp",
         progress_message = "Stamping %{label}",
@@ -214,7 +215,7 @@ def _timing_bundle_impl(ctx):
     ctx.actions.run(
         executable = ctx.file.python,
         arguments = [args, files],
-        inputs = depset([ctx.info_file] + keys + laid_out.values(), transitive = [runfiles.files]),
+        inputs = python_inputs(ctx.attr.python, [ctx.info_file] + keys + laid_out.values(), transitive = [runfiles.files]),
         outputs = [manifest],
         mnemonic = "TimingBundle",
         progress_message = "Stamping and digesting %{label}'s bundle",
@@ -503,9 +504,9 @@ def _instrument(ctx, tool, args, files, placed, inputs, devices):
         outputs = [output],
         mnemonic = "Instrument",
         progress_message = "Running %{label}'s tool",
-        #: the environment's interpreter reads its packages from the store, which the sandbox does not hold; the
-        #: environment's key, an input, keys the action by it
-        execution_requirements = {"no-sandbox": "1"},
+        #: the environment's interpreter reads its packages from the store, which neither the sandbox nor a remote
+        #: executor holds; the environment's key, an input, keys the action by it
+        execution_requirements = {"no-sandbox": "1", "no-remote-exec": "1"},
     )
     return [DefaultInfo(files = depset([output])), InstrumentInfo(tool = _tree_path(tool), args = args, files = files,
                                                                   placed = placed, inputs = inputs, output = output,
@@ -725,7 +726,7 @@ def _results_store_impl(ctx):
     ctx.actions.run(
         executable = ctx.file.python,
         arguments = [args],
-        inputs = depset([skeleton, inputs_list, ctx.info_file], transitive = [files for _label, files in inputs]),
+        inputs = python_inputs(ctx.attr.python, [skeleton, inputs_list, ctx.info_file], transitive = [files for _label, files in inputs]),
         outputs = [record],
         mnemonic = "ResultsRecord",
         progress_message = "Stamping and digesting %{label}'s record",

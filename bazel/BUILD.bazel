@@ -23,7 +23,7 @@ exports_files(
 #: this module's Starlark, whose repository rules the hermetic check reads in every workspace (hermetic.bzl)
 filegroup(
     name = "starlark",
-    srcs = glob(["*.bzl"]),
+    srcs = glob(["*.bzl"]) + ["//bazel/private/python:starlark"],
     visibility = ["//visibility:public"],
 )
 
