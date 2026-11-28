@@ -36,9 +36,6 @@ MACHINE: dict[str, dict[str, Key]] = {
     "host": {
         "nvcc_threads": Key("int", 2, "the nvcc -t the front door hands an older commit a `bundle` builds by its own "
                             "pins (FSLA_NVCC_THREADS); today's graph compiles with a unit's architecture count"),
-        "budget_slots": Key("int?", None, "read by nothing since the build's limit replaced the slot pool "
-                            "(`build_limit`); a loader refuses a key it does not declare, so it stays declared while "
-                            "machine files carry it"),
         #: THE BUILD'S LIMIT (fsla_devtools.graph.build_limit), chosen here and never detected
         "build_limit": Key("str", "server", "how the machine's builds are limited: \"server\", each Bazel server "
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
