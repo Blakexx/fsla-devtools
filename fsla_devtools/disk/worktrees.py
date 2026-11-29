@@ -306,6 +306,18 @@ def linked_state(tree: Worktree, remote_refs: list[str]) -> Worktree:
                   remote_refs)
 
 
+def wire_hooks(repository: Path, path: Path) -> None:
+    """The new worktree `path` runs the hooks its repository's main checkout runs: `core.hooksPath` as the main checkout
+    reads it, set for the worktree alone (`git config --worktree`, which needs `extensions.worktreeConfig`) where the
+    worktree does not already read it. A repository that sets it in its shared config (`.git/config`) is read by every
+    worktree as it is; one that sets it per worktree (fsla-bench's, fsla's) leaves a new worktree with none -- its commits
+    would pass no gate. Nothing is set where the main checkout has no hooks path."""
+    wanted = _out(repository, "config", "--get", "core.hooksPath")
+    if wanted and _out(path, "config", "--get", "core.hooksPath") != wanted:
+        for step in (("config", "extensions.worktreeConfig", "true"), ("config", "--worktree", "core.hooksPath", wanted)):
+            subprocess.run(["git", "-C", str(path), *step], check=True)
+
+
 def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> Path:
     """A linked worktree of `workspace`'s repository at `path`, checked out at `commit` (on a new `branch`, or detached),
     refused past the cap; the census and the add hold the machine's `worktrees` lock, so two adds never both pass."""
@@ -329,6 +341,7 @@ def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> 
         head = _out(path, "rev-parse", "HEAD")
         if gitdir and head:
             (Path(gitdir) / BASE).write_text(head + "\n")
+        wire_hooks(repository, path)
     return path
 
 

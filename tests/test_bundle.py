@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -86,6 +87,28 @@ class Paths(unittest.TestCase):
                                                        "mypkg/z.py": paths[2]})
         with self.assertRaisesRegex(SystemExit, "collide"):
             bundle.package_files(["external/r/tree/a.py"])
+
+
+class Download(unittest.TestCase):
+    def test_a_remote_build_downloads_exactly_the_outputs_the_bundle_reads(self):
+        a, b = "bazel-out/k8-fastbuild-ST-1/bin/fsla_cu13/_C.abi3.so", "bazel-out/k8-fastbuild-ST-1/bin/m/a+b.json"
+        flags = bundle.download([a, b, a, "measure/a.py", "external/r+/c.json"])
+        self.assertEqual(len(flags), 1)
+        pattern = re.compile(flags[0].removeprefix("--remote_download_regex="))
+        #: the paths themselves, whole: no sibling, no prefix, and the `+` and `.` are literal
+        self.assertTrue(pattern.fullmatch(a) and pattern.fullmatch(b))
+        for other in (a + "x", a.replace("_C.", "_CX"), b.replace("a+b", "aab"), "x/" + a, a.rsplit("/", 1)[0] + "/"):
+            self.assertIsNone(pattern.search(other), other)
+        #: a source file and a fetched repository's file are local: nothing to download
+        self.assertEqual(bundle.download(["measure/a.py", "external/r+/c.json"]), [])
+
+    def test_the_paths_go_in_as_many_arguments_as_hold_them(self):
+        paths = [f"bazel-out/k8/bin/pkg/file_{i:05d}.py" for i in range(2000)]
+        flags = bundle.download(paths)
+        self.assertGreater(len(flags), 1)
+        self.assertTrue(all(len(f) < bundle.REGEX_MAX + 100 for f in flags))
+        patterns = [re.compile(f.removeprefix("--remote_download_regex=")) for f in flags]
+        self.assertTrue(all(any(p.fullmatch(path) for p in patterns) for path in paths))
 
 
 class State(unittest.TestCase):

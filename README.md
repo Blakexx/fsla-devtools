@@ -169,7 +169,9 @@ bazel run //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the candid
 WITHOUT the machine's fsla-devtools override (`FSLA_GRAPH_OWN_PINS`), so a commit never builds against today's rules,
 its server shut down after; a local checkout is built in place with the override, incrementally. Either way `bazel
 cquery` reads each `_timing_entry` target of `packages` (default `//measure:all`: entries, clock readers and diff
-sides) and its runfiles (`bundle.cquery`), `bazel build` builds them, and the bundle is every runfile COPIED into
+sides) and its runfiles (`bundle.cquery`), `bazel build` builds them -- under a remote, which builds without the bytes, with a `--remote_download_regex` of exactly the
+outputs it then reads (every runfile, each description, the environment's lock and packages), the minimal download, which
+the targets as top-level outputs would not be: their runfiles are not downloaded -- and the bundle is every runfile COPIED into
 `tree/` -- a link into another output base dangles once that base is cleaned -- and its ENVIRONMENT by what composes
 it, never by a path: the lock its `py_environment` reads (`requirements.lock`) and its source packages' files at their
 import paths (`fsla_devtools/` at the commit's own pin), which `environment.cquery` finds from the root its
@@ -686,6 +688,10 @@ bazel --worktree add <path> <commit> [-b BR]   # a worktree of this checkout's r
 bazel --worktree remove                        # THIS worktree, the checkout the command runs in
 bazel --worktree remove <path> [--force]       # another one, by its path
 ```
+
+An add wires the new worktree's hooks as its repository's main checkout has them: `core.hooksPath` set for the worktree
+alone (`git config --worktree`) where the worktree does not already read it, as fsla-bench's and fsla's are set per
+worktree (a repository that sets it in its shared config needs nothing).
 
 An add past the cap is refused, and the refusal lists the worktrees that can go -- clean (no tracked change, no
 untracked file), merged into their repository's default branch (`origin/HEAD`'s, else `main` or `master`) and not

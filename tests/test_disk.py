@@ -120,6 +120,23 @@ class Cap(Machine):
             worktrees.add(self.a, self.root / "worktrees" / "fourth", "master")
         self.assertNotIn(str(ahead), str(refused.exception))
 
+    def test_an_added_worktree_runs_the_hooks_its_repository_s_main_checkout_runs(self):
+        #: beta sets its hooks path per worktree (as fsla-bench does), alpha in its shared config
+        git(self.b, "config", "extensions.worktreeConfig", "true")
+        git(self.b, "config", "--worktree", "core.hooksPath", ".githooks")
+        git(self.a, "config", "core.hooksPath", ".githooks")
+        per_worktree = worktrees.add(self.b, self.root / "worktrees" / "per", "master", branch="per")
+        shared = worktrees.add(self.a, self.root / "worktrees" / "shared", "master", branch="shared")
+        self.assertEqual(git(per_worktree, "config", "--get", "core.hooksPath"), ".githooks")
+        self.assertEqual(git(shared, "config", "--get", "core.hooksPath"), ".githooks")
+        #: the shared one inherits it: nothing was written for that worktree
+        self.assertFalse((Path(git(shared, "rev-parse", "--absolute-git-dir")) / "config.worktree").exists())
+
+    def test_a_repository_with_no_hooks_path_gets_none(self):
+        made = worktrees.add(self.a, self.root / "worktrees" / "plain", "master", branch="plain")
+        self.assertEqual(subprocess.run(["git", "-C", str(made), "config", "--get", "core.hooksPath"],
+                                        capture_output=True, text=True).stdout, "")
+
     def test_a_folder_gone_is_not_live_and_the_main_checkouts_never_count(self):
         gone = self.worktree(self.a, "gone")
         shutil.rmtree(gone)

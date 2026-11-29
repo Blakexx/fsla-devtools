@@ -2,7 +2,7 @@
  "python": "3.11",
  "references": [
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
-  {"doc": "README.md", "pinned_at": "23c42e09e112", "reviewed": true, "sha256": "e9232c42b8d05927", "target": "README.md#bundles"},
+  {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "260e6fd0d253ebb0", "target": "README.md#bundles"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "1abeda37c77f8677", "target": "README.md#gpu-boxes"},
   {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "3019e6dfa96e7233", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "514722aac50ac1fa", "target": "README.md#instruments"},
@@ -13,7 +13,7 @@
   {"doc": "README.md", "pinned_at": "8b0402e0889f", "reviewed": true, "sha256": "bb1f9dc47bee510a", "target": "README.md#the-diff"},
   {"doc": "README.md", "pinned_at": "8b0402e0889f", "reviewed": true, "sha256": "bcea9260e509a380", "target": "README.md#the-doc-references"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "1a83c5cd4aad8f84", "target": "README.md#the-hermetic-check"},
-  {"doc": "README.md", "pinned_at": "b6ae42e0eacc", "reviewed": true, "sha256": "53d6a4d1e6a81a6a", "target": "README.md#the-machines-disk"},
+  {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "ad690ac36fa3cd6c", "target": "README.md#the-machines-disk"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "22b75c8654cc6b2c", "target": "README.md#the-router"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "4fdad893259caf14", "target": "README.md#the-shell-layer"},
   {"doc": "README.md", "pinned_at": "130cb197f0f7", "reviewed": true, "sha256": "d9f799b223c13201", "target": "README.md#the-starlark-layout"},

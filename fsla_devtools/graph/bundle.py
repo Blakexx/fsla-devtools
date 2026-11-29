@@ -186,6 +186,30 @@ def package_files(paths: list[str]) -> dict[str, str]:
     return files
 
 
+#: the longest one `--remote_download_regex` argument, in bytes: the paths of a bundle go in as many alternations as hold them
+REGEX_MAX = 32_000
+
+
+def download(paths: list[str]) -> list[str]:
+    """THE BUNDLE'S BYTES under a remote (`host.remote_executor`, a remote cache): the front door builds without them
+    (`--remote_download_outputs=toplevel`, which downloads the targets asked for and not their runfiles), and the bundle
+    reads exactly the outputs the build names -- every runfile, each description, the environment's lock and packages --
+    so those paths, and nothing else, are `--remote_download_regex` (each escaped and anchored, in as many
+    alternations as fit one argument: a path's siblings stay in the cache). Not the entries' targets as top-level
+    outputs, which would download each target's default outputs and still not its runfiles. Without a remote the flag
+    changes nothing."""
+    escaped = sorted(re.escape(p) for p in set(paths) if p.startswith("bazel-out/"))
+    flags, group = [], []
+    for e in escaped:
+        if group and sum(map(len, group)) + len(group) + len(e) > REGEX_MAX:
+            flags.append(f"--remote_download_regex=^(?:{'|'.join(group)})$")
+            group = []
+        group.append(e)
+    if group:
+        flags.append(f"--remote_download_regex=^(?:{'|'.join(group)})$")
+    return flags
+
+
 def collect(checkout: Path, packages: list[str], *, own_pins: bool) -> tuple[dict[str, Path], dict[str, str], list[str]]:
     """Build the bundle in its workspace: (every file by its path in the bundle and its source in the build, the
     generated texts, the environment's top-level packages)."""
@@ -200,7 +224,10 @@ def collect(checkout: Path, packages: list[str], *, own_pins: bool) -> tuple[dic
     twice = sorted({n for n in names if names.count(n) > 1})
     if twice:
         raise Refused(f"{pattern} names {twice} in two packages: an exported entry is named by its target")
-    _bazel(checkout, "build", "--noshow_progress", *labels, own_pins=own_pins)
+    #: the one build downloads exactly what the query named: every runfile and each description (`download`)
+    wanted = [t["description"] for t in targets] + [path for t in targets for _, path in t["files"]] + [
+        target for t in targets for _, target in t["symlinks"]]
+    _bazel(checkout, "build", "--noshow_progress", *download(wanted), *labels, own_pins=own_pins)
     execroot = Path(_bazel(checkout, "info", "execution_root", own_pins=own_pins).strip())
     output_base = Path(_bazel(checkout, "info", "output_base", own_pins=own_pins).strip())
     files: dict[str, Path] = {}
@@ -241,11 +268,14 @@ def collect(checkout: Path, packages: list[str], *, own_pins: bool) -> tuple[dic
         return [p for p in _bazel(checkout, "cquery", "--noshow_progress", f"labels({attribute}, {label})",
                                   "--output=files", own_pins=own_pins).splitlines() if p.strip()]
 
-    locks = outputs("lock")
+    locks, sources = outputs("lock"), outputs("packages")
     if len(locks) != 1:
         raise Refused(f"{label} names {len(locks)} locks, not one")
+    if more := download(locks + sources):
+        #: the environment's own outputs, when the build made them rather than the checkout or a repository holding them
+        _bazel(checkout, "build", "--noshow_progress", *more, label, own_pins=own_pins)
     files["requirements.lock"] = source(locks[0], checkout, execroot, output_base)
-    site = package_files(outputs("packages"))
+    site = package_files(sources)
     for path, target in site.items():
         files[path] = source(target, checkout, execroot, output_base)
     texts = {"exports.BUILD": "\n".join(build),
