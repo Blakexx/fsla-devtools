@@ -112,6 +112,35 @@ class Platforms(_Config):
         self.assertEqual((platforms.remote()[0]["grants"], platforms.remote()[0]["exec_properties"]),
                          ([], {"gpu_arch": "sm_90a"}))
 
+    def test_under_a_router_of_the_desk_s_cards_this_machine_s_platform_holds_no_device(self):
+        #: Blake, 2026-11-29: under the router the desk is one more provider, a worker per listed GPU; a machine may
+        #: list GPUs of different kinds -- so `local` runs no device test and the one-architecture refusal goes
+        from fake_reach import declared
+
+        from fsla_devtools.graph import router
+
+        other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
+        (self.root / "bb.key").write_text("")
+        value = declared({"cache": [{"path": str(self.root / "tier"), "size_gb": 4},
+                                    {"buildbuddy": {"key_file": str(self.root / "bb.key")}}],
+                          "executors": [{"buildbuddy": {"key_file": str(self.root / "bb.key")}, "platforms": ["host"]}]})
+        value["desk"] = {**value["desk"], "platforms": ["host"]}
+        self.host(devices=[CARD, other], remote="router", router=value,
+                  remote_exec_properties={"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"})
+        own = platforms.local([CARD, other])
+        self.assertEqual((own["arch"], own["grants"], own["exec_properties"]), (None, [], {}))
+        #: each card kind's need sets are platforms of their own, routed like any need set (the box image theirs)
+        remotes = platforms.remote()
+        self.assertEqual([p["name"] for p in remotes],
+                         ["sm_86", "sm_86_gpu_exclusive", "sm_90a", "sm_90a_gpu_exclusive"])
+        self.assertEqual(remotes[1]["exec_properties"],
+                         {"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()})
+        self.assertIn("sm_86+gpu_device", platforms.served([own, *remotes]))
+        #: the plain path is as it was: one platform, one architecture
+        self.host(devices=[CARD, other])
+        with self.assertRaises(SystemExit):
+            platforms.local([CARD, other])
+
     def test_the_key_refuses_a_malformed_entry(self):
         for bad in ({**H100, "arch": "sm_89"}, {**H100, "backend": "shim"}, {**H100, "grants": ["root"]},
                     {**H100, "name": "local"}, {**H100, "name": "H100"},

@@ -5,11 +5,15 @@ step, CPU and GPU, by the same total cost). Bazel sees one execution platform pe
 sends each action of a placed route to the scheduler its placer chooses (our NativeLink fork's placed routes, `place`),
 and the placer is this module, served by the router's supervisor on a Unix socket (`serve`, `SOCKET`).
 
-THE EXECUTORS (`router.placed`): the desk, where it runs steps (`router.desk_runs`: CPU at 0, its slots); BuildBuddy
-(CPU at its plan's price, `router.PLAN`: 0 by default, under its transfer cap); each provider's box (its GPU platforms,
-and CPU work where its entry serves Bazel's host platform, only on a box already up). Bazel's host platform's actions
-are THE CPU ROUTE's, placed among every executor running them; a GPU platform's among the providers serving it, the desk
-a candidate for CPU work alone (a test's XML spawn, `boxes.XML_PROGRAM`: it needs no GPU).
+THE EXECUTORS (`router.placed`): the desk, where it runs steps (`router.desk_runs`: CPU at 0, its slots), and each of
+its cards (`router.desk_gpus`, Blake, 2026-11-29: under the router the desk is one more provider -- GPU work its card
+serves at 0, always warm, its queue its own steps under the host agent's GPU lock: `capacity` the lock's shared holders,
+every one asked by a step whose platform grants `gpu_exclusive`); BuildBuddy (CPU at its plan's price, `router.PLAN`: 0
+by default, under its transfer cap); each provider's box (its GPU platforms, and CPU work where its entry serves Bazel's
+host platform, only on a box already up). Bazel's host platform's actions are THE CPU ROUTE's, placed among every
+executor running them; a GPU platform's among the providers serving it and every desk card (one whose card lacks a need
+refused, naming it: `router.card_serves`), the desk a candidate for CPU work alone (a test's XML spawn,
+`boxes.XML_PROGRAM`: it needs no GPU).
 
 THE RULE, for each step the router asks about (`Placer.place`):
 1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
@@ -30,13 +34,14 @@ THE RULE, for each step the router asks about (`Placer.place`):
    waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads holds, which the presence
    rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the expected run (the step's
    recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, else its
-   timeout) -- plus THE MONEY, MARGINAL: the desk 0; BuildBuddy its plan's price of the run and of the copy's transfer;
-   a warm box only the time the step extends its life past its idle end (its steps' expected ends, or its last activity,
-   plus its idle hold, never before now) at its price, a cold one its start's billed part (billing begins to first step)
-   and the run (`price`, the provider's source of truth, cached a day; 0 while monthly credits cover the step's worst
-   case, the list price after). The smallest wins; ties go to the routes' order (the desk, BuildBuddy, then the machine
-   config's). A provider that must start is started on demand (`bazel --gpu start`, detached), for a GPU step alone: CPU
-   work goes to a box already up.
+   timeout) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its plan's price of the run and of the
+   copy's transfer; a warm box only the time the step extends its life -- its idle end after the step (the step's
+   expected end plus its idle hold) less its idle end before it (its steps' expected ends, or its last activity, plus
+   its idle hold, never before now), each within its cap -- at its price, a cold one its start's billed part (billing
+   begins to first step) and the run (`price`, the provider's source of truth, cached a day; 0 while monthly credits
+   cover the step's worst case, the list price after). The smallest wins; ties go to the routes' order (the desk and
+   its cards, BuildBuddy, then the machine config's). A provider that must start is started on demand (`bazel --gpu
+   start`, detached), for a GPU step alone: CPU work goes to a box already up.
 3. NOTHING LEFT: the router refuses the step at dispatch, naming each executor's reason.
 
 THE RUNAWAY GUARDS (Blake asked how spend is bounded): the budget filter above; at most `MAX_RETRIES` retries of one
@@ -99,8 +104,9 @@ SOCKET = "placer.sock"
 KEY_SECS = 10
 HOLD_SECS = 60
 HISTORY_WRITE_SECS = 5
-#: the executors that are no box: the desk and BuildBuddy (fsla_devtools.graph.router.placed)
-DESK, BUILDBUDDY = "desk", "buildbuddy"
+#: the executors that are no box: the desk, each of its cards and BuildBuddy (fsla_devtools.graph.router.placed)
+DESK, DESK_GPU, BUILDBUDDY = "desk", "desk_gpu", "buildbuddy"
+HERE = (DESK, DESK_GPU, BUILDBUDDY)
 #: a quiet host's property (fsla_devtools.graph.platforms.QUIET): the step asks every slot of its executor
 QUIET = "host_quiet"
 #: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
@@ -410,6 +416,10 @@ class Step:
     cpu: bool = False
     quiet: bool = False
     absent: dict = field(default_factory=dict)
+    #: its platform's properties (a desk card's filter, `router.card_serves`), and whether it asks the card to itself
+    #: (its platform grants `gpu_exclusive`: one action at a time on the device)
+    properties: dict = field(default_factory=dict)
+    exclusive: bool = False
 
 
 class _Book:
@@ -433,36 +443,20 @@ class Placer:
     the starts it made, the faults it saw and each executor's last step's end."""
 
     def __init__(self, routing: dict, folder: Path, now: Callable[[], float] = time.time,
-                 starter: Callable[[str, list[str], Path], Any] | None = None):
-        from fsla_devtools.graph import boxes, cache_reach, router
-
+                 starter: Callable[[str, list[str], Path], Any] | None = None, watch: Path | None = None):
         self.folder = folder
         self.now = now
         self.starter = starter or self._spawn
         self.routing = routing
-        self.entries: dict[str, dict] = {}
-        for entry in router.placed(routing):
-            kind = entry["kind"]
-            if kind == DESK:
-                capacity = {"gpu": 0, "cpu": int(entry["settings"].get("slots", router.DESK_SLOTS))}
-                self.entries[entry["scheduler"]] = {**entry, "capacity": capacity}
-                continue
-            if kind == BUILDBUDDY:
-                capacity = {"gpu": 0, "cpu": int(config.machine("host.remote_jobs") or 80)}
-                self.entries[entry["scheduler"]] = {**entry, "capacity": capacity}
-                continue
-            settings = boxes.filled(boxes.schemas()[kind], entry["settings"])
-            slots = [int(v) for p in entry["platforms"] for k, v in p["properties"].items() if k in router.CONSUMABLE]
-            capacity = {"gpu": max(slots, default=1), "cpu": int(settings["cpu_slots"]) if entry.get("cpu") else 0}
-            self.entries[entry["scheduler"]] = {**entry, "settings": settings, "capacity": capacity["gpu"],
-                                                "capacities": capacity,
-                                                "provider": boxes.provider(kind, entry["settings"])}
-        for entry in self.entries.values():
-            entry.setdefault("capacities", entry.get("capacity"))
-        self.order = list(self.entries)
+        self.entries = self._entries(routing)
+        #: THE SETTINGS FOLLOW THE MACHINE CONFIG (T118's finding: they reached the placer only on a router restart): the
+        #: file `watch` (the served placer's `host.json`) looked at at most every `_Cached.LOOK_SECS` and, changed, read
+        #: again (`reload`)
+        self.watch = watch
+        self.watched = (time.monotonic(), self._stamp())
+        self._derived(routing)
         self.history = History(folder / "steps.json", now)
         self.prices = Prices(folder / "prices.json")
-        self.copy_rate = cache_reach.copy_rate(routing, cache_reach.DESK) if routing else cache_reach.COPY_MB_S["local"]
         self.reserved: dict[str, Reserved] = {}
         self.starts: dict[str, Any] = {}
         self.faults: dict[str, tuple[float, str]] = {}
@@ -477,6 +471,87 @@ class Placer:
         self.log_file: Any = None
         self.holds: dict[str, tuple[float, float]] = {}
         self.lock = threading.RLock()
+
+    @staticmethod
+    def _entries(routing: dict) -> dict[str, dict]:
+        """Every executor the router places on (`router.placed`), by its scheduler, with its capacities (`gpu` slots,
+        `cpu` slots) and, a provider's, its filled settings and its provider."""
+        from fsla_devtools.graph import boxes, router
+
+        entries: dict[str, dict] = {}
+        for entry in router.placed(routing):
+            kind = entry["kind"]
+            if kind == DESK:
+                capacity = {"gpu": 0, "cpu": int(entry["settings"].get("slots", router.DESK_SLOTS))}
+                entries[entry["scheduler"]] = {**entry, "capacity": capacity}
+                continue
+            if kind == BUILDBUDDY:
+                capacity = {"gpu": 0, "cpu": int(config.machine("host.remote_jobs") or 80)}
+                entries[entry["scheduler"]] = {**entry, "capacity": capacity}
+                continue
+            if kind == DESK_GPU:
+                #: a desk card: the GPU lock's shared holders, every one asked by an exclusive step
+                entries[entry["scheduler"]] = {**entry, "capacity": {"gpu": int(entry["card"]["slots"]), "cpu": 0}}
+                continue
+            settings = boxes.filled(boxes.schemas()[kind], entry["settings"])
+            slots = [int(v) for p in entry["platforms"] for k, v in p["properties"].items() if k in router.CONSUMABLE]
+            capacity = {"gpu": max(slots, default=1), "cpu": int(settings["cpu_slots"]) if entry.get("cpu") else 0}
+            entries[entry["scheduler"]] = {**entry, "settings": settings, "capacity": capacity["gpu"],
+                                           "capacities": capacity, "provider": boxes.provider(kind, entry["settings"])}
+        for entry in entries.values():
+            entry.setdefault("capacities", entry.get("capacity"))
+        return entries
+
+    def _derived(self, routing: dict) -> None:
+        from fsla_devtools.graph import cache_reach
+
+        self.order = list(self.entries)
+        self.copy_rate = cache_reach.copy_rate(routing, cache_reach.DESK) if routing else cache_reach.COPY_MB_S["local"]
+
+    def _stamp(self) -> tuple[int, int] | None:
+        if self.watch is None:
+            return None
+        try:
+            st = os.stat(self.watch)
+        except OSError:
+            return (0, -1)
+        return (st.st_mtime_ns, st.st_size)
+
+    def reload(self) -> bool:
+        """THE MACHINE CONFIG READ AGAIN where its file changed (`watch`): the executors' settings -- a provider's prices,
+        caps and book, BuildBuddy's plan, the desk's slots, the copy rates, the time value -- replaced in place, the
+        steps placed and the starts, faults and history kept; the cached prices of a provider, its credits and its hold
+        read again. The executors themselves are the router's NativeLink's: a config that adds or drops one restarts the
+        router (`router.ensure`), and an executor this NativeLink does not route to is never asked about. Whether it
+        read the config again."""
+        from fsla_devtools.graph import router
+
+        held = self.watched
+        if self.watch is None or time.monotonic() - held[0] < _Cached.LOOK_SECS:
+            return False
+        stamp = self._stamp()
+        self.watched = (time.monotonic(), stamp)
+        if stamp == held[1]:
+            return False
+        try:
+            #: read whole first, so a config refused leaves the one in use
+            config.read(config.MACHINE, owns_directory=False)
+            config.reload()
+            routing = router.settings()
+            entries = self._entries(routing) if routing else None
+        except (SystemExit, OSError, ValueError, KeyError) as refused:
+            print(f"placer: the machine config changed and is refused ({refused}); the settings stay as they were",
+                  file=sys.stderr, flush=True)
+            return False
+        if entries is None:
+            return False
+        self.routing, self.entries = routing, entries
+        self._derived(routing)
+        self.holds.clear()
+        self.credits.clear()
+        self.keys.clear()
+        self._log("reload", {"config": str(self.watch), "executors": list(entries)})
+        return True
 
     # -- what an executor is now -----------------------------------------------------------------------------------
 
@@ -530,7 +605,7 @@ class Placer:
 
     def _healthy(self, entry: dict) -> str | None:
         kind = entry["kind"]
-        if kind == DESK:
+        if kind in (DESK, DESK_GPU):
             return None
         why = self._key_row(f"{kind}'s key file", entry["settings"]["key_file"])
         if why or kind == BUILDBUDDY:
@@ -587,7 +662,12 @@ class Placer:
         entry = self.entries[scheduler]
         kind = entry["kind"]
         out = Option(scheduler, kind)
-        if s.cpu and not entry.get("cpu") and kind in (DESK, BUILDBUDDY):
+        if kind == DESK_GPU:
+            why = self._card_refuses(entry, s)
+            if why:
+                out.why = why
+                return out
+        elif s.cpu and not entry.get("cpu") and kind in (DESK, BUILDBUDDY):
             out.why = "it runs no CPU work"
             return out
         if not s.cpu and kind in (DESK, BUILDBUDDY):
@@ -611,9 +691,21 @@ class Placer:
         out.absent_bytes = int(lacking.get("bytes") or 0)
         out.transfer = out.absent_bytes / (self.copy_rate * 1e6)
         out.expected = self.history.expected(s.digest, s.cpu, scheduler) or s.timeout
-        if kind in (DESK, BUILDBUDDY):
+        if kind in HERE:
             return self._assess_here(entry, s, out)
         return self._assess_box(entry, s, out)
+
+    @staticmethod
+    def _card_refuses(entry: dict, s: Step) -> str | None:
+        """Why a desk card does not take the step, or None: GPU work its card serves (`router.card_serves`), never a
+        quiet host."""
+        from fsla_devtools.graph import router
+
+        if s.cpu:
+            return "a desk card runs GPU work alone: CPU work is the desk executor's"
+        if s.quiet:
+            return "a quiet host is a rented box's alone: every build here holds the quiet lock shared"
+        return router.card_serves(entry["card"], {"properties": s.properties})
 
     def _queue(self, entry: dict, s: Step, ready: float) -> float:
         """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
@@ -622,6 +714,8 @@ class Placer:
         held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"]]
         if s.quiet:
             needs = {"gpu": caps["gpu"], "cpu": caps["cpu"]}
+        elif entry["kind"] == DESK_GPU and s.exclusive:
+            needs = {"gpu": caps["gpu"], "cpu": 0}
         elif s.cpu:
             needs = {"gpu": 0, "cpu": 1}
         else:
@@ -644,7 +738,9 @@ class Placer:
             out.transfer_money = per_gb * out.absent_bytes / 1e9
             out.price_source = f"its plan: ${out.price_dph:g} a running hour, ${per_gb:g} a GB of transfer"
         else:
-            out.price_source = "the desk: 0"
+            out.price_source = "the desk: 0" + (f" (card {entry['card']['index']}, {entry['card']['device']['name']}, "
+                                                f"{'exclusive' if s.exclusive else 'shared'})"
+                                                if entry["kind"] == DESK_GPU else "")
         out.time_cost = s.value / 3600.0 * (out.queue_wait + out.transfer + out.expected)
         out.money = out.price_dph / 3600.0 * out.expected + out.transfer_money
         out.total = out.time_cost + out.money
@@ -733,16 +829,20 @@ class Placer:
             out.price_source += f"; credits ${credits:.2f} left this month" + (" cover it: priced at 0"
                                                                                if effective == 0 else ": list price")
         if out.warm:
-            #: MARGINAL MONEY (Blake, 2026-11-29): a box already up costs only the time the step extends its life past
-            #: its idle end -- its steps' expected ends, else its last step's end (else its worker's start), plus its
-            #: idle hold, never past its cap; a box whose idle end has passed (its minder stops it at its next look)
-            #: ends now, so a step there extends its life by all of its wait and its run
+            #: MARGINAL MONEY (Blake, 2026-11-29): a box already up costs only the time the step extends its life -- its
+            #: idle end after the step less its idle end before it. Its idle end is when it last works (its steps'
+            #: expected ends, else its last step's end, else its worker's start) plus its idle hold, never past its cap;
+            #: one that has passed (its minder stops it at its next look) is now. The minder restarts the hold after the
+            #: step's end, so a step inside the idle window still moves the end (T118's finding): it is charged that
+            #: extension, never 0 -- a stream of steps keeping a box up pays for every hold it keeps
             box = state["box"]
             busy = max([self.last_end.get(kind, state.get("registered_at") or box["created"]),
                         *(r.end for r in held)])
             cap_end = box["created"] + (state.get("minutes") or settings["minutes"]) * 60.0
-            idle_end = min(max(now, busy + self._hold(entry, book, state)), cap_end)
-            out.extends = max(0.0, begin + out.expected - idle_end)
+            hold = self._hold(entry, book, state)
+            idle_end = min(max(now, busy + hold), cap_end)
+            new_end = min(max(idle_end, begin + out.expected + hold), cap_end)
+            out.extends = max(0.0, new_end - idle_end)
             out.money = effective / 3600.0 * out.extends
         else:
             out.money = effective / 3600.0 * (out.start_billed + out.expected)
@@ -782,11 +882,13 @@ class Placer:
         return Step(timeout=timeout, digest=request.get("command_digest") or "", value=time_value(request),
                     need=int(props.get(router.SLOTS) or 1), task=task_of(request),
                     clock=props.get("gpu_clock_lock") == router.GRANTED, cpu=cpu,
-                    quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {})
+                    quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {},
+                    properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED)
 
     def place(self, request: dict) -> dict:
         """THE RULE (the module docstring): the cheapest executor that takes the step, started where it must be, its
         worst case held; or the refusal naming each executor's reason."""
+        self.reload()
         self._expire()
         s = self.step(request)
         candidates = [c for c in request.get("candidates", []) if c in self.entries]
@@ -802,7 +904,7 @@ class Placer:
         #: the smallest total; ties to the routes' order (the candidates' order: the desk, BuildBuddy, the config's)
         chosen = min(takers, key=lambda o: (round(o.total, 9), candidates.index(o.scheduler)))
         kind = chosen.kind
-        if kind not in (DESK, BUILDBUDDY) and not chosen.warm and not self._starting(kind):
+        if kind not in HERE and not chosen.warm and not self._starting(kind):
             replace = None
             if chosen.replace:
                 replace = "stop" if self.entries[chosen.scheduler]["provider"].stops else "destroy"
@@ -812,12 +914,12 @@ class Placer:
         operation = str(request.get("operation"))
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
         caps = self.entries[chosen.scheduler]["capacities"]
-        gpu_slots = caps["gpu"] if s.quiet else (0 if s.cpu else s.need)
+        gpu_slots = caps["gpu"] if s.quiet or (kind == DESK_GPU and s.exclusive) else (0 if s.cpu else s.need)
         cpu_slots = caps["cpu"] if s.quiet else (1 if s.cpu else 0)
         self.reserved[operation] = Reserved(operation, chosen.scheduler, kind, chosen.worst,
                                             begin + s.timeout + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots)
-        if int(request.get("attempt") or 0) > 0 and kind not in (DESK, BUILDBUDDY):
+        if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
                 "tried": sorted(tried), "why": (request.get("why") or "")[-500:], "worst_usd": round(chosen.worst, 4)})
@@ -832,7 +934,7 @@ class Placer:
         -- no worker up and no start under way (a lost box: its scheduler re-queued the step, which no worker will
         take). The desk and BuildBuddy are never faulted here."""
         entry = self.entries.get(request.get("scheduler"))
-        if entry is None or entry["kind"] in (DESK, BUILDBUDDY):
+        if entry is None or entry["kind"] in HERE:
             return {}
         kind = entry["kind"]
         why = self._start_failed(kind)
@@ -874,7 +976,7 @@ class Placer:
         with self.lock:
             self.history.flush()
         for entry in self.entries.values():
-            if entry["kind"] in (DESK, BUILDBUDDY):
+            if entry["kind"] in HERE:
                 continue
             kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
             try:
@@ -989,7 +1091,7 @@ def main(argv: list[str]) -> int:
 def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     """The placer on its socket in `folder`, served by threads of this process (the router's supervisor), and its
     providers' prices and books refreshed off the dispatch path (`Placer.refresh`, its first at once)."""
-    placer = Placer(routing, folder)
+    placer = Placer(routing, folder, watch=config.directory() / "host.json")
     path = socket_path(folder)
     path.unlink(missing_ok=True)
     server = _Server(str(path), _Handler)

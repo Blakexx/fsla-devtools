@@ -21,6 +21,9 @@ THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
   at the same level joins, one at another level is refused while the clock is held, and the last one out resets it;
 - `status`: the holds; `retire`: the agent exits now where nothing is held (`bazel --agent stop`).
 
+`hold --quiet MODE -- COMMAND` (a client, never under sudo) runs COMMAND holding the quiet lock on its own connection:
+a box's action entrypoint, where no fsla_devtools is installed.
+
 EVERY HOLD IS A CONNECTION'S. A holder that dies closes its connection: its GPU, quiet and file locks are released and
 its clock hold dropped -- and where it was the last, the clock is reset at once, so no step runs on a clock a dead holder
 left locked. An agent that itself died holding the clock leaves its marker (`CLOCK_MARK`), and the next agent resets the
@@ -584,6 +587,44 @@ def offers(a: argparse.Namespace) -> int:
     return 0
 
 
+#: how long `hold` waits for an agent to answer (a box's agent starting beside its worker)
+HOLD_CONNECT_SECS = 60
+
+
+def hold(a: argparse.Namespace) -> int:
+    """`hold --quiet shared|exclusive -- COMMAND...`: COMMAND run holding the agent's quiet lock in that mode on this
+    process's own connection, its exit code this one's -- A BOX'S ACTION ENTRYPOINT (fsla_devtools.graph.gpu, box_modal:
+    Blake, 2026-11-29, a quiet host is a declared need the host agent's quiet lock guarantees on the machine: the quiet
+    step exclusive, every other step shared), where no fsla_devtools is installed. Never under sudo: it runs a command."""
+    if "SUDO_UID" in os.environ:
+        raise SystemExit("host agent: `hold` runs a command, never under sudo")
+    cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not cmd:
+        raise SystemExit("usage: fsla-host-agent hold --quiet shared|exclusive -- COMMAND...")
+    path = Path(a.dir or DEFAULT_DIR) / SOCKET
+    deadline = time.monotonic() + HOLD_CONNECT_SECS
+    while True:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(str(path))
+            break
+        except OSError as no:
+            s.close()
+            if time.monotonic() > deadline:
+                raise SystemExit(f"host agent: none answers at {path} ({no}): the step holds no quiet lock") from None
+            time.sleep(0.5)
+    reader = s.makefile("r", encoding="utf-8")
+    s.sendall((json.dumps({"op": "quiet_lock", "mode": a.quiet}) + "\n").encode())
+    reply = json.loads(reader.readline() or "{}")
+    if not reply.get("ok"):
+        raise SystemExit(f"host agent: the quiet lock {a.quiet} refused: {reply.get('error', 'no answer')}")
+    try:
+        return subprocess.run(cmd).returncode
+    finally:
+        with contextlib.suppress(OSError):
+            s.close()
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="fsla-host-agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -596,8 +637,12 @@ def main(argv: list[str]) -> int:
     s.add_argument("--idle-secs", type=int, default=600, help="exit after this long with no connection; 0: never")
     o = sub.add_parser("offers", help="print the running agent's hello")
     o.add_argument("--dir")
+    h = sub.add_parser("hold", help="run a command holding the quiet lock (a box's action entrypoint)")
+    h.add_argument("--dir")
+    h.add_argument("--quiet", choices=MODES, required=True)
+    h.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
-    return serve(a) if a.cmd == "serve" else offers(a)
+    return {"serve": serve, "offers": offers, "hold": hold}[a.cmd](a)
 
 
 if __name__ == "__main__":

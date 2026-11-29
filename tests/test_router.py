@@ -38,6 +38,9 @@ H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
         "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
+#: the desk's card as `host.devices` names it
+CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680-1492-9fcd-4161-d9ef15b0f7bc", "driver": "610.88",
+        "compute_cap": "8.6", "memory_mib": 12288}
 #: a Modal sandbox's settings beside its key file (fsla_devtools.graph.box_modal.SETTINGS' required ones)
 #: a Modal platform (its sandboxes grant no clock lock)
 MODAL_H100 = {"name": "h100_modal", "arch": "sm_90a", "backend": "executor", "grants": [],
@@ -487,11 +490,10 @@ class MachineRc(Machine):
         self.assertNotIn("build --noremote_upload_local_results", text)
         self.assertRegex(text, r"common --credential_helper=localhost=\S+/credential-helper-[0-9a-f]{12}\n")
         self.assertNotIn(KEY, text)
-        #: no lock-in: an action whose remote execution fails runs here -- but never where a provider serves a GPU
-        #: platform (Bazel would run that platform's action on this machine), where the user rc's is unset
-        self.assertIn(f"build {router.FALLBACK}", text)
+        #: no local fallback under a router of executors, whatever they serve: the desk is one more provider, and the
+        #: user rc's fallback is unset (Bazel would run any platform's action on this machine)
+        self.assertIn(f"build {router.NO_FALLBACK}", text)
         self.host(remote="router", router=self.boxed(port=50123), gpu_platforms=[H100])
-        self.assertNotIn(f"build {router.FALLBACK}", self.rc())
         self.assertIn(f"build {router.NO_FALLBACK}", self.rc())
 
     def test_a_cache_only_router_names_no_executor(self):
@@ -500,7 +502,7 @@ class MachineRc(Machine):
         self.assertIn("--remote_cache=grpc://localhost:50051", text)
         self.assertNotIn("--remote_executor", text)
         self.assertNotIn("--credential_helper=localhost", text)
-        self.assertNotIn(router.FALLBACK, text)
+        self.assertNotIn(router.NO_FALLBACK, text)
 
     def test_the_direct_path_s_key_goes_to_the_helper_for_buildbuddy(self):
         self.host(remote_executor="grpcs://remote.buildbuddy.io", buildbuddy_key_file=str(self.direct))
@@ -543,8 +545,9 @@ class MachineRc(Machine):
         #: a user rc's --remote_local_fallback would run a refused GPU step here, under its platform's key
         self.host(gpu_platforms=[H100], remote="router", router=self.boxed())
         self.assertIn(f"build {router.NO_FALLBACK}", self.rc())
+        #: and under a router of BuildBuddy alone: an outage is the desk executor's to serve, never Bazel's fallback
         self.host(gpu_platforms=[H100], remote="router", router=self.routed())
-        self.assertNotIn(router.NO_FALLBACK, self.rc())
+        self.assertIn(f"build {router.NO_FALLBACK}", self.rc())
 
     def test_a_platform_s_own_exec_properties_never_name_a_routing_property(self):
         self.assertIn("routing properties", platforms.invalid([{**H100, "exec_properties": {"gpu_arch": "sm_86"}}]))
@@ -893,6 +896,73 @@ class Executors(Machine):
         self.assertIn("seccomp=", text)
         done = subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def desked(self, devices: list[dict], gpu_platforms: list[dict] | None = None) -> dict:
+        self.host(gpu_platforms=[H100, POOL] if gpu_platforms is None else gpu_platforms, remote="router",
+                  router=self.everyone(), devices=devices,
+                  remote_exec_properties={"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"})
+        return router.nativelink_config(router.settings())
+
+    def test_each_desk_card_is_a_worker_pinned_to_it_and_a_candidate_of_every_gpu_route(self):
+        #: Blake, 2026-11-29: under the router the desk is one more provider, a local worker per listed GPU
+        other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
+        cfg = self.desked([CARD, other])
+        workers = {w["local"]["name"]: w["local"] for w in cfg["workers"]}
+        self.assertEqual(sorted(workers), ["desk-", "desk-gpu0-", "desk-gpu1-"])
+        gpu0 = workers["desk-gpu0-"]
+        self.assertEqual(gpu0["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{router.DEFAULT_PORT + 40}")
+        self.assertEqual(workers["desk-gpu1-"]["worker_api_endpoint"]["uri"],
+                         f"grpc://127.0.0.1:{router.DEFAULT_PORT + 41}")
+        self.assertTrue(gpu0["entrypoint"].endswith("/router/desk/gpu0.sh"))
+        self.assertEqual(gpu0["max_inflight_tasks"], 2)
+        self.assertEqual(gpu0["additional_environment"]["FSLA_GPU_EXCLUSIVE"], {"property": "gpu_exclusive"})
+        schedulers = {s["name"]: s for s in cfg["schedulers"]}
+        self.assertEqual(set(schedulers["DESK_GPU_0"]["simple"]["supported_platform_properties"].values()), {"ignore"})
+        routes = schedulers["ROUTER"]["platform_router"]["routes"]
+        gpu_routes = [r for r in routes if "gpu_arch" in r["match"]]
+        self.assertTrue(gpu_routes)
+        for r in gpu_routes:
+            self.assertEqual(r["place"][:2], ["DESK_GPU_0", "DESK_GPU_1"])
+            self.assertEqual(r["place"][-1], "DESK")
+        #: the need sets the cards serve that no declared platform holds are routed too (the desk's alone)
+        names = [p["name"] for p in router.gpu_platforms_of(router.settings())]
+        self.assertEqual(names, ["h100", "a100", "sm_86", "sm_86_gpu_exclusive", "sm_90a", "sm_90a_gpu_exclusive"])
+        sm86 = [r for r in gpu_routes if r["match"].get("gpu_arch") == "sm_86"]
+        self.assertEqual([r["match"] for r in sm86],
+                         [{"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()},
+                          {"gpu_arch": "sm_86", "gpu_image": router.box_image()}])
+        #: the BuildBuddy pool stays its pool's: no desk card takes its steps
+        self.assertFalse([r for r in routes if r["match"].get("Pool") == "bb-a100"])
+        #: each card reads what the desk reads (the presence rule)
+        reach = schedulers["ROUTER"]["platform_router"]["reach"]["children"]
+        self.assertEqual(reach["DESK_GPU_1"], reach["DESK"])
+
+    def test_a_desk_card_s_entrypoint_pins_its_card_and_takes_the_agent_s_gpu_lock(self):
+        self.desked([CARD])
+        [card] = router.desk_gpus(router.settings())
+        text = router.desk_gpu_action(router.settings(), card)
+        self.assertIn(f"export CUDA_VISIBLE_DEVICES={CARD['uuid']}\n", text)
+        self.assertIn(f"--gpus '\"device={CARD['uuid']}\"'", text)
+        self.assertIn(router.box_image(), text)
+        agent_dir = config.machine("host.agent_dir")
+        self.assertIn(f"-v {agent_dir}:{agent_dir}:ro", text)
+        #: exclusive where the step's platform grants gpu_exclusive or asks every slot, else shared; the quiet lock
+        #: shared after it either way, and its wait no part of the step's timeout
+        self.assertIn('if [ "${FSLA_GPU_EXCLUSIVE:-}" = granted ] || [ "${FSLA_GPU_SLOTS:-0}" -ge 2 ]', text)
+        self.assertIn("-m fsla_devtools.locks.gpu --step --label 'desk card 0' \"$mode\" -- \"${step_timeout[@]}\" ",
+                      text)
+        done = subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_card_serves_a_need_set_of_its_architecture_grants_and_card_alone(self):
+        self.desked([CARD])
+        [card] = router.desk_gpus(router.settings(), offered=["lock_clock"])
+        self.assertEqual(card["grants"], ["gpu_exclusive", "gpu_clock_lock"])
+        self.assertIsNone(router.card_serves(card, {"arch": "sm_86", "grants": ["gpu_exclusive"]}))
+        self.assertIn("is sm_86, the step needs sm_90a", router.card_serves(card, H100))
+        self.assertIn("offers no gpu_counters", router.card_serves(card, {"arch": "sm_86", "grants": ["gpu_counters"]}))
+        self.assertIn("names the card h100_sxm", router.card_serves(card, {"arch": "sm_86", "card": "h100_sxm"}))
+        self.assertIsNone(router.card_serves(card, {"arch": "sm_86", "card": "rtx_3080_ti"}))
 
     def test_a_provider_whose_outputs_the_desk_cannot_read_is_refused(self):
         value = self.everyone()

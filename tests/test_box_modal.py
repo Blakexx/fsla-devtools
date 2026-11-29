@@ -294,6 +294,24 @@ class FakeModule(unittest.TestCase):
         self.assertNotIn("dummy-providers-key", json.dumps(made["args"]))
 
 
+class SandboxAgent(unittest.TestCase):
+    """Blake, 2026-11-29: one host agent serves every lock, on every machine that builds -- the sandbox too: its quiet
+    lock held by every action, exclusive for a quiet host's step, so a quiet host is the sandbox's guarantee."""
+
+    def test_the_setup_starts_the_agent_and_every_action_holds_its_quiet_lock(self):
+        from fsla_devtools import agent
+
+        script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
+        self.assertIn(f"cat > {box_modal.AGENT_BIN} <<'FSLA_EOF'\n{agent.SERVER.read_text().strip()}\nFSLA_EOF\n", script)
+        self.assertIn(f"setsid nohup {box_modal.AGENT_BIN} serve --idle-secs 0 --clock none", script)
+        self.assertLess(script.index(f"{box_modal.AGENT_BIN} offers\n"), script.index("cat > /usr/local/bin/fsla-box-action"))
+        action = script.split("cat > /usr/local/bin/fsla-box-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        self.assertIn('if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi', action)
+        self.assertIn(f'{box_modal.AGENT_BIN} hold --quiet "$quiet_mode" -- "${{step_timeout[@]}}" "$@"', action)
+        done = subprocess.run(["bash", "-n"], input=action, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class KeyInMemory(unittest.TestCase):
     """The sandbox's launcher fills the providers' key from Modal's secret into a copy of the worker's config."""
 

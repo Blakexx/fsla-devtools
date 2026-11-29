@@ -258,7 +258,17 @@ ACTION_MARKS = f"""(mkdir -p {MARKS}; touch {MARKS}/last-action
 #: `FSLA_STEP_TIMEOUT_S` (`STEP_ENV`): the step runs under `timeout`, and one that ran past it is reported to the worker
 #: as a timeout through its side channel (`FSLA_SIDE_CHANNEL`), so it is the step's result (DeadlineExceeded), never a
 #: fault placed again. The worker's own most is the box's lifetime (fsla_devtools.graph.gpu.worker_config)
-STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file"}
+STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file",
+            "FSLA_HOST_QUIET": {"property": "host_quiet"}}
+#: A BOX'S QUIET LOCK (Blake, 2026-11-29: a quiet host is a declared need the host agent's quiet lock guarantees on the
+#: machine, the quiet step exclusive and every other step shared): an action's entrypoint runs its step under the box's
+#: host agent's quiet lock (`fsla-host-agent hold`, fsla_devtools.agent.server), exclusive where its platform grants
+#: `host_quiet` (`FSLA_HOST_QUIET`, `STEP_ENV`), shared else; bash, `@AGENT@` the agent's installed path
+QUIET_HOLD = """quiet_mode=shared
+if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi
+"""
+QUIET_LOCK = '@AGENT@ hold --quiet "$quiet_mode" -- '
+
 STEP_TIMEOUT = """step_timeout=()
 if [ -z "${FSLA_STEP_TIMEOUT_S:-}" ] && [[ "${1:-}" == */@XML@ ]]; then FSLA_STEP_TIMEOUT_S=@XML_SECS@; fi
 if [ -n "${FSLA_STEP_TIMEOUT_S:-}" ]; then step_timeout=(timeout --kill-after=30 "$FSLA_STEP_TIMEOUT_S"); fi
@@ -270,10 +280,11 @@ XML_SECS = 300
 STEP_TIMEOUT = STEP_TIMEOUT.replace("@XML@", XML_PROGRAM).replace("@XML_SECS@", str(XML_SECS))
 
 
-def step_run(command: str) -> str:
-    """The entrypoint's last lines: `command` under the step's own timeout (`STEP_TIMEOUT`), a timeout reported to the
-    worker as one, the command's exit code the action's."""
-    return (f"rc=0\n\"${{step_timeout[@]}}\" {command} || rc=$?\n"
+def step_run(command: str, lock: str = "") -> str:
+    """The entrypoint's last lines: `command` under the step's own timeout (`STEP_TIMEOUT`) inside the locks it holds
+    (`lock`, a command prefix: its wait is no part of the step's time), a timeout reported to the worker as one, the
+    command's exit code the action's."""
+    return (f"rc=0\n{lock}\"${{step_timeout[@]}}\" {command} || rc=$?\n"
             "if [ \"$rc\" = 124 ] && [ ${#step_timeout[@]} -gt 0 ] && [ -n \"${FSLA_SIDE_CHANNEL:-}\" ]; then\n"
             "  echo '{\"failure\": \"timeout\"}' > \"$FSLA_SIDE_CHANNEL\"\nfi\nexit \"$rc\"\n")
 

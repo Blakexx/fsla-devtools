@@ -27,6 +27,11 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
 - THE CPU ROUTE (Blake, 2026-11-29: every executor is a provider offering the platforms it runs), where more than one
   executor runs Bazel's host platform (`placed`: the desk executor, `desk_runs`; BuildBuddy; each provider naming
   "host"): its properties (`host.remote_exec_properties`) placed among them;
+- THE DESK'S CARDS (Blake, 2026-11-29: under the router the desk is one more provider), where the desk runs steps: each
+  card of `host.devices` a simple scheduler and NativeLink's worker in this process (`desk_gpus`), every GPU route's
+  candidate first, its steps in the box image under docker with that card alone and under the host agent's GPU lock
+  (`desk_gpu_action`); each card kind's need sets no `host.gpu_platforms` entry declares are platforms too
+  (`desk_platforms`);
 - the BuildBuddy entry's grpc scheduler, the default: every action no route takes -- Bazel's host platform where
   BuildBuddy alone runs it, and a GPU platform the entry serves as a BuildBuddy pool; with no BuildBuddy entry the
   router refuses such an action, naming its properties;
@@ -139,7 +144,7 @@ BUILDBUDDY_AC = "AC_BUILDBUDDY"
 ROUTER = "ROUTER"
 #: how long a child scheduler may take to answer the platform router (the fork's `child_timeout_s`, 1.9.0-fsla.2): past
 #: it an unreachable BuildBuddy is skipped at the router's start (else NativeLink never listens: its capabilities wait
-#: for every child) and an action for it refused UNAVAILABLE, which Bazel retries, then runs here (`FALLBACK`)
+#: for every child) and an action for it refused UNAVAILABLE, which Bazel retries (never run here: `NO_FALLBACK`)
 CHILD_TIMEOUT_SECS = 10
 BUILDBUDDY_SCHEDULER = "BUILDBUDDY"
 #: the AC's local tier, on the slowest filesystem tier, in GiB (an action result is a few hundred bytes)
@@ -314,6 +319,128 @@ def desk_runs(router: dict) -> bool:
     return bool(router["desk"].get("platforms"))
 
 
+#: THE DESK'S GPUS UNDER THE ROUTER (Blake, 2026-11-29: under the router the desk is one more provider -- a local worker
+#: per listed GPU, pinned by CUDA_VISIBLE_DEVICES, offering that card's architecture and capabilities, placed by cost
+#: like any provider; a machine may list GPUs of different kinds): each card of `host.devices` a scheduler of its own
+#: (`DESK_GPU_SCHEDULER` and its index) and NativeLink's worker in the router's process, its worker API at the router's
+#: port plus this plus its index
+DESK_GPU_PORT_OFFSET = 40
+DESK_GPU_SCHEDULER = "DESK_GPU"
+#: a desk card's kind among the placed executors (`placed`)
+DESK_GPU_KIND = "desk_gpu"
+
+
+def card_name(device: dict) -> str:
+    """A card's model as a platform's `card` names it (`platforms.invalid`: lowercase letters, digits and _): its
+    nvidia-smi name without the vendor's and the product line's words, `NVIDIA GeForce RTX 3080 Ti` -> `rtx_3080_ti`."""
+    words = re.sub(r"[^a-z0-9]+", " ", device["name"].lower()).split()
+    return "_".join(w for w in words if w not in ("nvidia", "geforce", "tesla", "quadro")) or "gpu"
+
+
+def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
+    """The desk's GPU workers (`DESK_GPU_PORT_OFFSET`), where the desk runs steps: one a card of `host.devices`, in its
+    order -- `index`, `scheduler`, `worker_port`, `device` (the config's), `uuid` (its CUDA_VISIBLE_DEVICES and docker's
+    `--gpus device=`), `arch` (`platforms.ARCHS` of its compute capability; None for one the vocabulary lacks: it
+    serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default `gpu_exclusive`, and
+    `gpu_clock_lock` exactly where this machine's host agent offers its clock lock: `offered` stands in for its offer;
+    never `host_quiet`, every build here holding the quiet lock shared) and `slots` (the GPU lock's shared holders,
+    `host.gpu_shared_slots`: an exclusive step asks every one)."""
+    from fsla_devtools.graph import devices
+
+    found = devices.configured()
+    if not desk_runs(router) or not found:
+        return []
+    if offered is None:
+        from fsla_devtools import agent
+
+        offered = agent.offers()
+    declared = config.machine("host.device_grants")
+    grants = list(declared) if declared is not None else ["gpu_exclusive"]
+    if "lock_clock" in offered:
+        grants.append(platforms.AGENT_GRANT)
+    slots = int(config.machine("host.gpu_shared_slots"))
+    return [{"index": i, "scheduler": f"{DESK_GPU_SCHEDULER}_{i}", "worker_port": router["port"] + DESK_GPU_PORT_OFFSET + i,
+             "device": d, "uuid": d["uuid"], "arch": platforms.ARCHS.get(d["compute_cap"]), "card": card_name(d),
+             "grants": grants, "slots": slots} for i, d in enumerate(found)]
+
+
+def card_serves(card: dict, platform: dict) -> str | None:
+    """Why a desk card (`desk_gpus`' entry) does not serve a need set (a `host.gpu_platforms` entry, or the properties of
+    a step on one: `routing_properties`'), or None: its architecture is the need set's, it grants every grant asked, and
+    it is the card the need set names, if one."""
+    props = platform.get("properties")
+    if props is None:
+        arch, asked, named = platform.get("arch"), list(platform.get("grants", [])), platform.get("card")
+    else:
+        arch, named = props.get(ARCH_PROPERTY), props.get(CARD_PROPERTY)
+        asked = [g for g in platforms.GRANTS if props.get(g) == GRANTED]
+    if arch != card["arch"]:
+        return f"its card ({card['device']['name']}) is {card['arch'] or 'of no architecture of the vocabulary'}, the " \
+               f"step needs {arch}"
+    lacking = [g for g in asked if g not in card["grants"]]
+    if lacking:
+        return f"its card offers no {', '.join(lacking)} (it grants {', '.join(card['grants']) or 'nothing'})"
+    if named and named != card["card"]:
+        return f"the step names the card {named}, and this one is {card['card']}"
+    return None
+
+
+def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms: list[dict] | None = None) -> list[dict]:
+    """THE NEED SETS THE DESK'S CARDS SERVE that no `host.gpu_platforms` entry declares (`desk_gpus`), each a platform
+    of its own beside the declared ones, so a machine whose cards are the router's still has a platform for every device
+    test: for each card kind (its architecture and grants) the shared need set (its architecture and its grants but
+    `gpu_exclusive` and what needs it, `platforms.REQUIRES`) and, where it grants `gpu_exclusive`, the exclusive one
+    (every grant) -- one action at a time on the card, a step there taking the GPU lock exclusive. A need set, never the
+    desk's: named by its needs (`platforms.need_set`, `+` as `_`), served by any provider whose entry names it."""
+    cards = desk_gpus(router) if cards is None else cards
+    declared = config.machine("host.gpu_platforms") if gpu_platforms is None else gpu_platforms
+    have = {(p["arch"], frozenset(p.get("grants", []))) for p in declared or []
+            if not p.get("card") and not p.get("exec_properties")}
+    names = {p["name"] for p in declared or []}
+    out: list[dict] = []
+    for card in cards:
+        if not card["arch"]:
+            continue
+        exclusive = [g for g in card["grants"] if g == "gpu_exclusive" or platforms.REQUIRES.get(g) == "gpu_exclusive"]
+        sets = [[g for g in card["grants"] if g not in exclusive]]
+        if "gpu_exclusive" in card["grants"]:
+            sets.append(list(card["grants"]))
+        for grants in sets:
+            ordered = [g for g in platforms.GRANTS if g in grants]
+            name = platforms.need_set([card["arch"], *ordered]).replace("+", "_")
+            if (card["arch"], frozenset(ordered)) in have or name in names:
+                continue
+            have.add((card["arch"], frozenset(ordered)))
+            names.add(name)
+            out.append({"name": name, "arch": card["arch"], "backend": "executor", "grants": ordered,
+                        "exec_properties": {}})
+    return out
+
+
+def gpu_platforms_of(router: dict | None) -> list[dict]:
+    """Every GPU platform Bazel registers under `router`: the declared ones (`host.gpu_platforms`), then the desk's cards'
+    need sets they lack (`desk_platforms`)."""
+    declared = list(config.machine("host.gpu_platforms") or [])
+    return declared + (desk_platforms(router) if router else [])
+
+
+def desk_served(router: dict) -> dict[str, list[str]]:
+    """Each GPU platform (`gpu_platforms_of`) a desk card serves (`card_serves`), to those cards' schedulers -- but a
+    BuildBuddy pool's, which is its pool's alone."""
+    cards = desk_gpus(router)
+    if not cards:
+        return {}
+    pools = {p for e in router["executors"] if kind_of(e) == "buildbuddy" for p in e["platforms"]}
+    out: dict[str, list[str]] = {}
+    for p in gpu_platforms_of(router):
+        if p["name"] in pools:
+            continue
+        serving = [c["scheduler"] for c in cards if card_serves(c, p) is None]
+        if serving:
+            out[p["name"]] = serving
+    return out
+
+
 def expanded(value: dict) -> dict:
     """A valid router value with its paths and key files' `~` expanded, its port and executors filled in."""
     def kind(entry: dict) -> dict:
@@ -389,7 +516,8 @@ def executor() -> str | None:
 
 
 def provider_platforms(router: dict | None = None) -> dict[str, list[str]]:
-    """Each platform provider entries serve, to their kinds in the config's order (none off the router)."""
+    """Each GPU platform the router places (provider entries serve it, or a desk card: `desk_served`), to their kinds in
+    the config's order, the desk's ("desk") last (none off the router)."""
     if router is None:
         router = settings() if config.machine("host.remote") == "router" else None
     if not router:
@@ -400,6 +528,8 @@ def provider_platforms(router: dict | None = None) -> dict[str, list[str]]:
             for p in e["platforms"]:
                 if p != HOST_PLATFORM:
                     out.setdefault(p, []).append(kind_of(e))
+    for p in desk_served(router):
+        out.setdefault(p, []).append(cache_reach.DESK)
     return out
 
 
@@ -451,8 +581,7 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
     default serves (two platforms of the same properties, or one's a subset of another's: a route matches by every
     property it lists). Two platforms of the same schedulers may differ by their resources alone (a shared and an
     exclusive platform of one box)."""
-    declared = {p["name"]: p for p in (config.machine("host.gpu_platforms") if gpu_platforms is None
-                                       else gpu_platforms) or []}
+    declared = {p["name"]: p for p in (gpu_platforms_of(router) if gpu_platforms is None else gpu_platforms) or []}
     out = []
     for e in router["executors"]:
         kind = kind_of(e)
@@ -526,14 +655,17 @@ DESK_SCHEDULER = "DESK"
 
 def placed(router: dict) -> list[dict]:
     """EVERY EXECUTOR THE ROUTER PLACES ON (Blake, 2026-11-29: every executor is a provider offering the platforms it
-    runs), in the routes' tie order -- the desk where it runs steps, BuildBuddy where it runs Bazel's host platform,
-    then each provider (`providers`' entries): `kind` ("desk", "buildbuddy" or the provider's), `scheduler`, `cpu`
-    (whether it runs Bazel's host platform's actions, CPU work) and `settings`; a provider's every `providers` field."""
+    runs), in the routes' tie order -- the desk where it runs steps and each of its cards (`desk_gpus`: kind
+    `DESK_GPU_KIND`, its `card`), BuildBuddy where it runs Bazel's host platform, then each provider (`providers`'
+    entries): `kind` ("desk", "buildbuddy" or the provider's), `scheduler`, `cpu` (whether it runs Bazel's host
+    platform's actions, CPU work) and `settings`; a provider's every `providers` field."""
     out: list[dict] = []
     if desk_runs(router):
         host_image_refused("the desk")
         out.append({"kind": "desk", "scheduler": DESK_SCHEDULER, "cpu": True, "settings": router["desk"],
                     "platforms": []})
+        out += [{"kind": DESK_GPU_KIND, "scheduler": c["scheduler"], "cpu": False, "settings": router["desk"],
+                 "platforms": [], "card": c} for c in desk_gpus(router)]
     for e in router["executors"]:
         if kind_of(e) == "buildbuddy" and HOST_PLATFORM in e["platforms"]:
             out.append({"kind": "buildbuddy", "scheduler": BUILDBUDDY_SCHEDULER, "cpu": True, "settings": e["buildbuddy"],
@@ -555,11 +687,22 @@ def routes(router: dict) -> list[dict]:
         for p in e["platforms"]:
             served.setdefault(p["name"], []).append(e["scheduler"])
             found[p["name"]] = _match(p["properties"])
-    #: A TEST'S XML SPAWN (T108's finding) runs on its test's platform and needs no GPU: the desk, where it runs steps,
-    #: is every GPU route's candidate too, for CPU work alone (fsla_devtools.graph.placement)
+    #: A NEED SET THE DESK'S CARDS ALONE SERVE (no provider names it): its route matches its properties as a provider's
+    #: would (the box image its actions run in, under docker on the desk as on a box)
+    cards = desk_gpus(router)
+    for name in desk_served(router):
+        if name not in served:
+            platform = next(p for p in gpu_platforms_of(router) if p["name"] == name)
+            served[name] = []
+            found[name] = _match({**platform.get("exec_properties", {}),
+                                  **routing_properties({**platform, "image": box_image()})})
+    #: EVERY DESK CARD IS EVERY GPU ROUTE'S CANDIDATE, the placer refusing one that lacks a need and naming why
+    #: (`card_serves`); and A TEST'S XML SPAWN (T108's finding) runs on its test's platform and needs no GPU: the desk,
+    #: where it runs steps, is every GPU route's candidate too, for CPU work alone (fsla_devtools.graph.placement)
+    gpus = [c["scheduler"] for c in cards]
     desk = [DESK_SCHEDULER] if desk_runs(router) else []
     for name, schedulers in served.items():
-        route = {"match": found[name], "place": [*schedulers, *desk]}
+        route = {"match": found[name], "place": [*gpus, *schedulers, *desk]}
         if route not in out:
             out.append(route)
     #: THE CPU ROUTE: Bazel's host platform's actions placed among every executor running them, where more than one does
@@ -568,7 +711,7 @@ def routes(router: dict) -> list[dict]:
     if len(cpu) > 1:
         match = host_properties()
         pools = {p["name"]: {**p.get("exec_properties", {}), **routing_properties(p)}
-                 for p in config.machine("host.gpu_platforms") or [] if p["name"] not in served}
+                 for p in gpu_platforms_of(router) if p["name"] not in served}
         taken = sorted(n for n, props in pools.items() if match.items() <= props.items())
         if taken:
             raise SystemExit(f"the CPU route's match {match} (host.remote_exec_properties) would take the actions of "
@@ -621,30 +764,23 @@ def uploads() -> bool:
     return config.machine("host.remote_upload") and not (router and tier_name(router) in router["desk"]["writes"])
 
 
-#: NO LOCK-IN (Blake, 2026-11-29): under a router of executors an action whose remote execution fails (BuildBuddy out,
-#: the router down) runs on this machine instead, its output then in the router's own copy for the providers -- while no
-#: provider serves a GPU platform: Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 platform's
-#: test on this machine's card, its result under the H100's key), and refusing local execution to that platform
-#: (`--allowed_strategies_by_exec_platform`) crashes it ("A remote local fallback strategy must be set"; the lab,
-#: fsla-scratch workflows/c7074ef4/cold-inputs-progress.md)
-FALLBACK = "--remote_local_fallback"
-#: NO LOCAL FALLBACK where the providers serve GPU platforms (T108's desk proof, 2026-11-29): a step the router refuses
-#: at dispatch -- no provider covers it, has budget, is healthy -- must fail naming why, never run here; a user rc may set
-#: `--remote_local_fallback` (a BuildBuddy rc does), so it is unset, written after the user rc
+#: NO LOCAL FALLBACK UNDER A ROUTER OF EXECUTORS (Blake, 2026-11-29: under the router the desk is one more provider, so a
+#: BuildBuddy outage needs no Bazel fallback): a step the router refuses at dispatch -- no executor covers it, has budget,
+#: is healthy -- fails naming why, never runs here outside the router's placement (Bazel 9.3.1 runs a fallen-back action
+#: here whatever its platform: an H100 platform's test on this machine's card, its result under the H100's key; the lab,
+#: fsla-scratch workflows/c7074ef4/cold-inputs-progress.md); BuildBuddy down, its CPU work goes to the desk executor by
+#: the CPU route's health (`desk_runs`). A user rc may set `--remote_local_fallback` (a BuildBuddy rc does), so it is
+#: unset, written after the user rc
 NO_FALLBACK = "--noremote_local_fallback"
 
 
 def rc_lines() -> list[str]:
-    """The machine rc's lines for the router's cache, and its local fallback where it serves executors: on (`FALLBACK`)
-    while no provider serves a GPU platform, off (`NO_FALLBACK`) where one does (the executor's own lines are the front
-    door's, `executor`)."""
+    """The machine rc's lines for the router's cache, and no local fallback where it serves executors (`NO_FALLBACK`;
+    the executor's own lines are the front door's, `executor`)."""
     router = settings()
     if not router:
         return []
-    fallback = []
-    if router["executors"]:
-        fallback = [f"build {NO_FALLBACK if provider_platforms(router) else FALLBACK}"]
-    return [f"common --remote_cache={endpoint(router)}", *fallback]
+    return [f"common --remote_cache={endpoint(router)}", *([f"build {NO_FALLBACK}"] if router["executors"] else [])]
 
 
 # -- NativeLink's config ---------------------------------------------------------------------------------------------
@@ -734,9 +870,14 @@ def nativelink_config(router: dict) -> dict:
         schedulers = {**({"buildbuddy": BUILDBUDDY_SCHEDULER} if bb else {}),
                       **({cache_reach.DESK: DESK_SCHEDULER} if desk_runs(router) else {}),
                       **{box["kind"]: box["scheduler"] for box in boxes}}
+        reach = cache_reach.presence(router, schedulers)
+        #: a desk card reads what the desk reads: its worker's store is the desk executor's
+        for card in desk_gpus(router):
+            if DESK_SCHEDULER in reach["children"]:
+                reach["children"][card["scheduler"]] = reach["children"][DESK_SCHEDULER]
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
             "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
-            "child_timeout_s": CHILD_TIMEOUT_SECS, "reach": cache_reach.presence(router, schedulers),
+            "child_timeout_s": CHILD_TIMEOUT_SECS, "reach": reach,
             **({"placer": {"socket": str(placer_socket()), "max_retries": placement.MAX_RETRIES,
                            "headers": list(placement.HEADERS)}} if placed else {})}}]
         if bb:
@@ -774,8 +915,9 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
     for box in boxes:
         for p in box["platforms"]:
             keys |= set(p["properties"])
-    for p in config.machine("host.gpu_platforms") or []:
+    for p in gpu_platforms_of(router):
         keys |= {*p.get("exec_properties", {}), *routing_properties({**p, "image": box_image()})}
+    keys |= {SLOTS, *platforms.GRANTS}
     out["stores"].append({"name": DESK_WORKER_CAS, "fast_slow": {
         "fast": {"ref_store": {"name": DESK_WORK}}, "slow": {"ref_store": {"name": "CAS"}}}})
     out["schedulers"].append({"name": DESK_SCHEDULER, "simple": {
@@ -798,6 +940,34 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
         "additional_environment": dict(box_kinds.STEP_ENV),
         "platform_properties": {},
     }}]
+    #: EACH CARD (`desk_gpus`): its scheduler (every property ignored, as the desk's: the placer sends it the steps its
+    #: card serves, `card_serves`), its worker API, and its worker -- the desk's working store, its slots the GPU lock's
+    #: shared holders, each action through the card's entrypoint (`desk_gpu_action`), told the step's GPU mode by the
+    #: properties that set it (`GPU_MODE_ENV`)
+    for card in desk_gpus(router):
+        out["schedulers"].append({"name": card["scheduler"], "simple": {
+            "supported_platform_properties": dict.fromkeys(sorted(keys), "ignore"), **PROVIDER_RETRIES,
+            "no_worker_action_timeout_s": NO_WORKER_SECS}})
+        servers.append({"name": f"worker_api_{card['scheduler'].lower()}",
+                        "listener": {"http": {"socket_address": f"127.0.0.1:{card['worker_port']}"}},
+                        "services": {"worker_api": {"scheduler": card["scheduler"]}}})
+        out["workers"].append({"local": {
+            "name": f"desk-gpu{card['index']}-",
+            "worker_api_endpoint": {"uri": f"grpc://127.0.0.1:{card['worker_port']}"},
+            "cas_fast_slow_store": DESK_WORKER_CAS,
+            "upload_action_result": {"ac_store": "AC"},
+            "work_directory": str(desk_dir() / "work"),
+            "entrypoint": str(desk_dir() / f"gpu{card['index']}.sh"),
+            "max_action_timeout_s": DESK_MAX_STEP_SECS,
+            "max_inflight_tasks": card["slots"],
+            "additional_environment": {**box_kinds.STEP_ENV, **GPU_MODE_ENV},
+            "platform_properties": {},
+        }})
+
+
+#: THE STEP'S GPU MODE as a desk card's entrypoint reads it (`desk_gpu_action`): the properties that ask the card to
+#: itself -- its platform's `gpu_exclusive` grant (one action at a time on the device) or `gpu_slots` of every slot
+GPU_MODE_ENV = {"FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"}, "FSLA_GPU_SLOTS": {"property": SLOTS}}
 
 
 #: A QUIET HOST, a need (fsla_devtools.graph.platforms.QUIET): its exec property, by which the placer drains the executor
@@ -829,7 +999,7 @@ def desk_action(router: dict) -> str:
             "# THE DESK EXECUTOR'S ACTION (fsla_devtools.graph.router.desk_action): the pinned devbox_base under docker, "
             "the quiet lock held\nset -euo pipefail\nenv_args=()\n"
             "while IFS= read -r -d '' kv; do\n"
-            "  case ${kv%%=*} in PWD|OLDPWD|SHLVL|_|FSLA_STEP_TIMEOUT_S|FSLA_SIDE_CHANNEL) ;; "
+            "  case ${kv%%=*} in PWD|OLDPWD|SHLVL|_|FSLA_STEP_TIMEOUT_S|FSLA_SIDE_CHANNEL|FSLA_HOST_QUIET) ;; "
             "*) env_args+=(--env \"${kv%%=*}\") ;; esac\n"
             "done < <(env -0)\n"
             + box_kinds.STEP_TIMEOUT
@@ -838,20 +1008,62 @@ def desk_action(router: dict) -> str:
             #: the build's slice (`host.build_limit`) is the user's systemd manager's, found by its runtime directory,
             #: which NativeLink's cleared environment does not hold
             "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n"
-            + box_kinds.step_run(f"{shlex.join(lock)} -- {run}"))
+            + box_kinds.step_run(run, f"{shlex.join(lock)} -- "))
+
+
+def desk_gpu_action(router: dict, card: dict) -> str:
+    """A DESK CARD'S ENTRYPOINT (bash; `desk_dir()/gpu<index>.sh`, written at each start): the action's command in the
+    pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, this user's uid, the box's
+    seccomp profile) with this card alone -- docker's `--gpus device=<uuid>` and `CUDA_VISIBLE_DEVICES=<uuid>`, so no
+    step lands on another card -- and the host agent's directory at its own path (its socket: the clock lock a step takes
+    itself); under the host agent's GPU lock, exclusive where the step asks the card to itself (`GPU_MODE_ENV`) and
+    shared else, and the quiet lock shared after it either way (`fsla_devtools.locks.gpu --step`): a measurement here
+    (the GPU lock and the quiet lock exclusive) has the card and the desk to itself, and a step here waits for it."""
+    import shlex
+    import shutil
+
+    from fsla_devtools.graph import boxes as box_kinds
+    from fsla_devtools.graph import front_door
+
+    docker = shutil.which("docker") or "/usr/bin/docker"
+    lock = [sys.executable, "-m", "fsla_devtools.locks.gpu", "--step", "--label", f"desk card {card['index']}"]
+    work, agent_dir = str(desk_dir() / "work"), str(config.machine("host.agent_dir"))
+    uuid = shlex.quote(card["uuid"])
+    run = (f"{shlex.quote(docker)} run --rm --init --gpus '\"device={card['uuid']}\"' --ipc=host --network none "
+           f"--user \"$(id -u):$(id -g)\" --security-opt seccomp={shlex.quote(str(desk_dir() / 'seccomp.json'))} "
+           f"-v {shlex.quote(work)}:{shlex.quote(work)} -v {shlex.quote(agent_dir)}:{shlex.quote(agent_dir)}:ro "
+           f"-w \"$PWD\" \"${{env_args[@]}}\" {shlex.quote(box_image())} \"$@\"")
+    return ("#!/bin/bash\n"
+            f"# A DESK CARD'S ACTION (fsla_devtools.graph.router.desk_gpu_action): card {card['index']}, "
+            f"{card['device']['name']} {card['uuid']}, under the host agent's GPU lock\nset -euo pipefail\n"
+            f"export CUDA_VISIBLE_DEVICES={uuid}\nenv_args=()\n"
+            "while IFS= read -r -d '' kv; do\n"
+            "  case ${kv%%=*} in PWD|OLDPWD|SHLVL|_|FSLA_STEP_TIMEOUT_S|FSLA_SIDE_CHANNEL|FSLA_HOST_QUIET|"
+            "FSLA_GPU_EXCLUSIVE|FSLA_GPU_SLOTS) ;; *) env_args+=(--env \"${kv%%=*}\") ;; esac\n"
+            "done < <(env -0)\n"
+            + box_kinds.STEP_TIMEOUT
+            + f"mode=--shared\nif [ \"${{FSLA_GPU_EXCLUSIVE:-}}\" = {GRANTED} ] || "
+              f"[ \"${{FSLA_GPU_SLOTS:-0}}\" -ge {card['slots']} ] 2>/dev/null; then mode=--exclusive; fi\n"
+            + f"export PYTHONPATH={shlex.quote(str(front_door.CHECKOUT))} "
+              f"{config.POINTER}={shlex.quote(str(config.directory()))}\n"
+            + box_kinds.step_run(run, f"{shlex.join(lock)} \"$mode\" -- "))
 
 
 def write_desk(router: dict) -> None:
-    """The desk executor's directory made and its entrypoint and seccomp profile written (`desk_action`)."""
+    """The desk executor's directory made and its entrypoints -- the desk's (`desk_action`) and each card's
+    (`desk_gpu_action`) -- and seccomp profile written."""
     from fsla_devtools.graph import box_sandbox
 
     folder = desk_dir()
     for sub in ("cas", "tmp-cas", "work"):
         (folder / sub).mkdir(parents=True, exist_ok=True)
     (folder / "seccomp.json").write_text(box_sandbox.seccomp_text())
-    script = folder / "action.sh"
-    script.write_text(desk_action(router))
-    script.chmod(0o755)
+    scripts = {"action.sh": desk_action(router),
+               **{f"gpu{c['index']}.sh": desk_gpu_action(router, c) for c in desk_gpus(router)}}
+    for name, text in scripts.items():
+        script = folder / name
+        script.write_text(text)
+        script.chmod(0o755)
 
 
 def served_cas(kind: str) -> str:

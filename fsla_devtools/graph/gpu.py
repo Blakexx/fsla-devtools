@@ -30,10 +30,13 @@ THE PREPARED IMAGE (`prepare_script`, run on a box by `bazel --gpu prepare`, sav
 provider's GPU image (its driver) with Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
 (`fsla-box-action`, the worker's entrypoint: the GPU's libraries and devices mounted read-only by the runtime, no
 network; the host agent's directory mounted at its own path, its socket the one host input an action reaches beside the
-driver and devices), the pinned NativeLink, and what its platforms grant: the driver's counters open to every user at
-boot (`gpu_counters`), and the host agent as a system service (`gpu_clock_lock`: fsla_devtools.agent, root, offering the
-clock lock -- each step that needs it locks and unlocks it itself through the agent, fsla_devtools.locks.clock, and
-nothing locks it at boot; an earlier recipe's sudoers rule for the clock is removed). An action never gets another
+driver and devices; each step run holding the agent's quiet lock, exclusive for a step whose platform grants
+`host_quiet` and shared for every other, `boxes.QUIET_HOLD`), the pinned NativeLink, the host agent as a system service
+on every box (fsla_devtools.agent, root: the quiet lock, so a quiet host is the box's guarantee and not only the
+router's model), and what its platforms grant: the driver's counters open to every user at boot (`gpu_counters`), and
+the agent's clock lock (`gpu_clock_lock`; else its clock backend is none -- each step that needs it locks and unlocks it
+itself through the agent, fsla_devtools.locks.clock, and nothing locks it at boot; an earlier recipe's sudoers rule for
+the clock is removed). An action never gets another
 privilege. THE BOX-SIDE IDLE GUARD (`fsla-box-idle.service`, `boxes.IDLE_GUARD`): the box powers itself off once no
 action is in flight and none began for its idle hold (written to the box at its start and at each change of it,
 `boxes.HOLD_FILE`) plus `boxes.IDLE_MARGIN_SECS`, whatever becomes of this machine -- the minder and the watchdog run
@@ -254,7 +257,7 @@ WantedBy=multi-user.target
 CLOCK_SUDOERS = "/etc/sudoers.d/fsla-box-clock"
 AGENT_UNIT = "/etc/systemd/system/fsla-host-agent.service"
 _AGENT_UNIT = """[Unit]
-Description=fsla box: the host agent (the GPU box's SM clock lock, over its socket in @DIR@)
+Description=fsla box: the host agent (the box's quiet lock and, granted, its SM clock lock, over its socket in @DIR@)
 Before=fsla-box-worker.service
 
 [Service]
@@ -293,17 +296,19 @@ def prepare_script(grants: set[str]) -> str:
     argv = " ".join([str(agent.INSTALLED), "serve", "--idle-secs", "0", "--gpu-slots",
                      str(config.MACHINE["host"]["gpu_shared_slots"].default),
                      *(f'"--level={card}={mhz}"' for card, mhz in sorted(config.LEVELS.items()))])
-    clock = ("step clock\n" + _OLD_CLOCK + f"rm -f {CLOCK_SUDOERS}\nnvidia-smi -rgc >/dev/null\n"
-             + ("command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq python3-minimal >/dev/null)\n"
-                + heredoc(str(agent.INSTALLED), agent.SERVER.read_text(), "0755")
-                + heredoc(AGENT_UNIT, _AGENT_UNIT.replace("@DIR@", server_dir()).replace("@ARGV@", argv))
-                + "systemctl daemon-reload; systemctl enable fsla-host-agent.service; systemctl restart "
-                "fsla-host-agent.service\n"
-                f"for i in $(seq 50); do {agent.INSTALLED} offers >/dev/null && break; sleep 0.2; done\n"
-                f"{agent.INSTALLED} offers\n"
-                if "gpu_clock_lock" in grants else
-                "systemctl disable --now fsla-host-agent.service 2>/dev/null || true\n"
-                f"rm -f {AGENT_UNIT} {agent.INSTALLED}\nsystemctl daemon-reload\n"))
+    #: THE HOST AGENT ON EVERY BOX (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds):
+    #: the quiet lock every action's entrypoint holds (`boxes.QUIET_HOLD`), and the clock lock where the platforms grant
+    #: `gpu_clock_lock` -- else its clock backend is none, so it offers no clock lock
+    if "gpu_clock_lock" not in grants:
+        argv += " --clock none"
+    clock = ("step agent\n" + _OLD_CLOCK + f"rm -f {CLOCK_SUDOERS}\nnvidia-smi -rgc >/dev/null\n"
+             "command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq python3-minimal >/dev/null)\n"
+             + heredoc(str(agent.INSTALLED), agent.SERVER.read_text(), "0755")
+             + heredoc(AGENT_UNIT, _AGENT_UNIT.replace("@DIR@", server_dir()).replace("@ARGV@", argv))
+             + "systemctl daemon-reload; systemctl enable fsla-host-agent.service; systemctl restart "
+             "fsla-host-agent.service\n"
+             f"for i in $(seq 50); do {agent.INSTALLED} offers >/dev/null && break; sleep 0.2; done\n"
+             f"{agent.INSTALLED} offers\n")
     counters = (
         "step counters\n"
         "echo 'options nvidia NVreg_RestrictProfilingToAdminUsers=0' > /etc/modprobe.d/fsla-box-profiling.conf\n"
@@ -369,7 +374,8 @@ def prepare_script(grants: set[str]) -> str:
         f"cat {box_sandbox.BOX_OPTS}\n"
         "step units\n"
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
-            "@STEP@", boxes.STEP_TIMEOUT + boxes.step_run(_DOCKER)).replace(
+            "@STEP@", boxes.STEP_TIMEOUT + boxes.QUIET_HOLD + boxes.step_run(
+                _DOCKER, boxes.QUIET_LOCK.replace("@AGENT@", str(agent.INSTALLED)))).replace(
             "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
             "@SECURITY@", f"$(cat {box_sandbox.BOX_OPTS})"), "0755")
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))

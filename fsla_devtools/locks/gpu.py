@@ -93,26 +93,36 @@ def gpu_lock(*, mode: str = "exclusive"):
 
 
 def _main(argv: list[str]) -> int:
-    """`python -m fsla_devtools.locks.gpu [--shared] -- <command...>`
+    """`python -m fsla_devtools.locks.gpu [--shared|--exclusive] [--step] [--label L] -- <command...>`
 
     A command under the GPU lock: the form for a binary with no `gpu_lock()` of its own (`cuda-gdb`, `ncu` run by
     hand). Exclusive unless `--shared`; the command and its children see the lock held, so an fsla entry point inside
-    it opens nothing.
+    it opens nothing. `--step`: a router's step on a desk card (fsla_devtools.graph.router.desk_gpu_action), which is
+    never the quiet one, so it holds the quiet lock shared after the GPU in either mode (every step but the quiet one
+    holds it shared), and lowers no priority of its own beyond the shared holder's.
     """
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m fsla_devtools.locks.gpu")
-    ap.add_argument("--shared", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--shared", action="store_true")
+    mode.add_argument("--exclusive", action="store_true")
+    ap.add_argument("--step", action="store_true")
+    ap.add_argument("--label", default="cli")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
-        print("usage: python -m fsla_devtools.locks.gpu [--shared] -- <command...>", file=sys.stderr)
+        print("usage: python -m fsla_devtools.locks.gpu [--shared|--exclusive] [--step] -- <command...>",
+              file=sys.stderr)
         return 2
     #: by hand, outside the front door: the agent started where none answers
     agent.ensure().close()
     with gpu_lock(mode="shared" if a.shared else "exclusive"):
-        return subprocess.run(cmd).returncode
+        quiet = host.quiet(label=f"{a.label} (a step on the GPU)") if a.step else contextlib.nullcontext()
+        with quiet:
+            host.trace(f"running {a.label}")
+            return subprocess.run(cmd).returncode
 
 
 if __name__ == "__main__":

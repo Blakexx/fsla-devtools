@@ -240,6 +240,56 @@ class GpuLock(AgentCase):
         self.assertEqual(self.connect().call("status")["quiet"], {"exclusive": True, "shared": 0, "waiting": 0})
         self.release(quiet_step)
 
+    def test_a_step_on_a_desk_card_holds_the_gpu_in_its_mode_and_the_quiet_lock_shared(self):
+        """A desk card's entrypoint (fsla_devtools.graph.router.desk_gpu_action): `--step` holds the quiet lock shared
+        after the GPU even exclusive, so a quiet step (a measurement) waits for it; a second exclusive step on the card
+        waits for the first."""
+        self.agent()
+        env = self.env()
+        hold = ("import sys; print('RUNNING', flush=True); sys.stdin.readline()")
+        first = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", "--exclusive", "--step", "--",
+                                  sys.executable, "-c", hold], env=env, cwd=fake_agent.ROOT, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, first)
+        self.assertEqual(self.line(first, TIMEOUT_S), "RUNNING\n")
+        status = self.connect().call("status")
+        self.assertEqual((status["gpu"]["exclusive"], status["quiet"]["shared"]), (True, 1))
+        second = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", "--exclusive", "--step", "--",
+                                   sys.executable, "-c", hold], env=env, cwd=fake_agent.ROOT, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, second)
+        self.assertIsNone(self.line(second, 1.0), "two exclusive steps ran on the card at once")
+        self.assertEqual(self.connect().call("status")["gpu"]["waiting"], 1)
+        self.release(first)
+        self.assertEqual(self.line(second, TIMEOUT_S), "RUNNING\n")
+        self.release(second)
+
+    def test_a_box_s_entrypoint_holds_the_quiet_lock_through_the_agent_s_own_file(self):
+        """`fsla-host-agent hold` (a box has no fsla_devtools): shared for a step, exclusive for a quiet host's."""
+        self.agent()
+        hold = ("import sys; print('RUNNING', flush=True); sys.stdin.readline()")
+        argv = [sys.executable, "-I", str(server.__file__), "hold", "--dir", str(self.root / "agent"), "--quiet"]
+        step = subprocess.Popen([*argv, "shared", "--", sys.executable, "-c", hold], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, step)
+        self.assertEqual(self.line(step, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.connect().call("status")["quiet"], {"exclusive": False, "shared": 1, "waiting": 0})
+        quiet = subprocess.Popen([*argv, "exclusive", "--", sys.executable, "-c", hold], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, quiet)
+        self.assertIsNone(self.line(quiet, 1.0), "the quiet step ran beside another step")
+        self.release(step)
+        self.assertEqual(self.line(quiet, TIMEOUT_S), "RUNNING\n")
+        self.release(quiet)
+        #: the command's exit code is the step's
+        done = subprocess.run([*argv, "shared", "--", "sh", "-c", "exit 7"], capture_output=True, text=True,
+                              timeout=TIMEOUT_S)
+        self.assertEqual(done.returncode, 7, done.stderr)
+        #: never under sudo: it runs a command
+        sudo = subprocess.run([*argv, "shared", "--", "true"], capture_output=True, text=True, timeout=TIMEOUT_S,
+                              env={**os.environ, "SUDO_UID": "1000"})
+        self.assertIn("never under sudo", sudo.stderr)
+
     def test_the_gpu_lock_and_the_quiet_lock_are_apart(self):
         """A measurement holds the GPU exclusive and waits for the quiet lock; a build's quiet hold waits on no GPU."""
         self.agent()

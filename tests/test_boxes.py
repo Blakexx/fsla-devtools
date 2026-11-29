@@ -467,9 +467,15 @@ class Configs(_Box):
         bare = gpu.prepare_script(set())
         self.assertNotIn("NOPASSWD", bare)
         self.assertIn("rm -f /etc/sudoers.d/fsla-box-clock\n", bare)
-        self.assertIn(f"systemctl disable --now fsla-host-agent.service 2>/dev/null || true\nrm -f {gpu.AGENT_UNIT} "
-                      f"{agent.INSTALLED}\n", bare)
-        self.assertNotIn("ExecStart=/usr/local/sbin/fsla-host-agent", bare)
+        #: the agent runs on every box, its quiet lock held by every action (exclusive for a quiet host's step); with
+        #: no clock grant its clock backend is none, so it offers no clock lock
+        bare_unit = bare.split(f"cat > {gpu.AGENT_UNIT} <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        self.assertIn(f"ExecStart={agent.INSTALLED} serve --idle-secs 0 --gpu-slots 2 ", bare_unit)
+        self.assertIn(" --clock none", bare_unit)
+        self.assertNotIn("--clock none", unit)
+        action = bare.split("cat > /usr/local/bin/fsla-box-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        self.assertIn('if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi', action)
+        self.assertIn(f'{agent.INSTALLED} hold --quiet "$quiet_mode" -- "${{step_timeout[@]}}" docker run', action)
         self.assertNotIn("NVreg_RestrictProfilingToAdminUsers", bare)
         #: a box holds the digest of the recipe that prepared it; another recipe's is prepared again
         self.assertTrue(script.endswith(f"echo {gpu.recipe_digest_of({'gpu_clock_lock', 'gpu_counters'})} > "

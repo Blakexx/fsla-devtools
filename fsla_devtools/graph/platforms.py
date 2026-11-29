@@ -230,6 +230,12 @@ def local(found: list[dict], grants: list[str] | None = None, offered: list[str]
     stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without --
     and `gpu_clock_lock` exactly when this machine's host agent offers `lock_clock` (`offered` stands in for its offer).
     `results`: its sandbox mounts the store's records (`results_mount`), so it carries `RESULTS_CONSTRAINT`."""
+    if found and routed_cards():
+        #: THE DESK'S CARDS ARE THE ROUTER'S (fsla_devtools.graph.router.desk_gpus): this machine's own platform runs no
+        #: device test -- each card is a provider the router places a need set's step on -- so it holds no architecture,
+        #: and its cards may be of several (Blake, 2026-11-29: a machine may list GPUs of different kinds)
+        return {"name": LOCAL, "arch": None, "cap": None, "grants": [], "backend": "local", "results": results,
+                "exec_properties": {}}
     declared = config.machine("host.device_grants") if grants is None else grants
     why = grants_without_device(declared, found)
     if why:
@@ -251,6 +257,18 @@ def local(found: list[dict], grants: list[str] | None = None, offered: list[str]
     return own | {"exec_properties": _keyed(own, {DEVICES_PROPERTY: devices.encoded(found)} if found else {})}
 
 
+def routed_cards() -> bool:
+    """Whether this machine's cards are the router's (`host.remote` "router" with executors and the desk running steps:
+    fsla_devtools.graph.router.desk_gpus), so a device test runs on a need set's platform the router places, never on
+    `local`; the plain path (no router) keeps `local`'s device."""
+    from fsla_devtools.graph import router
+
+    if config.machine("host.remote") != "router":
+        return False
+    routing = router.settings()
+    return bool(routing and routing["executors"] and router.desk_runs(routing))
+
+
 def _keyed(p: dict, own: dict) -> dict[str, str]:
     """A GPU platform's exec properties: its own, then its architecture and grants (the routing properties)."""
     from fsla_devtools.graph import router
@@ -262,14 +280,16 @@ def remote() -> list[dict]:
     """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
     `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), in the config's order, each with
     its routing properties -- a platform the router's providers serve also the image their boxes run its actions in
-    (`router.box_image`). Whether a box is up is the router's at dispatch, never Bazel's."""
+    (`router.box_image`) -- and then the need sets the desk's cards serve that none of them declares
+    (`router.desk_platforms`). Whether a box is up is the router's at dispatch, never Bazel's."""
     from fsla_devtools.graph import router
 
     if not router.executor():
         return []
-    routed = router.provider_platforms()
+    routing = router.settings() if config.machine("host.remote") == "router" else None
+    routed = router.provider_platforms(routing) if routing else {}
     out = []
-    for entry in config.machine("host.gpu_platforms") or []:
+    for entry in router.gpu_platforms_of(routing):
         p = {"grants": [], "exec_properties": {}} | entry
         if p["name"] in routed:
             p["image"] = router.box_image()

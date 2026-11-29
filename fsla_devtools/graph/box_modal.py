@@ -58,6 +58,8 @@ from pathlib import Path
 from fsla_devtools.graph.boxes import (
     ACTION_MARKS,
     HOLD_FILE,
+    QUIET_HOLD,
+    QUIET_LOCK,
     STEP_TIMEOUT,
     Billed,
     Box,
@@ -138,8 +140,16 @@ def _script(path: str, text: str) -> str:
 
 _ACTION = """#!/bin/bash
 # AN ACTION IN THE MODAL SANDBOX (NativeLink's entrypoint, fsla_devtools.graph.box_modal): the sandbox is the pinned
-# devbox_base with the GPU, its outbound network cut; NativeLink hands the action its directory and environment
-""" + ACTION_MARKS + STEP_TIMEOUT + step_run('"$@"')
+# devbox_base with the GPU, its outbound network cut; NativeLink hands the action its directory and environment; the
+# step holds the sandbox's host agent's quiet lock (exclusive for a quiet host's step)
+""" + ACTION_MARKS + STEP_TIMEOUT + QUIET_HOLD + step_run('"$@"', QUIET_LOCK.replace("@AGENT@", "@AGENT_BIN@"))
+#: THE SANDBOX'S HOST AGENT (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds): the
+#: agent's own file (fsla_devtools.agent.server: the standard library alone) as root, its clock backend none (a Modal
+#: sandbox withholds `gpu_clock_lock`), started detached at setup and serving until the sandbox ends
+_AGENT_START = ("if ! pgrep -f '@AGENT_BIN@ serve' >/dev/null; then\n"
+                "  setsid nohup @AGENT_BIN@ serve --idle-secs 0 --clock none >> @LOG@ 2>&1 < /dev/null &\n"
+                "fi\nfor i in $(seq 50); do @AGENT_BIN@ offers >/dev/null && break; sleep 0.2; done\n"
+                "@AGENT_BIN@ offers\n")
 
 _WORKER = """#!/bin/bash
 # THE SANDBOX'S WORKER (fsla_devtools.graph.box_modal): NativeLink on the config the front door wrote, detached; the
@@ -255,8 +265,9 @@ print(json.dumps({"used_local": len(used), "volume_blobs": len(on_vol), "touched
 '''
 
 
-#: where `setup_script` writes the sandbox's own programs
+#: where `setup_script` writes the sandbox's own programs, and the host agent's file
 BIN = "/usr/local/bin"
+AGENT_BIN = f"{BIN}/fsla-host-agent"
 
 
 #: THE PROVIDERS' KEY IN THE SANDBOX: Modal's secret, this variable of the sandbox's environment (made from the key file
@@ -270,7 +281,7 @@ def _fill(text: str, settings: dict, root: str, mount: str, worker: str) -> str:
 
     return (text.replace("@ROOT@", root).replace("@MOUNT@", mount).replace("@LOG@", LOG).replace("@WORKER@", worker)
             .replace("@KEY_ENV@", KEY_ENV).replace("@CONFIG@", CONFIG).replace("@KEY_PLACE@", gpu.KEY_PLACE)
-            .replace("@CAP@", str(settings["cache_max_gb"])))
+            .replace("@CAP@", str(settings["cache_max_gb"])).replace("@AGENT_BIN@", AGENT_BIN))
 
 
 def end_script(settings: dict, root: str, mount: str = MOUNT, worker: str = f"{BIN}/fsla-box-worker") -> str:
@@ -283,8 +294,12 @@ def setup_script(settings: dict, root: str) -> str:
     launcher, the idle watcher and the session's end."""
     worker = f"{BIN}/fsla-box-worker"
     hold = int(settings.get("idle_hold_secs", COLD_START_SECS))
+    from fsla_devtools import agent
+
     return ("#!/bin/bash\nset -euo pipefail\nmkdir -p /etc/fsla-box /run/fsla-box\n"
             f"echo {hold} > {HOLD_FILE}\n"
+            + _script(AGENT_BIN, agent.SERVER.read_text())
+            + _fill(_AGENT_START, settings, root, MOUNT, worker)
             + _script(f"{BIN}/fsla-box-action", _fill(_ACTION, settings, root, MOUNT, worker))
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
             + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))

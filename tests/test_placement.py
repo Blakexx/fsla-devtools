@@ -484,6 +484,152 @@ class Socket(_Placement):
             placement.socket_path(Path("/" + "x" * 120))
 
 
+#: the desk's card, as `host.devices` names it, and a need set the stand-in box serves on the same architecture
+CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680-1492-9fcd-4161-d9ef15b0f7bc", "driver": "610.88",
+        "compute_cap": "8.6", "memory_mib": 12288}
+SM86 = {"name": "sm86", "arch": "sm_86", "backend": "executor", "grants": ["gpu_exclusive"],
+        "exec_properties": {"gpu_slots": "1"}}
+
+
+class _Desk(_Placement):
+    """A router whose desk runs steps on its card (`router.desk_gpus`), beside a Nebius box."""
+
+    def configure_desk(self, devices: list[dict] | None = None, **host):
+        executors = [
+            {"nebius": {"key_file": str(self.root / "nebius.json"), "image": "fsla-box", "policy": "p",
+                        "profile": "bench", "project": "project-1", "subnet": "s",
+                        "book": str(self.root / "nebius-book.json"), "log": str(self.root / "nebius.log"),
+                        "ssh_key": str(self.root / "key")},
+             "platforms": ["h100", "sm86"]},
+        ]
+        value = declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
+                          "executors": executors})
+        value["desk"] = {**value["desk"], "platforms": ["host"], "slots": 2}
+        doc = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
+               "router": value, "gpu_platforms": [H100, SM86], "devices": [CARD] if devices is None else devices,
+               "remote_exec_properties": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"},
+               **host}
+        (self.root / "host.json").write_text(json.dumps(doc))
+        config.reload()
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
+                                           starter=self.start, watch=self.root / "host.json")
+        self.placer._box = lambda kind: self.states.get(kind, (None, False))
+
+    def gpu(self, operation: str = "g-1", arch: str = "sm_86", grants: tuple = ("gpu_exclusive",),
+            timeout: float = 60.0) -> dict:
+        props = {"gpu_arch": arch, "gpu_image": router.box_image(), "gpu_slots": "1",
+                 **dict.fromkeys(grants, "granted")}
+        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0", "NEBIUS_0",
+                                                                                          "DESK"],
+                                   "timeout_s": timeout, "properties": props, "command_digest": f"step-{operation}",
+                                   "attempt": 0, "tried": []})
+
+    def option(self, scheduler: str) -> dict:
+        return next(o for o in self.log()[-1]["options"] if o["scheduler"] == scheduler)
+
+    def log(self) -> list[dict]:
+        return [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()
+                if json.loads(line)["op"] == "place"]
+
+
+class DeskCards(_Desk):
+    """Blake, 2026-11-29: under the router the desk is one more provider -- a local worker per listed GPU, offering that
+    card's architecture and capabilities, placed by cost like any provider (no money, warm); the busy desk priced by its
+    queue's wait."""
+
+    def test_a_step_its_card_serves_goes_to_the_desk_at_no_money_over_a_warm_box(self):
+        self.configure_desk()
+        self.warm("nebius")
+        self.assertEqual(self.gpu(), {"scheduler": "DESK_GPU_0"})
+        card = self.option("DESK_GPU_0")
+        self.assertEqual((card["money"], card["start_wait"], card["queue_wait"]), (0.0, 0.0, 0.0))
+        self.assertIn("RTX 3080 Ti", card["price_source"])
+        #: the desk executor runs no GPU work
+        self.assertIn("it has no GPU", self.option("DESK")["why"])
+
+    def test_a_step_its_card_cannot_serve_is_refused_there_naming_why(self):
+        self.configure_desk()
+        self.warm("nebius")
+        self.assertEqual(self.gpu(arch="sm_90a"), {"scheduler": "NEBIUS_0"})
+        self.assertIn("its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a",
+                      self.option("DESK_GPU_0")["why"])
+        #: a grant the card lacks (no agent here offers the clock lock), and a quiet host, are refused too
+        refused = self.gpu(operation="g-2", grants=("gpu_exclusive", "gpu_clock_lock"))["refused"]
+        self.assertIn("desk_gpu: its card offers no gpu_clock_lock (it grants gpu_exclusive)", refused)
+        self.gpu(operation="g-3", grants=("host_quiet",))
+        self.assertIn("a quiet host is a rented box's alone", self.option("DESK_GPU_0")["why"])
+        #: and with nothing else to take it, the refusal names the card's reason
+        refused = self.placer.handle({"op": "place", "operation": "g-4", "candidates": ["DESK_GPU_0"],
+                                      "timeout_s": 60, "properties": {"gpu_arch": "sm_90a"}, "attempt": 0})
+        self.assertIn("desk_gpu: its card (NVIDIA GeForce RTX 3080 Ti) is sm_86", refused["refused"])
+
+    def test_two_exclusive_steps_queue_on_the_one_card_and_the_second_is_priced_by_its_wait(self):
+        self.configure_desk()
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "DESK_GPU_0", "outcome": "result",
+                            "command_digest": "step-g-1", "duration_s": 300.0})
+        self.placer.handle({"op": "done", "operation": "y", "scheduler": "DESK_GPU_0", "outcome": "result",
+                            "command_digest": "step-g-2", "duration_s": 300.0})
+        self.assertEqual(self.gpu("g-1"), {"scheduler": "DESK_GPU_0"})
+        #: an exclusive step asks every slot of the card (the GPU lock's shared holders): the second waits the first's
+        #: expected run, priced at the time value, and still costs less than a cold box's start
+        self.assertEqual(self.gpu("g-2"), {"scheduler": "DESK_GPU_0"})
+        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 300.0)
+        #: a shared step asks one slot, free only once both have run: 600 s of waiting, so a cold box takes it
+        self.assertEqual(self.gpu("s-1", grants=()), {"scheduler": "NEBIUS_0"})
+        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 600.0)
+
+    def test_the_desk_s_cards_need_no_device_of_one_kind(self):
+        #: a machine may list GPUs of different kinds: each card a worker of its own
+        other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
+        self.configure_desk(devices=[CARD, other])
+        cards = router.desk_gpus(router.settings(), offered=[])
+        self.assertEqual([(c["scheduler"], c["arch"], c["card"]) for c in cards],
+                         [("DESK_GPU_0", "sm_86", "rtx_3080_ti"), ("DESK_GPU_1", "sm_90a", "h100_80gb_hbm3")])
+
+
+class MarginalMoney(_Placement):
+    def test_a_step_inside_a_box_s_idle_window_pays_the_extension_of_its_idle_end(self):
+        #: T118's finding: a step inside the idle window was free, though the minder restarts the hold after it -- a
+        #: box kept up by a stream of steps was never charged its holds. Now: (new idle end - old idle end) x price
+        self.warm("nebius", minutes=720, age=30)
+        self.placer.holds["nebius"] = (self.now, 300.0)
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "command_digest": "step-op-1", "duration_s": 100.0})
+        option = self.placer.assess("NEBIUS_1", 600, "step-op-1", 30.0)
+        #: its idle end was now + 300 s; after the step it is now + 100 s + 300 s
+        self.assertAlmostEqual(option.extends, 100.0)
+        self.assertAlmostEqual(option.money, option.price_dph / 3600 * 100.0)
+        #: a box whose idle end has passed ends now: the step extends it by its run and the hold after it
+        self.placer.last_end["nebius"] = self.now - 1000
+        self.assertAlmostEqual(self.placer.assess("NEBIUS_1", 600, "step-op-1", 30.0).extends, 400.0)
+
+
+class Reload(_Desk):
+    def test_a_settings_change_reaches_a_running_placer(self):
+        self.configure_desk()
+        self.warm("nebius")
+        self.gpu("g-1", arch="sm_90a")
+        self.assertAlmostEqual(self.option("NEBIUS_0")["price_dph"], NEBIUS_DPH)
+        #: the machine config's price changes, the placer not restarted: the next step sees it
+        doc = json.loads((self.root / "host.json").read_text())
+        doc["router"]["executors"][0]["nebius"]["price_dph"] = 9.5
+        (self.root / "host.json").write_text(json.dumps(doc))
+        self.placer.watched = (0.0, self.placer.watched[1])
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            self.gpu("g-2", arch="sm_90a")
+        self.assertEqual(self.option("NEBIUS_0")["price_dph"], 9.5)
+        self.assertIn("the machine config (price_dph)", self.option("NEBIUS_0")["price_source"])
+        reloads = [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()
+                   if json.loads(line)["op"] == "reload"]
+        self.assertEqual(len(reloads), 1)
+        #: a config the placer refuses leaves the settings as they were
+        (self.root / "host.json").write_text("{not json")
+        self.placer.watched = (0.0, self.placer.watched[1])
+        self.gpu("g-3", arch="sm_90a")
+        self.assertEqual(self.option("NEBIUS_0")["price_dph"], 9.5)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -554,12 +700,14 @@ class CpuWork(_Placement):
         self.configure_cpu(desk={"slots": 1})
         self.cpu("hold-the-desk")
         self.warm("nebius", minutes=720, age=30)
-        #: 200 MB BuildBuddy lacks: 20 s of the home link at $30 an hour; the box's next 10 s are inside its idle hold
+        #: 200 MB BuildBuddy lacks: 20 s of the home link at $30 an hour; the box's next 10 s are inside its idle hold,
+        #: and still move its idle end by their 10 s (the minder restarts the hold after the step): that is its money
         self.placer.handle({"op": "done", "operation": "x", "scheduler": "NEBIUS_0", "outcome": "result",
                             "command_digest": "cpu-c-1", "duration_s": 10.0})
         self.assertEqual(self.cpu(absent=self.lacking(200_000_000)), {"scheduler": "NEBIUS_0"})
         [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_0"]
-        self.assertEqual((option["money"], option["extends"]), (0.0, 0.0))
+        self.assertAlmostEqual(option["extends"], 10.0)
+        self.assertAlmostEqual(option["money"], option["price_dph"] / 3600 * 10.0)
         [bb] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "BUILDBUDDY"]
         self.assertAlmostEqual(bb["transfer"], 20.0)
 
