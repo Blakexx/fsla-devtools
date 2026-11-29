@@ -9,7 +9,8 @@ before it cannot serve it:
   execution configuration, its cache keys and the remote executor's default platform are what they were;
 - `local`, this machine's device (`host.devices`: its architecture from the compute capability; its grants are
   `host.device_grants`, declared in the config and trusted, never probed -- by default `gpu_exclusive`, since the GPU
-  lock admits one exclusive holder, and not the counters or the clock lock, which here an action takes itself);
+  lock admits one exclusive holder, and not the counters -- and `gpu_clock_lock` exactly when this machine's host agent
+  offers its clock lock (fsla_devtools.agent), never declared);
 - each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
   executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
   Bazel would run its test on this machine's device; one a router's provider serves is registered only while its box
@@ -33,14 +34,15 @@ test is that executor's action in its own isolation, and this machine's (`@host_
 here), whose test runs in the workspace's hermetic sandbox on this machine and nowhere else -- the platform's strategies
 are the sandbox's alone (`--allowed_strategies_by_exec_platform`), so no test opts out of the sandbox or the executor. THE
 LOCAL SANDBOX sees what a test needs of the host and nothing else (`sandbox_lines`): the lock directory, writable, where
-the tests take the machine's locks beside every other holder on it (a CPU tier's shards the quiet lock, a device test
-the GPU lock), and where the machine has a device its driver's user-space libraries and device nodes (`driver_mounts`);
-each one a `mounts` entry of `bazel/hermetic.json` with why, or the rc is refused. A test's dev config is an input,
-never the checkout's link: a CPU tier's (on any platform, the flag `//platforms:dev_config`) and a device test's on
-`local` are the locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a
-changed lock setting reruns its tests; a device test's on an executor's platform is none -- the defaults, and the GPU
-lock held by the platform (its resources), never a lock of the box. A CPU tier runs in the workspace's hermetic sandbox,
-or on the remote executor where Bazel has one: it opts out of neither.
+a CPU tier's shards take the machine's quiet lock beside every other holder on it, and where the machine has a device its
+driver's user-space libraries and device nodes (`driver_mounts`) and the host agent's directory (`host.agent_dir`), whose
+socket is the one way a device test takes the machine's GPU lock and clock lock beside every other holder; each one a
+`mounts` entry of `bazel/hermetic.json` with why, or the rc is refused. A test's dev config is an input, never the
+checkout's link: a CPU tier's (on any platform, the flag `//platforms:dev_config`) and a device test's on `local` are the
+locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a changed lock setting
+reruns its tests; a device test's on an executor's platform is none -- the defaults, and the GPU lock held by the
+platform (its resources), never a lock of the box. A CPU tier runs in the workspace's hermetic sandbox, or on the remote
+executor where Bazel has one: it opts out of neither.
 """
 from __future__ import annotations
 
@@ -101,7 +103,7 @@ LOCAL_STRATEGIES = "linux-sandbox"
 LOCAL_TOOLCHAIN = f"@{REPO}//:local_toolchain"
 #: THE DEV CONFIG A DEVICE TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks), an input of
 #: the test as `@host_platforms//:local_config/host.json`, so a test is keyed on them and reads no other
-LOCK_KEYS = ("lock_dir", "gpu_lock", "gpu_shared_slots", "nice", "locks_trace")
+LOCK_KEYS = ("lock_dir", "agent_dir", "nice", "locks_trace")
 #: THE DRIVER ON LINUX: its user-space libraries are the files of the loader's directory named for its version
 #: (`libcuda.so.<driver>`, `libnvidia-<part>.so.<driver>`) and the links that name them (`libcuda.so.1`), each mounted
 #: at its name in `DRIVER_DIR`, which a device test names as its `LD_LIBRARY_PATH`; its device nodes are `/dev/nvidia*`.
@@ -162,10 +164,18 @@ def invalid(value: object) -> str | None:
     return None
 
 
+#: the grant this machine's own platform holds exactly when its host agent offers it, never by declaration
+AGENT_GRANT = "gpu_clock_lock"
+
+
 def grants_invalid(value: object) -> str | None:
-    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`."""
+    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`, never `AGENT_GRANT`,
+    which the host agent's offer grants."""
     if not isinstance(value, list) or not set(value) <= set(GRANTS) or len(set(value)) != len(value):
         return f"distinct grants of {list(GRANTS)} expected, got {value!r}"
+    if AGENT_GRANT in value:
+        return (f"{AGENT_GRANT} is never declared: this machine's platform grants it exactly when its host agent offers "
+                "its clock lock (`bazel --agent status`)")
     return None
 
 
@@ -176,10 +186,11 @@ def grants_without_device(grants: list | None, found: list[dict]) -> str | None:
     return None
 
 
-def local(found: list[dict], grants: list[str] | None = None) -> dict:
+def local(found: list[dict], grants: list[str] | None = None, offered: list[str] | None = None) -> dict:
     """This machine's platform from its devices: their one architecture (none where it names no device, or a compute
     capability `ARCHS` lacks) and its grants, which are `host.device_grants` as the config declares them (`grants`
-    stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without."""
+    stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without --
+    and `gpu_clock_lock` exactly when this machine's host agent offers `lock_clock` (`offered` stands in for its offer)."""
     declared = config.machine("host.device_grants") if grants is None else grants
     why = grants_without_device(declared, found)
     if why:
@@ -189,8 +200,15 @@ def local(found: list[dict], grants: list[str] | None = None) -> dict:
         raise SystemExit(f"host.devices names devices of compute capabilities {caps}: one platform holds one "
                          "architecture; name the devices of one")
     cap = caps[0] if caps else None
+    if offered is None:
+        from fsla_devtools import agent
+
+        offered = agent.offers() if found else []
+    own_grants = list(declared) if declared is not None else (["gpu_exclusive"] if found else [])
+    if found and "lock_clock" in offered:
+        own_grants.append(AGENT_GRANT)
     own = {"name": LOCAL, "arch": ARCHS.get(cap) if cap else None, "cap": cap,
-           "grants": list(declared) if declared is not None else (["gpu_exclusive"] if found else []), "backend": "local"}
+           "grants": own_grants, "backend": "local"}
     return own | {"exec_properties": _keyed(own, {DEVICES_PROPERTY: devices.encoded(found)} if found else {})}
 
 
@@ -213,11 +231,15 @@ def remote() -> list[dict]:
 
     routed = router.provider_platforms()
     live = gpu.up_platforms() if routed else set()
+    clocked = gpu.clock_offered() if routed else set()
     out = []
     for entry in config.machine("host.gpu_platforms") or []:
         p = {"grants": [], "exec_properties": {}} | entry
         if p["name"] in routed and p["name"] not in live:
             continue
+        if p["name"] in routed and AGENT_GRANT in p["grants"] and p["name"] not in clocked:
+            #: a box grants the clock lock exactly when its host agent offers it (its start reads the offer)
+            p = p | {"grants": [g for g in p["grants"] if g != AGENT_GRANT]}
         out.append(p | {"exec_properties": _keyed(p, p["exec_properties"])})
     #: THE PROVIDERS' RANK: a platform of a provider of a lower rank first (Modal's before a rented box's), so Bazel
     #: takes it for every need it meets; the others keep the config's order, beside the boxes'
@@ -368,12 +390,14 @@ def declared(pair: tuple[str, str], mounts: dict[str, str]) -> bool:
 
 def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
     """THE LOCAL SANDBOX's rc lines: the lock directory (`host.lock_dir`, made here so the mount's source exists), writable,
-    where a CPU tier's shards take the quiet lock and a device test the GPU lock; where `found` names a device, also the
-    driver's mounts (a library's placeholder made here); each one a `mounts` entry (`mounts`, by default
+    where a CPU tier's shards take the quiet lock; where `found` names a device, also the driver's mounts (a library's
+    placeholder made here) and the host agent's directory (`host.agent_dir`, which the agent makes: the front door starts
+    it first), where a device test takes the GPU lock and the clock lock; each one a `mounts` entry (`mounts`, by default
     `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. The
-    mounts are no part of an action's key (the workspace rc's mount set is, `front_door.sandbox_key`): a device test here
-    is keyed on the platform's devices and driver (`gpu_devices`), and an action that opens no device does not move with
-    the machine's driver."""
+    agent's directory is added as no writable path: a test connects to its socket (Bazel 9.3.1 mounts a pair writable;
+    as root the directory is root's, which a test cannot write). The mounts are no part of an action's key (the workspace
+    rc's mount set is, `front_door.sandbox_key`): a device test here is keyed on the platform's devices and driver
+    (`gpu_devices`), and an action that opens no device does not move with the machine's driver."""
     from fsla_devtools import shell_layer
 
     allow = json.loads(shell_layer.ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
@@ -381,10 +405,16 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     pairs = driver_mounts(found, host)[0]
     locks = config.machine("host.lock_dir")
     pairs.append((locks, locks))
+    agent_dir = config.machine("host.agent_dir") if found else None
+    if agent_dir:
+        pairs.append((agent_dir, agent_dir))
     undeclared = [f"{s}:{t}" for s, t in pairs if not declared((s, t), allow)]
     if undeclared:
         raise SystemExit(f"the local sandbox would mount {undeclared}, which no `mounts` entry of fsla-devtools' "
                          "bazel/hermetic.json names (`host:<source>[:<target>]`) with why")
+    if agent_dir and not Path(agent_dir).is_dir():
+        raise SystemExit(f"host.agent_dir {agent_dir} is absent, so a device test here could reach no host agent: "
+                         "`bazel --agent start` (the front door starts it before a command on a machine with a device)")
     Path(locks).mkdir(parents=True, exist_ok=True)
     for _, target in pairs:
         placeholder = host / target.lstrip("/")

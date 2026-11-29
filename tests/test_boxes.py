@@ -5,7 +5,7 @@ through the tunnel for its worker API, CAS and AC, and offers each platform's pr
 platforms register only while it is up, and under a router of boxes alone Bazel's host platform keeps its actions
 here; the lifecycle through a fake provider starts, stops, resumes and destroys a box and books it; the Nebius
 implementation counts a box gone only when its record and a listing agree, and the prepared image's recipe carries the
-pins and what its platforms grant (the counters at boot, a sudoers rule for the clock lock, never a clock locked at
+pins and what its platforms grant (the counters at boot, the host agent for the clock lock, never a clock locked at
 boot); the idle hold is the median of the provider's last cold starts, its declared one until it has any, and the
 machine config overrides and caps it; the minder records a start's cold start and stops an idle box. No test rents,
 downloads or reaches a host: the provider's CLI is a fake script."""
@@ -415,18 +415,30 @@ class Configs(_Box):
         self.assertNotIn("--cap-add", script)
         self.assertNotIn("--privileged", script)
         self.assertNotIn("SYS_ADMIN", script.split("cat > /usr/local/bin/fsla-box-action")[1].split("FSLA_EOF")[1])
-        #: the clock lock is a sudoers rule of exactly two commands, never a lock at boot: an earlier recipe's boot guard
-        #: is removed and the clock reset
-        self.assertIn("root ALL=(root) NOPASSWD: $n -lgc *, $n -rgc\n", script)
-        self.assertIn("visudo -cqf /etc/sudoers.d/fsla-box-clock.new", script)
+        #: the clock lock is the host agent as a system service, never a lock at boot and never a sudoers rule: an
+        #: earlier recipe's boot guard and its rule are removed and the clock reset
+        from fsla_devtools import agent
+
+        self.assertIn(f"cat > {agent.INSTALLED} <<'FSLA_EOF'\n{agent.SERVER.read_text().rstrip()}\nFSLA_EOF\n", script)
+        unit = script.split(f"cat > {gpu.AGENT_UNIT} <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        self.assertIn(f"ExecStart={agent.INSTALLED} serve --idle-secs 0 --gpu-slots 2 ", unit)
+        self.assertIn('"--level=NVIDIA H100 80GB HBM3=1980"', unit)
+        self.assertIn("systemctl enable fsla-host-agent.service; systemctl restart fsla-host-agent.service", script)
+        self.assertIn(f"{agent.INSTALLED} offers\n", script)
+        self.assertIn("rm -f /etc/sudoers.d/fsla-box-clock\n", script)
+        self.assertNotIn("NOPASSWD", script)
         self.assertIn("systemctl disable --now fsla-box-clock.service", script)
         self.assertNotIn("enable --now fsla-box-clock", script)
-        self.assertNotIn("-lgc \"$f", script)
-        #: the actions on the box count one clock lock: the machine's lock directory mounted at its own path
-        self.assertIn("-v /tmp/fsla-locks:/tmp/fsla-locks", script)
+        self.assertNotIn("-lgc", script.replace(agent.SERVER.read_text().rstrip(), ""))
+        #: the actions on the box reach the agent: its directory mounted at its own path, read-only; no lock directory
+        self.assertIn("-v /var/tmp/fsla-agent:/var/tmp/fsla-agent:ro", script)
+        self.assertNotIn("/tmp/fsla-locks", script)
         bare = gpu.prepare_script(set())
         self.assertNotIn("NOPASSWD", bare)
         self.assertIn("rm -f /etc/sudoers.d/fsla-box-clock\n", bare)
+        self.assertIn(f"systemctl disable --now fsla-host-agent.service 2>/dev/null || true\nrm -f {gpu.AGENT_UNIT} "
+                      f"{agent.INSTALLED}\n", bare)
+        self.assertNotIn("ExecStart=/usr/local/sbin/fsla-host-agent", bare)
         self.assertNotIn("NVreg_RestrictProfilingToAdminUsers", bare)
         #: a box holds the digest of the recipe that prepared it; another recipe's is prepared again
         self.assertTrue(script.endswith(f"echo {gpu.recipe_digest_of({'gpu_clock_lock', 'gpu_counters'})} > "
@@ -598,6 +610,28 @@ class Lifecycle(_Box):
         self.assertEqual(session["vm"], "vm-1")
         self.assertTrue(session["gone"])
         self.assertGreater(session["running_minutes"], 9.9)
+
+    def test_the_start_reads_the_box_s_host_agent_and_its_platforms_grant_the_clock_lock_exactly_when_it_offers_it(self):
+        from fsla_devtools import agent
+
+        offered = json.dumps({"ok": True, "protocol": 1, "root": True, "offers": ["gpu_lock", "lock_clock"],
+                              "clock": {"backend": "nvidia-smi", "card": "NVIDIA H100 80GB HBM3", "default_mhz": 1980}})
+
+        def ssh(settings, address, command, *rest, **kw):
+            return mock.Mock(returncode=0, stdout=offered + "\n" if command.startswith(f"{agent.INSTALLED} offers")
+                             else "", stderr="")
+
+        self.ssh.side_effect = ssh
+        self.assertEqual(gpu.start(30), 0)
+        self.assertEqual(gpu.read_state()["agent"]["offers"], ["gpu_lock", "lock_clock"])
+        self.assertEqual(gpu.clock_offered(), {"h100", "h100_exclusive"})
+        offered = ""
+        with mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.stop(), 0)
+        self.assertEqual(gpu.start(30), 0)
+        #: no agent answering on the box: no platform of it grants the clock lock
+        self.assertIsNone(gpu.read_state()["agent"])
+        self.assertEqual(gpu.clock_offered(), set())
 
     def test_the_minder_records_the_cold_start_and_stops_the_box_after_its_hold(self):
         self.assertEqual(gpu.start(30), 0)

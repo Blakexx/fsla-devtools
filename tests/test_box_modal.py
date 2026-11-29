@@ -484,11 +484,17 @@ class Providers(_Modal):
                   [BOX, SHARED, EXCLUSIVE])
         self.assertIsNone(router.invalid(config.machine("host.router")))
         for kind, names in (("nebius", ["h100"]), ("modal", ["modal_h100", "modal_h100_exclusive"])):
+            #: the rented box's start read its host agent's offer (Modal's sandbox has no agent)
+            agent = {"ok": True, "offers": ["gpu_lock", "lock_clock"]} if kind == "nebius" else None
             gpu.write_state({"kind": kind, "state": "running", "tunnel": os.getpid(), "platforms": names,
-                             "box": {"kind": kind, "id": kind, "name": kind}}, kind)
+                             "box": {"kind": kind, "id": kind, "name": kind}, "agent": agent}, kind)
         self.assertEqual([p["name"] for p in platforms.remote()], ["modal_h100", "modal_h100_exclusive", "h100"])
-        #: the box's platform alone grants the clock lock: a measurement needing it routes there
+        #: the box's platform alone grants the clock lock, its agent offering it: a measurement needing it routes there
         self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], ["h100"])
+        #: a box whose agent offered no clock lock grants none
+        state = gpu.read_state("nebius")
+        gpu.write_state({**state, "agent": {"ok": True, "offers": ["gpu_lock"]}}, "nebius")
+        self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], [])
 
     def test_the_single_state_of_before_is_read_as_its_kind_s(self):
         self.host([{"nebius": self.nebius(), "platforms": ["h100"]},

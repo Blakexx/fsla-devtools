@@ -1,0 +1,69 @@
+"""A host agent for a test (fsla_devtools.agent.server): run from this checkout as the test's user, its clock backend the stub
+(each lock and unlock a line in `calls`), its directory under a short path (a unix socket's path holds at most 107
+bytes, and a test's temporary directory can be longer)."""
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = ROOT / "fsla_devtools" / "agent" / "server.py"
+CARD = "NVIDIA GeForce RTX 3080 Ti"
+
+
+def short_dir(case: unittest.TestCase) -> Path:
+    """A fresh directory under /tmp, removed after the test."""
+    where = Path(tempfile.mkdtemp(prefix="fa.", dir="/tmp"))
+    case.addCleanup(lambda: subprocess.run(["rm", "-rf", str(where)], check=False))
+    return where
+
+
+class Agent:
+    def __init__(self, case: unittest.TestCase, where: Path, *, slots: int = 2, levels: dict | None = None,
+                 card: str | None = CARD, clock: str | None = None, idle: int = 0):
+        self.dir, self.calls = where / "agent", where / "calls"
+        levels = {CARD: 1500} if levels is None else levels
+        argv = [sys.executable, "-I", str(SERVER), "serve", "--dir", str(self.dir), "--gpu-slots", str(slots),
+                "--clock", clock or f"stub:{self.calls}", "--idle-secs", str(idle),
+                *(f"--level={k}={v}" for k, v in levels.items()), *(["--card", card] if card else [])]
+        with open(where / "agent.log", "a") as log:
+            self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        case.addCleanup(self.stop)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.connect(str(self.dir / "agent.sock"))
+                break
+            except OSError:
+                if self.proc.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"the agent did not start: {(where / 'agent.log').read_text()}") from None
+                time.sleep(0.02)
+
+    def lines(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def stop(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=10)
+
+    def kill(self) -> None:
+        self.proc.kill()
+        self.proc.wait(timeout=10)
+
+
+def env_for(config_dir: Path) -> dict:
+    """The environment of a child that reads `config_dir`, with no lock held above it."""
+    from fsla_devtools import config
+
+    env = {k: v for k, v in os.environ.items() if k not in ("FSLA_QUIET_HELD", "FSLA_GPU_LOCK_HELD")}
+    env[config.POINTER] = str(config_dir)
+    env["PYTHONPATH"] = str(ROOT)
+    return env

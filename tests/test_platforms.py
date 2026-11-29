@@ -41,7 +41,9 @@ class _Config(unittest.TestCase):
         self.tmp.cleanup()
 
     def host(self, **keys):
-        (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"), **keys}))
+        #: the host agent's directory is the test's own, where no agent answers unless the test starts one
+        (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"),
+                                                         "agent_dir": str(self.root / "agent"), **keys}))
         config.reload()
 
 
@@ -63,8 +65,18 @@ class Platforms(_Config):
         self.assertEqual(platforms.local([CARD])["grants"], ["gpu_counters", "gpu_exclusive"])
         self.host(devices=[CARD], device_grants=[])
         self.assertEqual(platforms.local([CARD])["grants"], [])
+        #: the clock lock is never declared: it is granted exactly when the host agent offers it
         self.host(devices=[CARD], device_grants=["gpu_clock_lock"])
-        self.assertIn('"@fsla_devtools//platforms:gpu_clock_lock"', platforms.build_file(platforms.local([CARD]), []))
+        with self.assertRaisesRegex(SystemExit, "never declared"):
+            config.machine("host.device_grants")
+        self.host(devices=[CARD])
+        self.assertEqual(platforms.local([CARD], offered=["gpu_lock", "lock_clock"])["grants"],
+                         ["gpu_exclusive", "gpu_clock_lock"])
+        self.assertIn('"@fsla_devtools//platforms:gpu_clock_lock"',
+                      platforms.build_file(platforms.local([CARD], offered=["gpu_lock", "lock_clock"]), []))
+        self.assertEqual(platforms.local([CARD], offered=["gpu_lock"])["grants"], ["gpu_exclusive"])
+        #: with no agent answering, nothing is offered
+        self.assertEqual(platforms.local([CARD])["grants"], ["gpu_exclusive"])
         #: a declaration with no device is refused where the platform is made, too
         with self.assertRaises(SystemExit):
             platforms.local([], ["gpu_exclusive"])
@@ -173,7 +185,9 @@ class Platforms(_Config):
         (host / "dev" / "dxg").touch()
         mounts = {f"host:{host}/usr/lib/wsl/lib:/usr/lib/wsl/lib": "test",
                   f"host:{host}/usr/lib/wsl/drivers:/usr/lib/wsl/drivers": "test",
-                  f"host:{host}/dev/dxg:/dev/dxg": "test", f"host:{self.root}/locks": "test"}
+                  f"host:{host}/dev/dxg:/dev/dxg": "test", f"host:{self.root}/agent": "test",
+                  f"host:{self.root}/locks": "test"}
+        (self.root / "agent").mkdir(exist_ok=True)
         return host, mounts
 
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
@@ -193,13 +207,13 @@ class Platforms(_Config):
         #: this machine's backend is in it, with the locks' keys of the config it reads
         self.assertIn('name = "local_toolchain"', (injected / "BUILD.bazel").read_text())
         own = json.loads((injected / "local_config" / "host.json").read_text())
-        self.assertEqual(own["lock_dir"], str(self.root / "locks"))
+        self.assertEqual(own["agent_dir"], str(self.root / "agent"))
         self.assertIn(platforms.LOCAL_TOOLCHAIN, next(line for line in lines if "--extra_toolchains=" in line))
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), injected)
         #: a lock setting is the backend's config: another one, another repository, so the tests run here rerun
         moved = platforms.repository(self.root / "platforms", host)
-        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), gpu_shared_slots=3)
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), locks_trace=True)
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), moved)
         #: a machine that serves nothing sets no flag: its default serves nothing
         self.host(lock_dir=str(self.root / "locks"))
@@ -217,8 +231,11 @@ class Platforms(_Config):
         self.assertNotIn("requirements", backend)
         self.assertNotIn("env =", platforms.build_file(platforms.local([]), []).split("gpu_backend(")[1].split("\n)\n")[0])
         #: the config is the locks' keys alone
-        self.host(lock_dir=str(self.root / "locks"), gpu_lock=str(self.root / "locks" / "gpu.lock"))
+        self.host(lock_dir=str(self.root / "locks"))
         self.assertEqual(sorted(json.loads(platforms.local_config())), sorted(platforms.LOCK_KEYS))
+        #: the GPU and clock locks are the agent's: a test reads its directory, and the lock directory for the quiet lock
+        self.assertIn("agent_dir", platforms.LOCK_KEYS)
+        self.assertNotIn("gpu_lock", platforms.LOCK_KEYS)
 
     def test_under_wsl_the_sandbox_mounts_the_driver_s_libraries_its_store_and_dxg_each_at_itself(self):
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
@@ -228,11 +245,17 @@ class Platforms(_Config):
         self.assertEqual(library, "/usr/lib/wsl/lib")
         lines = platforms.sandbox_lines([CARD], mounts, host)
         self.assertIn(f"build --sandbox_add_mount_pair={host}/dev/dxg:/dev/dxg", lines)
-        locks = self.root / "locks"
-        self.assertIn(f"build --sandbox_add_mount_pair={locks}:{locks}", lines)
-        self.assertIn(f"build --sandbox_writable_path={locks}", lines)
-        self.assertTrue(locks.is_dir())
+        #: the host agent's directory, its socket the one host input beside the driver and the device; nothing writable
+        agent_dir = self.root / "agent"
+        self.assertIn(f"build --sandbox_add_mount_pair={agent_dir}:{agent_dir}", lines)
+        self.assertEqual([line for line in lines if "sandbox_writable_path" in line],
+                         [f"build --sandbox_writable_path={self.root / 'locks'}"])
         self.assertEqual(lines[-1], f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox")
+        #: no agent directory (no agent ever started): refused, never a sandbox whose GPU lock cannot be taken
+        agent_dir.rmdir()
+        with self.assertRaisesRegex(SystemExit, "bazel --agent start"):
+            platforms.sandbox_lines([CARD], mounts, host)
+        agent_dir.mkdir()
         #: the store absent: refused, never a sandbox whose CUDA finds no driver
         (host / "usr/lib/wsl/drivers").rmdir()
         with self.assertRaises(SystemExit):
@@ -240,6 +263,7 @@ class Platforms(_Config):
 
     def test_on_linux_the_sandbox_mounts_the_nodes_and_the_driver_s_libraries_of_its_version_onto_placeholders(self):
         self.host(devices=[CARD], lock_dir=str(self.root / "locks"))
+        (self.root / "agent").mkdir()
         host = self.root / "machine"
         lib = host / "usr/lib/x86_64-linux-gnu"
         lib.mkdir(parents=True)
@@ -273,21 +297,22 @@ class Platforms(_Config):
         self.assertFalse(platforms.declared(("/usr/lib/x86_64-linux-gnu/libcuda.so.1", "/usr/lib/libcuda.so.1"), allow))
         #: the placeholders are made on the machine, empty
         mounts = {f"host:{host}/dev/*:/dev/": "test", f"host:{lib}/*:{platforms.DRIVER_DIR}/": "test",
-                  f"host:{self.root}/locks": "test"}
+                  f"host:{self.root}/agent": "test", f"host:{self.root}/locks": "test"}
         platforms.sandbox_lines([CARD], mounts, host)
         placeholder = host / platforms.DRIVER_DIR.lstrip("/") / "libcuda.so.1"
         self.assertEqual(placeholder.read_text(), "")
         #: a mount no entry names is refused
         with self.assertRaises(SystemExit):
-            platforms.sandbox_lines([CARD], {f"host:{host}/dev/*:/dev/": "test", f"host:{self.root}/locks": "test"}, host)
+            platforms.sandbox_lines([CARD], {f"host:{host}/dev/*:/dev/": "test", f"host:{self.root}/agent": "test",
+                                             f"host:{self.root}/locks": "test"}, host)
         #: no libcuda of the configured driver: refused
         with self.assertRaises(SystemExit):
             platforms.driver_mounts([{**CARD, "driver": "620.1"}], host)
 
-    def test_the_real_allowlist_names_the_desk_s_wsl_driver_and_the_default_lock_directory(self):
+    def test_the_real_allowlist_names_the_desk_s_wsl_driver_the_default_agent_directory_and_the_lock_directory(self):
         allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
         for path in ("/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia-uvm",
-                     config.MACHINE["host"]["lock_dir"].default):
+                     config.MACHINE["host"]["agent_dir"].default, config.MACHINE["host"]["lock_dir"].default):
             self.assertTrue(platforms.declared((path, path), allow), path)
         self.assertFalse(platforms.declared(("/usr/lib/wsl", "/usr/lib/wsl"), allow))
         self.assertFalse(platforms.declared(("/srv", "/srv"), allow))

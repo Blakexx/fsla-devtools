@@ -14,7 +14,8 @@ starts this program on them. Nothing outlives the run: the program starts one en
 holds the machine's locks for the session, and stops every worker before it stores.
 
 In order, it: takes the GPU lock exclusive, then the quiet lock exclusive (no build runs during a session, and nothing lowers
-its priority), then the machine's clock lock; refuses a host that declares no clock lock unless the session's claim says
+its priority), then the machine's clock lock (the host agent's, at the card's default); refuses a host whose agent offers no
+clock lock unless the session's claim says
 `unlocked`, and a locked host whose session names no clock reader; reads the machine's devices; sets every entry up on
 every cell it takes BEHIND A BARRIER, each worker reporting the digest of the code it draws cells with and the file each
 bound module was loaded from -- an entry drawing with other code than its cell's description names, or loading a bound
@@ -306,8 +307,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     try:
         with machine_locks(f"timing session {p['session']}", held), clock.held() as cfg:
             if cfg is None and p["claim"] != UNLOCKED:
-                raise Refused(f"this host declares no clock lock (its dev config's clock.json): a session here is "
-                              f"measured only under the claim {UNLOCKED!r}, which {p['session']} does not make")
+                raise Refused(f"this host's agent offers no clock lock (`bazel --agent status` says why): a session "
+                              f"here is measured only under the claim {UNLOCKED!r}, which {p['session']} does not make")
             if cfg is not None and reader is None:
                 raise Refused(f"this host locks its clock and {p['session']} names no clock reader to prove it")
             facts = {"devices": read_devices()}

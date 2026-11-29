@@ -5,8 +5,8 @@ section. A SCHEMA declares each section's keys with their type, default and mean
 section does not declare is refused, so a typo fails loudly instead of silently taking a default, and a missing file or
 key takes the declared default.
 
-`MACHINE` is the part every FSLA repository shares -- the host's locks and build limit (`host`), its clock (`clock`) and
-the measurements store (`store`) -- and `machine(key)` reads it; the locks read nothing else. A repository with
+`MACHINE` is the part every FSLA repository shares -- the host's locks and build limit (`host`), its clock's levels
+(`clock`) and the measurements store (`store`) -- and `machine(key)` reads it; the locks read nothing else. A repository with
 sections of its own reads its whole schema with `read(schema, owns_directory=True)`, which also refuses a file no
 section declares (fsla's `tools/dev_config.py`).
 
@@ -28,11 +28,16 @@ POINTER = "FSLA_DEV_CONFIG"
 @dataclass(frozen=True)
 class Key:
     kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices, properties (an object of
-    #: strings), gpu_platforms (fsla_devtools.graph.platforms.invalid), grants (`grants_invalid`, the same module) or
-    #: router (fsla_devtools.graph.router.invalid);
+    #: strings), levels (an object of MHz), gpu_platforms (fsla_devtools.graph.platforms.invalid), grants
+    #: (`grants_invalid`, the same module) or router (fsla_devtools.graph.router.invalid);
     #: a trailing ? admits null
     default: Any
     doc: str
+
+
+#: THE CARDS' DEFAULT LEVELS (`clock.levels`' default): the desk's RTX 3080 Ti at the 1665 MHz it holds under the carry's
+#: power (fsla's docs/internals/common/sm_clock.md), the H100 SXM at its 1980 MHz maximum (to be proven on a box)
+LEVELS = {"NVIDIA GeForce RTX 3080 Ti": 1665, "NVIDIA H100 80GB HBM3": 1980}
 
 
 MACHINE: dict[str, dict[str, Key]] = {
@@ -48,21 +53,28 @@ MACHINE: dict[str, dict[str, Key]] = {
         #: THE GRANTS OF THE MACHINE'S OWN PLATFORM (Blake, 2026-11-29): declared here and trusted, never verified, as any
         #: provider's are; a wrong declaration fails where a test uses it (fsla_devtools.graph.platforms.local)
         "device_grants": Key("grants?", None, "the grants this machine's own platform (`local`) offers a device test, of "
-                             "gpu_counters, gpu_clock_lock, gpu_exclusive: declared and trusted, never probed, so a "
-                             "grant the machine lacks fails where a test uses it. Null: [\"gpu_exclusive\"] with a "
-                             "device in `devices`, [] without; a list with no device is refused"),
+                             "gpu_counters, gpu_exclusive: declared and trusted, never probed, so a grant the machine "
+                             "lacks fails where a test uses it; gpu_clock_lock is never declared, it is granted exactly "
+                             "when the host agent offers its clock lock. Null: [\"gpu_exclusive\"] with a device in "
+                             "`devices`, [] without; a list with no device is refused"),
         #: THE BUILD'S LIMIT (fsla_devtools.graph.build_limit), chosen here and never detected
         "build_limit": Key("str", "server", "how the machine's builds are limited: \"server\", each Bazel server "
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
                            "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
                            "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
-        #: THE ONE LOCK PATH: the machine's locks in one directory of their own, the same path on every machine -- a
-        #: container's launcher mounts its host's there, so the two serialize on one set of files with no detection
-        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's locks live (the quiet lock, the file locks, the "
-                        "GPU lock beside them): one path on every machine, a container's mounted from its host"),
-        "gpu_lock": Key("path", "/tmp/fsla-locks/fsla_gpu.lock", "the GPU lock file, in the lock directory, so one mount "
-                        "shares every lock"),
-        "gpu_shared_slots": Key("int", 2, "correctness runs that may hold the GPU lock shared at once"),
+        #: THE ONE LOCK PATH: the machine's file locks in one directory of their own, the same path on every machine --
+        #: a container's launcher mounts its host's there, so the two serialize on one set of files with no detection
+        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's file locks live (the quiet lock, the named file "
+                        "locks): one path on every machine, a container's mounted from its host"),
+        #: THE HOST AGENT (fsla_devtools.agent, Blake 2026-11-29): the GPU lock and the clock lock are its, over the one
+        #: socket in this directory, the one host input a sandboxed device test reaches besides the driver and devices
+        "agent_dir": Key("path", "/var/tmp/fsla-agent", "the host agent's directory, its socket inside: one path on every "
+                         "machine, mounted at itself into this machine's sandbox and a box's actions; as root the agent "
+                         "serves the default alone"),
+        "agent_idle_secs": Key("int", 600, "seconds the desk's host agent runs with no connection before it exits (the "
+                               "front door starts it again on demand, and holds a connection for each command's run)"),
+        "gpu_shared_slots": Key("int", 2, "correctness runs that may hold the GPU lock shared at once (the host agent's "
+                                "`--gpu-slots`)"),
         "nice": Key("bool", True, "a shared GPU holder (a correctness run) and a command under the quiet lock's CLI "
                     "lower their own CPU and IO priority; a measurement never does"),
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
@@ -165,9 +177,16 @@ MACHINE: dict[str, dict[str, Key]] = {
                        "lib/), without which CUDA fails to initialize inside it"),
     },
     "clock": {
-        "ghz": Key("float?", None, "the SM clock the harness locks, in GHz; null means this host runs unlocked"),
-        "lock": Key("argv?", None, "the command that locks the clock"),
-        "unlock": Key("argv?", None, "the command that releases it"),
+        #: THE CARD'S DEFAULT LEVEL (the host agent's `lock_clock` with no level asked): a clock the card holds under a
+        #: kernel's power, by its model as nvidia-smi names it
+        "levels": Key("levels", LEVELS, "each card model's default SM clock lock in MHz, {\"<nvidia-smi's name>\": MHz}: "
+                      "the level a step that asks none locks at (the host agent's --level); a card it names no level for "
+                      "locks only at a level a step asks"),
+        #: an earlier fsla-devtools' keys, read by none here: the commits before the host agent ran these commands
+        #: themselves; kept so one dev config serves a checkout pinned before it (the host agent's backends replace them)
+        "ghz": Key("float?", None, "read by fsla-devtools before the host agent only (an older pin): the level it locked"),
+        "lock": Key("argv?", None, "read by fsla-devtools before the host agent only: the command that locked the clock"),
+        "unlock": Key("argv?", None, "read by fsla-devtools before the host agent only: the command that released it"),
     },
     "store": {
         "root": Key("path?", None, "the measurements store: a checkout of the data repository (fsla-results), its "
@@ -206,7 +225,10 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
           and not isinstance(value, bool), "float": isinstance(value, (int, float)) and not isinstance(value, bool),
           "bool": isinstance(value, bool), "argv": strings, "paths": strings, "devices": _devices(value),
           "properties": isinstance(value, dict) and all(isinstance(k, str) and "=" not in k and isinstance(v, str)
-                                                        for k, v in value.items())}
+                                                        for k, v in value.items()),
+          "levels": isinstance(value, dict) and all(isinstance(k, str) and "=" not in k and isinstance(v, int)
+                                                    and not isinstance(v, bool) and 100 <= v <= 5000
+                                                    for k, v in value.items())}
     if kind == "gpu_platforms":
         from fsla_devtools.graph import platforms  # the vocabulary is the platforms' (it reads this module)
 
@@ -268,7 +290,7 @@ def _machine() -> dict[str, dict[str, tuple[Any, str]]]:
 
 
 def machine(dotted: str) -> Any:
-    """One value of the shared machine sections (`host.gpu_lock`, `clock.ghz`)."""
+    """One value of the shared machine sections (`host.lock_dir`, `clock.levels`)."""
     section, name = dotted.split(".", 1)
     return _machine()[section][name][0]
 

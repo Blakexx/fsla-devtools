@@ -1,0 +1,381 @@
+"""The host agent (fsla_devtools.agent): its protocol, the GPU lock and the clock lock it holds, proven on an
+agent of this checkout, run as the test's user, whose clock backend is the stub (each lock and unlock a line in a file,
+never the driver), its holders small child processes that hold a lock and wait to be told to release.
+
+- hello names the protocol, root or not, and the offers: `lock_clock` only where a clock backend can run; an
+  operation off the list is refused, and the stub backend is never sudo's.
+- The GPU lock: shared holders share a fixed pool; an exclusive request waits for every shared holder and holds back a
+  shared one queued behind it; a holder that dies releases the lock with its connection; during the migration a holder
+  also holds the lock directory's file lock a checkout before the agent takes.
+- A shared holder lowers its priority, so a child it starts runs at nice 10, unless `host.nice` is false; an
+  exclusive holder (a measurement) never does; the command form runs a command its children see under the lock.
+- The clock lock: the first holder locks at the card's default (`--level`), a second joins at that level and one at
+  another is refused while it is held, a holder leaving does not unlock under another, the last one out does; a
+  holder that dies holding is reset at once; an agent that dies holding leaves its mark and the next agent resets the
+  clock before it serves; a lock the backend refuses fails the step and leaves nothing held.
+- With no clock backend `clock.held()` holds nothing (None); a platform that holds the device on a machine with no
+  agent runs unlocked; elsewhere an absent agent fails naming `bazel --agent start`.
+- The agent exits after its idle bound with no connection and stays while one is open; a retirement is refused while
+  something is held. `ensure` starts one where none answers.
+`python -m unittest tests.test_agent`"""
+from __future__ import annotations
+
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+import fake_agent
+
+from fsla_devtools import agent, config
+from fsla_devtools.agent import server
+
+TIMEOUT_S = 10.0
+#: a remote executor runs the tests as root, which starts the agent as its own caller (no sudo)
+ROOT = os.geteuid() == 0
+WHO = "root" if ROOT else "unprivileged"
+
+#: holds the GPU lock in argv[1]'s mode, announces it, and blocks on stdin until told to let go
+HOLD_GPU_LOCK = ("import sys\n"
+                 "from fsla_devtools.locks.gpu import gpu_lock\n"
+                 "with gpu_lock(mode=sys.argv[1]):\n"
+                 "    print('ACQUIRED', flush=True)\n"
+                 "    sys.stdin.readline()\n")
+#: the same for the clock lock, at argv[1]'s level ('' the default), printing what it holds
+HOLD_CLOCK = ("import json, sys\n"
+              "from fsla_devtools.locks import clock\n"
+              "with clock.held(int(sys.argv[1]) if sys.argv[1:] and sys.argv[1] else None) as cfg:\n"
+              "    print('ACQUIRED', json.dumps(cfg), flush=True)\n"
+              "    sys.stdin.readline()\n")
+READ_NICE = ("import pathlib, sys\n"
+             "raw = pathlib.Path('/proc/self/stat').read_text()\n"
+             "sys.stdout.write(raw[raw.rindex(')') + 2:].split()[19 - 3])\n")
+NICE_UNDER_GPU_LOCK = ("import subprocess, sys\n"
+                       "from fsla_devtools.locks.gpu import gpu_lock\n"
+                       "with gpu_lock(mode=sys.argv[1]):\n"
+                       f"    sys.stdout.write(subprocess.run([sys.executable, '-c', {READ_NICE!r}], capture_output=True, "
+                       "text=True, check=True).stdout)\n")
+
+
+class AgentCase(unittest.TestCase):
+    def setUp(self):
+        self.root = fake_agent.short_dir(self)
+
+    def agent(self, **kw) -> fake_agent.Agent:
+        return fake_agent.Agent(self, self.root, **kw)
+
+    def env(self, host: dict | None = None, clock: dict | None = None) -> dict:
+        where = self.root / f"config{len(list(self.root.glob('config*')))}"
+        where.mkdir()
+        #: the test's own lock directory, absent unless a test makes it: no test takes the machine's file locks
+        (where / "host.json").write_text(json.dumps({"agent_dir": str(self.root / "agent"), "nice": False,
+                                                     "lock_dir": str(self.root / "locks"),
+                                                     "scratch": str(self.root / "scratch")} | (host or {})))
+        if clock is not None:
+            (where / "clock.json").write_text(json.dumps(clock))
+        return fake_agent.env_for(where)
+
+    def spawn(self, source: str, env: dict, *args: str) -> subprocess.Popen:
+        proc = subprocess.Popen([sys.executable, "-c", source, *args], env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, proc)
+        return proc
+
+    @staticmethod
+    def reap(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+
+    @staticmethod
+    def line(proc: subprocess.Popen, timeout: float) -> str | None:
+        """One line of the child's output, or None when none arrives in time: a blocked acquirer prints nothing."""
+        ready, _, _ = select.select([proc.stdout], [], [], timeout)
+        return proc.stdout.readline() if ready else None
+
+    def release(self, proc: subprocess.Popen) -> None:
+        proc.stdin.write("\n")
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=TIMEOUT_S), 0, proc.stderr.read())
+
+    def connect(self) -> agent.Connection:
+        conn = agent.connect(self.root / "agent" / server.SOCKET)
+        self.addCleanup(conn.close)
+        return conn
+
+    def settle(self, check, what: str) -> None:
+        """Wait for the agent to have seen a connection's end."""
+        deadline = time.monotonic() + TIMEOUT_S
+        while not check():
+            if time.monotonic() > deadline:
+                self.fail(what)
+            time.sleep(0.02)
+
+
+class Protocol(AgentCase):
+    def test_hello_names_the_protocol_and_the_offers_and_an_unlisted_operation_is_refused(self):
+        self.agent()
+        conn = self.connect()
+        self.assertEqual((conn.hello["protocol"], conn.hello["root"], conn.offers()),
+                         (server.PROTOCOL, ROOT, ["gpu_lock", "lock_clock"]))
+        self.assertEqual(conn.hello["clock"]["default_mhz"], 1500)
+        reply = conn.request("shell", command="id")
+        self.assertFalse(reply["ok"])
+        self.assertIn("no operation 'shell'", reply["error"])
+
+    def test_an_agent_with_no_clock_backend_offers_the_gpu_lock_alone(self):
+        self.agent(clock="none")
+        self.assertEqual(self.connect().offers(), ["gpu_lock"])
+
+    def test_the_stub_backend_is_never_sudos_and_under_sudo_the_agent_serves_its_own_directory_alone(self):
+        with self.assertRaisesRegex(SystemExit, "never sudo's"):
+            server.backend("stub:/dev/null", root=True, sudo=True)
+        self.assertEqual(server.backend("stub:/dev/null", root=True).name, "stub")
+        self.assertEqual(server.DEFAULT_DIR, config.MACHINE["host"]["agent_dir"].default)
+
+    def test_a_second_agent_on_the_directory_leaves_the_first_serving(self):
+        first = self.agent()
+        done = subprocess.run([sys.executable, "-I", str(fake_agent.SERVER), "serve", "--dir", str(first.dir), "--clock",
+                               "none"], capture_output=True, text=True, timeout=TIMEOUT_S)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("another agent serves", done.stderr)
+        self.assertEqual(self.connect().hello["pid"], first.proc.pid)
+
+
+class GpuLock(AgentCase):
+    def test_the_shared_pool_admits_two_and_blocks_a_third(self):
+        self.agent(slots=2)
+        env = self.env()
+        a, b = (self.spawn(HOLD_GPU_LOCK, env, "shared") for _ in range(2))
+        self.assertEqual(self.line(a, TIMEOUT_S), "ACQUIRED\n")
+        self.assertEqual(self.line(b, TIMEOUT_S), "ACQUIRED\n")
+        c = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        self.assertIsNone(self.line(c, 1.0))
+        self.release(a)
+        self.assertEqual(self.line(c, TIMEOUT_S), "ACQUIRED\n")
+        self.release(c)
+        self.release(b)
+
+    def test_exclusive_waits_for_every_shared_holder_and_a_queued_exclusive_holds_back_shared(self):
+        self.agent(slots=2)
+        env = self.env()
+        shared = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        self.assertEqual(self.line(shared, TIMEOUT_S), "ACQUIRED\n")
+        exclusive = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        self.assertIsNone(self.line(exclusive, 1.0))
+        other = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        self.assertIsNone(self.line(other, 1.0), "a shared request walked past a pending exclusive one")
+        self.release(shared)
+        self.assertEqual(self.line(exclusive, TIMEOUT_S), "ACQUIRED\n")
+        self.assertIsNone(self.line(other, 0.5))
+        self.release(exclusive)
+        self.assertEqual(self.line(other, TIMEOUT_S), "ACQUIRED\n")
+        self.release(other)
+
+    def test_a_holder_that_dies_releases_the_lock_with_its_connection(self):
+        self.agent()
+        env = self.env()
+        dead = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        self.assertEqual(self.line(dead, TIMEOUT_S), "ACQUIRED\n")
+        waiting = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        self.assertIsNone(self.line(waiting, 0.5))
+        dead.kill()
+        self.assertEqual(self.line(waiting, TIMEOUT_S), "ACQUIRED\n")
+        self.release(waiting)
+
+    def test_a_waiter_that_dies_is_dropped_from_the_queue(self):
+        self.agent()
+        env = self.env()
+        holder = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        self.assertEqual(self.line(holder, TIMEOUT_S), "ACQUIRED\n")
+        gone = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        self.assertIsNone(self.line(gone, 0.5))
+        gone.kill()
+        conn = self.connect()
+        self.settle(lambda: conn.call("status")["gpu"]["waiting"] == 0, "a dead waiter stayed queued")
+        self.release(holder)
+        self.assertEqual(conn.call("status")["gpu"], {"exclusive": False, "shared": 0, "waiting": 0})
+
+    def test_a_shared_holder_lowers_its_childrens_priority_unless_nice_is_off_and_a_measurement_never(self):
+        """By 10 from where the holder started (capped at 19): a process that already held a lock is niced already."""
+        self.agent()
+        base = os.nice(0)
+        self.assertLess(base, 19, "this process already runs at the lowest priority: a lowered child is unobservable")
+        for mode, nice, expected in (("shared", True, min(base + 10, 19)), ("shared", False, base),
+                                     ("exclusive", True, base)):
+            out = subprocess.run([sys.executable, "-c", NICE_UNDER_GPU_LOCK, mode], env=self.env({"nice": nice}),
+                                 capture_output=True, text=True, check=True, timeout=30)
+            self.assertEqual(int(out.stdout.strip().splitlines()[-1]), expected, (mode, nice, out.stderr))
+
+    def test_the_command_form_runs_a_command_its_children_see_under_the_lock(self):
+        self.agent()
+        done = subprocess.run([sys.executable, "-m", "fsla_devtools.locks.gpu", "--", sys.executable, "-c",
+                               "import os; print(os.environ['FSLA_GPU_LOCK_HELD'])"], env=self.env(),
+                              cwd=fake_agent.ROOT, capture_output=True, text=True, timeout=TIMEOUT_S)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.strip().isdigit(), done.stdout)
+
+    def test_a_holder_before_the_agent_and_one_through_it_exclude_each_other_during_the_migration(self):
+        """A checkout whose fsla-devtools predates the agent holds the lock directory's file lock; a holder through the
+        agent holds it too, after the agent's."""
+        self.agent()
+        locks = self.root / "locks"
+        locks.mkdir()
+        env = self.env({"lock_dir": str(locks)})
+        legacy = self.spawn("import sys\nfrom fsla_devtools.locks import host\n"
+                            f"with host.rw_lock({str(locks / 'fsla_gpu.lock')!r}, exclusive=True):\n"
+                            "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
+        self.assertEqual(self.line(legacy, TIMEOUT_S), "ACQUIRED\n")
+        new = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        self.assertIsNone(self.line(new, 1.0), "a holder through the agent ran beside a measurement before it")
+        self.release(legacy)
+        self.assertEqual(self.line(new, TIMEOUT_S), "ACQUIRED\n")
+        self.release(new)
+
+    def test_a_nested_hold_under_an_ancestors_marker_asks_the_agent_nothing(self):
+        env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}
+        done = subprocess.run([sys.executable, "-c", HOLD_GPU_LOCK, "exclusive"], env=env, input="\n",
+                              capture_output=True, text=True, timeout=TIMEOUT_S)
+        self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
+
+    def test_with_no_agent_a_holder_fails_naming_the_start(self):
+        done = subprocess.run([sys.executable, "-c", HOLD_GPU_LOCK, "exclusive"], env=self.env(), input="\n",
+                              capture_output=True, text=True, timeout=TIMEOUT_S)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("bazel --agent start", done.stderr)
+
+
+class ClockLock(AgentCase):
+    def test_the_first_holder_locks_at_the_default_a_second_joins_and_the_last_one_out_unlocks(self):
+        fake = self.agent()
+        env = self.env()
+        first = self.spawn(HOLD_CLOCK, env)
+        self.assertEqual(self.line(first, TIMEOUT_S), 'ACQUIRED {"mhz": 1500, "ghz": 1.5}\n')
+        second = self.spawn(HOLD_CLOCK, env, "1500")
+        self.assertEqual(self.line(second, TIMEOUT_S), 'ACQUIRED {"mhz": 1500, "ghz": 1.5}\n')
+        self.assertEqual(fake.lines(), ["lock 1500"])
+        other = subprocess.run([sys.executable, "-c", HOLD_CLOCK, "1400"], env=env, input="\n", capture_output=True,
+                               text=True, timeout=TIMEOUT_S)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("the clock is held at 1500 MHz by 2 holder(s); 1400 MHz waits for them", other.stderr)
+        self.release(first)
+        self.assertEqual(fake.lines(), ["lock 1500"], "a holder leaving unlocked the clock under another")
+        self.release(second)
+        self.settle(lambda: fake.lines() == ["lock 1500", "unlock"], f"the last one out did not unlock: {fake.lines()}")
+
+    def test_a_holder_that_dies_holding_is_reset_at_once(self):
+        fake = self.agent()
+        dead = self.spawn(HOLD_CLOCK, self.env())
+        self.assertEqual(self.line(dead, TIMEOUT_S)[:8], "ACQUIRED")
+        dead.kill()
+        self.settle(lambda: fake.lines() == ["lock 1500", "unlock"], f"a dead holder's clock stayed: {fake.lines()}")
+        self.assertFalse((fake.dir / server.CLOCK_MARK).exists())
+
+    def test_an_agent_that_dies_holding_leaves_its_mark_and_the_next_resets_before_it_serves(self):
+        fake = self.agent()
+        holder = self.spawn(HOLD_CLOCK, self.env())
+        self.assertEqual(self.line(holder, TIMEOUT_S)[:8], "ACQUIRED")
+        fake.kill()
+        self.assertTrue((fake.dir / server.CLOCK_MARK).exists())
+        self.agent()
+        self.assertEqual(fake.lines(), ["lock 1500", "unlock"])
+        self.assertFalse((fake.dir / server.CLOCK_MARK).exists())
+
+    def test_a_card_with_no_default_locks_only_at_an_asked_level(self):
+        fake = self.agent(levels={})
+        env = self.env()
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=env, input="\n", capture_output=True, text=True,
+                              timeout=TIMEOUT_S)
+        self.assertIn("no default for this card", done.stderr)
+        asked = self.spawn(HOLD_CLOCK, env, "1200")
+        self.assertEqual(self.line(asked, TIMEOUT_S), 'ACQUIRED {"mhz": 1200, "ghz": 1.2}\n')
+        self.release(asked)
+        self.settle(lambda: fake.lines() == ["lock 1200", "unlock"], str(fake.lines()))
+
+    def test_a_lock_the_backend_refuses_fails_the_step_and_holds_nothing(self):
+        fake = self.agent()
+        Path(str(fake.calls) + ".refuse").touch()
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
+                              text=True, timeout=TIMEOUT_S)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("ACQUIRED", done.stdout)
+        self.assertIn("stub refuses: lock 1500", done.stderr)
+        self.assertEqual(self.connect().call("status")["clock"], {"mhz": None, "holders": 0})
+
+    def test_a_host_whose_agent_offers_no_clock_holds_nothing(self):
+        self.agent(clock="none")
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
+                              text=True, timeout=TIMEOUT_S)
+        self.assertEqual(done.stdout, "ACQUIRED null\n", done.stderr)
+
+    def test_a_platform_holding_the_device_on_a_machine_with_no_agent_runs_unlocked(self):
+        env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=env, input="\n", capture_output=True, text=True,
+                              timeout=TIMEOUT_S)
+        self.assertEqual(done.stdout, "ACQUIRED null\n", done.stderr)
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
+                              text=True, timeout=TIMEOUT_S)
+        self.assertIn("bazel --agent start", done.stderr)
+
+
+class RuleAndCheck(AgentCase):
+    def test_the_sudoers_rule_names_the_installed_copy_alone_and_its_install_is_checked_by_visudo(self):
+        self.assertEqual(agent.rule("blake"), f"blake ALL=(root) NOPASSWD: {agent.INSTALLED}")
+        text = agent.install_text("blake")
+        self.assertIn(f"sudo install -o root -g root -m 0755 {agent.SERVER} {agent.INSTALLED}\n", text)
+        self.assertIn(f"sudo visudo -cf {agent.SUDOERS}.new", text)
+        self.assertNotIn("nvidia-smi", text)
+
+    def test_the_machine_check_reports_the_running_agent_and_its_offers(self):
+        fake = self.agent()
+        env = self.env({"devices": [{"name": fake_agent.CARD, "uuid": "GPU-0", "driver": "1", "compute_cap": "8.6",
+                                     "memory_mib": 1}]})
+        done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
+                               "for ok, what, fix in agent.checks(): print(ok, what)\n"], env=env, capture_output=True,
+                              text=True, timeout=60)
+        self.assertIn(f"True host agent at {fake.dir / server.SOCKET}: pid {fake.proc.pid}, {WHO}, offers "
+                      "gpu_lock (2 shared), lock_clock (stub, NVIDIA GeForce RTX 3080 Ti, default 1500 MHz)", done.stdout,
+                      done.stderr)
+        done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
+                               "print(agent.checks())\n"], env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertIn("none (host.devices names no device)", done.stdout, done.stderr)
+
+
+class Lifetime(AgentCase):
+    def test_the_agent_exits_after_its_idle_bound_and_stays_while_a_connection_is_open(self):
+        fake = self.agent(idle=1)
+        conn = agent.connect(fake.dir / server.SOCKET)
+        time.sleep(2.5)
+        self.assertIsNone(fake.proc.poll(), "the agent idled out under an open connection")
+        conn.close()
+        fake.proc.wait(timeout=TIMEOUT_S)
+        self.assertFalse((fake.dir / server.SOCKET).exists())
+
+    def test_a_retirement_is_refused_while_something_is_held(self):
+        fake = self.agent()
+        holder = self.connect()
+        holder.call("gpu_lock", mode="shared")
+        reply = self.connect().request("retire")
+        self.assertFalse(reply["ok"])
+        holder.call("gpu_unlock")
+        self.assertTrue(self.connect().request("retire")["ok"])
+        fake.proc.wait(timeout=TIMEOUT_S)
+
+    def test_ensure_starts_an_agent_where_none_answers(self):
+        env = self.env({"agent_idle_secs": 1})
+        done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
+                               "c = agent.ensure()\nprint(c.hello['root'], c.offers()[0])\nc.close()\n"],
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), f"{ROOT} gpu_lock", done.stderr)
+        #: its idle bound from the config: it exits on its own
+        self.settle(lambda: not (self.root / "agent" / server.SOCKET).exists(), "the started agent did not idle out")
+
+
+if __name__ == "__main__":
+    unittest.main()

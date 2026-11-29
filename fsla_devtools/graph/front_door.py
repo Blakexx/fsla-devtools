@@ -24,8 +24,8 @@ It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) in
 depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
 platforms (`host.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
 device test routed by its needs runs on the first platform that has them and a machine with none skips it; and, on a
-machine with a device, what its hermetic sandbox mounts of the device (the driver, the lock directory: each a declared
-`host:` mount, `platforms.sandbox_lines`), where a test on this machine's platform runs and nowhere else.
+machine with a device, what its hermetic sandbox mounts of the host (the driver, the host agent's directory: each a
+declared `host:` mount, `platforms.sandbox_lines`), where a test on this machine's platform runs and nowhere else.
 
 It makes THE SHELL LAYER (`fsla_devtools.shell_layer`) before a build, test or run: every set the workspace's
 `.bazelrc` mounts into its hermetic sandbox -- the pinned dev box base's shell, coreutils and the libraries they load, at
@@ -43,6 +43,10 @@ NativeLink on this machine, started from the pinned release and configured from 
 is the command's `--remote_cache` and, where it forwards to an executor, its `--remote_executor`; `bazel --router
 status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
 (`fsla_devtools.graph.credentials`), whose `--credential_helper` lines the machine rc writes.
+
+It runs THE HOST AGENT on a machine with a device (`fsla_devtools.agent`): started on demand where none answers, a
+connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
+commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
 It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|status|stop|destroy|
 image|prepare|ssh` starts, reads, stops and ends the provider's box, its worker on the provider's scheduler through
@@ -68,7 +72,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fsla_devtools import config, pinned, shell_layer
+from fsla_devtools import agent, config, pinned, shell_layer
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, credentials, devices, platforms, router
 from fsla_devtools.locks import host
@@ -376,9 +380,9 @@ def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--commit-gate`, the commit hook's run
     of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--router ...`, the
     router's status, start and stop (`fsla_devtools.graph.router`); `--gpu ...`, the GPU box's
-    (`fsla_devtools.graph.gpu`); `--tripwire ...`, the hooks' content checks (`fsla_devtools.tripwire`) in the current
-    repository; `--bootstrap ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by the
-    machine's `python3`."""
+    (`fsla_devtools.graph.gpu`); `--agent ...`, the host agent's (`fsla_devtools.agent`); `--tripwire ...`, the hooks'
+    content checks (`fsla_devtools.tripwire`) in the current repository; `--bootstrap ...`, the machine's one step
+    before `bazel` exists (`fsla_devtools.pinned`), run by the machine's `python3`."""
     if argv[:1] == ["--bootstrap"]:
         return pinned.main(argv[1:])
     if argv[:1] == ["--tripwire"]:
@@ -395,6 +399,8 @@ def main(argv: list[str], workspace: Path) -> int:
         from fsla_devtools.graph import gpu
 
         return gpu.main(argv[1:])
+    if argv[:1] == ["--agent"]:
+        return agent.main(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
@@ -414,6 +420,11 @@ def main(argv: list[str], workspace: Path) -> int:
         #: THE SHELL LAYER before the build: every one the workspace's rc mounts into its sandbox exists at its fixed path
         shell_layer.ensure_named(workspace / ".bazelrc", shell_store(), _cache() / "repository")
     dev_config_link(workspace)
+    if devices.configured():
+        #: THE HOST AGENT before the rc: this machine's platform's clock grant is its offer, its sandbox mounts its
+        #: directory, and the connection kept through the command (inherited by the Bazel it execs) keeps it from idling
+        #: out under a build whose device tests will ask it for the GPU
+        agent.keep()
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
         #: by its own workspace's front door before this command starts its server

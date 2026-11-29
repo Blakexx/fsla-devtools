@@ -416,11 +416,18 @@ class MachineRc(Machine):
     def test_every_platform_carries_the_routing_properties_its_key(self):
         self.host(gpu_platforms=[H100, POOL], remote="router", router=self.boxed())
         #: a provider's platform registers while its box is up (fsla_devtools.graph.gpu, tests/test_boxes.py)
-        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}):
+        #: and grants the clock lock exactly when its box's host agent offered it at the box's start
+        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}), \
+                mock.patch("fsla_devtools.graph.gpu.clock_offered", return_value={"h100"}):
             got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
         self.assertEqual(got["h100"], {"Pool": "h100", "gpu_slots": "1", "gpu_arch": "sm_90a",
                                        "gpu_counters": "granted", "gpu_clock_lock": "granted",
                                        "gpu_exclusive": "granted"})
+        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}), \
+                mock.patch("fsla_devtools.graph.gpu.clock_offered", return_value=set()):
+            unclocked = {p["name"]: p["exec_properties"] for p in platforms.remote()}
+        self.assertNotIn("gpu_clock_lock", unclocked["h100"])
+        self.assertEqual(unclocked["h100"]["gpu_counters"], "granted")
         self.assertEqual(got["a100"], {**POOL["exec_properties"], "gpu_arch": "sm_90a"})
         text = self.rc()
         self.assertIn("--remote_executor=grpc://localhost:50051", text)

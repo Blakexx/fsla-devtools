@@ -2,8 +2,8 @@
 `bazel/defs.bzl` lays one out -- the session's manifest, each entry's description and bundle manifest, each cell's
 description, and the bundle the entries import from -- and the program run on it.
 
-- A host that declares no clock lock is refused unless the session claims `unlocked`, and the record says which; a
-  locked host proves its clock before and after.
+- A host whose agent offers no clock lock is refused unless the session claims `unlocked`, and the record says which; a
+  locked host proves its clock before and after, each session locking and resetting it through the host agent.
 - No member set up: the session fails, naming the first refusal, and keeps its file.
 - A bound module loaded from outside its entry's bundle, or a worker drawing with other code than its cell's
   description, is that member's failure.
@@ -27,6 +27,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import fake_agent
 
 from fsla_devtools import config
 from fsla_devtools.cells import draw_digest
@@ -64,7 +66,10 @@ class SessionCase(unittest.TestCase):
         (bundle / "measure" / "tip.bundle.json").write_text(json.dumps(
             {"stamp": STAMP, "digest": "d" * 64, "files": 3, "environment": "env0"}))
         (self.tmp / "config").mkdir()
-        self.config({"gpu_lock": str(self.tmp / "locks" / "gpu.lock"), "lock_dir": str(self.tmp / "locks"),
+        #: the machine's host agent, unprivileged, with no clock backend (a test locking the clock starts its own)
+        self.short = fake_agent.short_dir(self)
+        self.agent = fake_agent.Agent(self, self.short, clock="none")
+        self.config({"agent_dir": str(self.agent.dir), "lock_dir": str(self.tmp / "locks"),
                      "scratch": str(self.tmp / "scratch")})
         self.saved = {k: os.environ.get(k) for k in (config.POINTER, "FAKE_CLOCK_GHZ")}
         os.environ[config.POINTER] = str(self.tmp / "config")
@@ -101,15 +106,16 @@ class SessionCase(unittest.TestCase):
 class Session(SessionCase):
     def test_an_unlocked_host_is_refused_unless_the_session_claims_unlocked_and_the_record_says_which(self):
         fast = self.entry("fast", "fixed", params={"ms": 0.5})
-        with self.assertRaisesRegex(session.Refused, "declares no clock lock"):
+        with self.assertRaisesRegex(session.Refused, "offers no clock lock"):
             self.measure(self.manifest([fast], claim=""))
         doc, semantics, _provenance = self.measure(self.manifest([fast]))
         self.assertEqual((doc["clock"]["locked"], doc["clock"]["declared"], semantics["clock"]), (False, None, "unlocked"))
         self.assertEqual(len(doc["samples"]), 2 * 3)
 
     def test_a_locked_host_proves_its_clock_before_and_after(self):
-        self.config(json.loads((self.tmp / "config" / "host.json").read_text()),
-                    {"ghz": 1.5, "lock": ["true"], "unlock": ["true"]})
+        #: an agent whose (stub) backend locks the clock, at the card's default of 1500 MHz
+        self.agent.stop()
+        self.agent = fake_agent.Agent(self, self.short)
         fast = self.entry("fast", "fixed", params={"ms": 0.5})
         clock = self.entry("clock", "clock", cells=(), binds=(), kind="clock")
         with self.assertRaisesRegex(session.Refused, "names no clock reader"):
@@ -121,6 +127,8 @@ class Session(SessionCase):
         doc, semantics, _provenance = self.measure(self.manifest([fast], claim="", clock=clock))
         self.assertEqual((doc["clock"]["locked"], doc["clock"]["before"], doc["clock"]["after"], semantics["clock"]),
                          (True, 1.5, 1.5, "locked"))
+        #: each session locked the clock and the last one out reset it
+        self.assertEqual(self.agent.lines(), ["lock 1500", "unlock"] * 3)
 
     def test_a_session_in_which_nothing_set_up_fails_naming_the_first_refusal_and_keeps_its_file(self):
         unbuilt = self.entry("unbuilt", "unbuilt", cells=("t8", "t16"))

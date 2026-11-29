@@ -18,12 +18,14 @@ destroyed.
 THE PREPARED IMAGE (`prepare_script`, run on a box by `bazel --gpu prepare`, saved by `bazel --gpu image FAMILY`): the
 provider's GPU image (its driver) with Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
 (`fsla-box-action`, the worker's entrypoint: the GPU's libraries and devices mounted read-only by the runtime, no
-network; the machine's lock directory mounted at its own path, so its actions count one clock lock), the pinned
-NativeLink, and what its platforms grant: the driver's counters open to every user at boot (`gpu_counters`), and a
-sudoers rule allowing the worker's user exactly `nvidia-smi -lgc *` and `nvidia-smi -rgc` (`gpu_clock_lock`: steps here
-may lock the clock; each that needs it locks and unlocks it itself, fsla_devtools.locks.clock, and nothing locks it at
-boot). An action never gets another privilege. A box an earlier recipe prepared (`RECIPE_MARK`) is prepared again
-before its worker starts.
+network; the host agent's directory mounted at its own path, its socket the one host input an action reaches beside the
+driver and devices), the pinned NativeLink, and what its platforms grant: the driver's counters open to every user at
+boot (`gpu_counters`), and the host agent as a system service (`gpu_clock_lock`: fsla_devtools.agent, root, offering the
+clock lock -- each step that needs it locks and unlocks it itself through the agent, fsla_devtools.locks.clock, and
+nothing locks it at boot; an earlier recipe's sudoers rule for the clock is removed). An action never gets another
+privilege. A box an earlier recipe prepared (`RECIPE_MARK`) is prepared again before its worker starts, and its start
+reads what its agent offers: a box's platform grants `gpu_clock_lock` exactly when its agent offers the clock lock
+(`clock_offered`, fsla_devtools.graph.platforms.remote).
 
 A PROVIDER WITH NO PREPARED IMAGE (Modal, fsla_devtools.graph.box_modal) brings its own: its `setup` script goes in
 over ssh before the worker starts, its `worker` commands replace systemd's, its `volume` (a filesystem that outlives the
@@ -164,16 +166,16 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
 _ACTION = r"""#!/bin/bash
 # AN ACTION ON THE BOX (NativeLink's entrypoint, written by fsla_devtools.graph.gpu.prepare_script): the action's command
 # in the pinned devbox_base image, its directory at the same path, its environment (NativeLink clears the worker's), the
-# GPU's libraries and devices mounted read-only by the NVIDIA runtime, no network, no privilege, the machine's lock
-# directory at its own path (its actions count one clock lock and one GPU lock, fsla_devtools.locks)
+# GPU's libraries and devices mounted read-only by the NVIDIA runtime, no network, no privilege, the host agent's
+# directory at its own path (its socket: the clock lock its steps take, fsla_devtools.agent)
 set -euo pipefail
 env_args=()
 while IFS= read -r -d '' kv; do
   case ${kv%%=*} in PWD|OLDPWD|SHLVL|_) ;; *) env_args+=(--env "${kv%%=*}") ;; esac
 done < <(env -0)
-@MARKS@mkdir -p @LOCKS@
+@MARKS@mkdir -p @AGENT@
 exec docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 \
-  @SECURITY@ -v @ROOT@/work:@ROOT@/work -v @LOCKS@:@LOCKS@ -w "$PWD" "${env_args[@]}" \
+  @SECURITY@ -v @ROOT@/work:@ROOT@/work -v @AGENT@:@AGENT@:ro -w "$PWD" "${env_args[@]}" \
   "$(cat /etc/fsla-box/action-image)" "$@"
 """
 
@@ -192,10 +194,24 @@ Environment=RUST_LOG=info NO_COLOR=1
 WantedBy=multi-user.target
 """
 
-#: THE gpu_clock_lock GRANT on a box: steps here may lock the SM clock (Blake, 2026-11-29) -- a sudoers rule allowing the
-#: worker's user exactly these two commands, run by the step's own counted lock (fsla_devtools.locks.clock: the first
-#: holder locks, the last one out resets, a dead holder's clock reset); nothing locks it at boot
+#: THE gpu_clock_lock GRANT on a box: steps here may lock the SM clock (Blake, 2026-11-29) -- the host agent as a system
+#: service (fsla_devtools.agent: root, its socket in the agent's directory, counted by its holders' connections: the
+#: first locks, the last one out resets, a dead holder's clock reset at once); nothing locks it at boot. An earlier
+#: recipe's grant, a sudoers rule allowing the worker's user nvidia-smi -lgc and -rgc, is removed
 CLOCK_SUDOERS = "/etc/sudoers.d/fsla-box-clock"
+AGENT_UNIT = "/etc/systemd/system/fsla-host-agent.service"
+_AGENT_UNIT = """[Unit]
+Description=fsla box: the host agent (the GPU box's SM clock lock, over its socket in @DIR@)
+Before=fsla-box-worker.service
+
+[Service]
+ExecStart=@ARGV@
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+"""
 #: the worker's user: the worker's unit names none, so root
 WORKER_USER = "root"
 #: the guard a box of an earlier recipe held at boot (the clock locked at its maximum), removed and its clock reset
@@ -217,12 +233,22 @@ def prepare_script(grants: set[str]) -> str:
     def heredoc(path: str, text: str, mode: str = "0644") -> str:
         return f"cat > {path} <<'FSLA_EOF'\n{text.rstrip()}\nFSLA_EOF\nchmod {mode} {path}\n"
 
-    clock = ("step clock\n" + _OLD_CLOCK + "nvidia-smi -rgc >/dev/null\n"
-             + (f"n=$(command -v nvidia-smi)\ncat > {CLOCK_SUDOERS}.new <<FSLA_EOF\n"
-                "# the gpu_clock_lock grant (fsla_devtools.graph.gpu): a step may lock the SM clock and reset it\n"
-                f"{WORKER_USER} ALL=(root) NOPASSWD: $n -lgc *, $n -rgc\nFSLA_EOF\n"
-                f"chmod 0440 {CLOCK_SUDOERS}.new && visudo -cqf {CLOCK_SUDOERS}.new && mv {CLOCK_SUDOERS}.new "
-                f"{CLOCK_SUDOERS}\ncat {CLOCK_SUDOERS}\n" if "gpu_clock_lock" in grants else f"rm -f {CLOCK_SUDOERS}\n"))
+    from fsla_devtools import agent
+
+    argv = " ".join([str(agent.INSTALLED), "serve", "--idle-secs", "0", "--gpu-slots",
+                     str(config.MACHINE["host"]["gpu_shared_slots"].default),
+                     *(f'"--level={card}={mhz}"' for card, mhz in sorted(config.LEVELS.items()))])
+    clock = ("step clock\n" + _OLD_CLOCK + f"rm -f {CLOCK_SUDOERS}\nnvidia-smi -rgc >/dev/null\n"
+             + ("command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq python3-minimal >/dev/null)\n"
+                + heredoc(str(agent.INSTALLED), agent.SERVER.read_text(), "0755")
+                + heredoc(AGENT_UNIT, _AGENT_UNIT.replace("@DIR@", server_dir()).replace("@ARGV@", argv))
+                + "systemctl daemon-reload; systemctl enable fsla-host-agent.service; systemctl restart "
+                "fsla-host-agent.service\n"
+                f"for i in $(seq 50); do {agent.INSTALLED} offers >/dev/null && break; sleep 0.2; done\n"
+                f"{agent.INSTALLED} offers\n"
+                if "gpu_clock_lock" in grants else
+                "systemctl disable --now fsla-host-agent.service 2>/dev/null || true\n"
+                f"rm -f {AGENT_UNIT} {agent.INSTALLED}\nsystemctl daemon-reload\n"))
     counters = (
         "step counters\n"
         "echo 'options nvidia NVreg_RestrictProfilingToAdminUsers=0' > /etc/modprobe.d/fsla-box-profiling.conf\n"
@@ -280,7 +306,7 @@ def prepare_script(grants: set[str]) -> str:
         "fi\n"
         "step units\n"
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
-            "@ROOT@", BOX_ROOT).replace("@LOCKS@", str(config.MACHINE["host"]["lock_dir"].default)).replace(
+            "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
             "@SECURITY@", " ".join(box_sandbox.security_opts())), "0755")
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))
         + "systemctl daemon-reload; systemctl enable fsla-box-worker.service\n"
@@ -290,6 +316,13 @@ def prepare_script(grants: set[str]) -> str:
         "--format=csv,noheader'\n"
         "echo prepared\n")
     return body + f"echo {recipe_digest(body)} > {RECIPE_MARK}\n"
+
+
+def server_dir() -> str:
+    """The host agent's directory on a box: the default, root's alone (fsla_devtools.agent.server.DEFAULT_DIR)."""
+    from fsla_devtools.agent import server
+
+    return server.DEFAULT_DIR
 
 
 def recipe_digest_of(grants: set[str]) -> str:
@@ -381,6 +414,16 @@ def up(state: dict | None = None, kind: str | None = None) -> bool:
     """Whether the box is up for its platforms: running, by this machine's state, and its tunnel open."""
     state = state if state is not None else read_state(kind)
     return bool(state) and state.get("state") == "running" and _alive(state.get("tunnel"))
+
+
+def clock_offered() -> set[str]:
+    """The platforms whose box is up and whose host agent offered the clock lock when its start read it."""
+    out: set[str] = set()
+    for kind in dict.fromkeys(_kinds()):
+        state = read_state(kind)
+        if up(state) and "lock_clock" in (state.get("agent") or {}).get("offers", []):
+            out |= set(state.get("platforms", []))
+    return out
 
 
 def up_platforms() -> set[str]:
@@ -831,6 +874,16 @@ def start(minutes: int | None, kind: str | None = None) -> int:
                   file=sys.stderr)
             write_state(state, kind)
             return 3
+        if not hasattr(provider, "setup"):
+            #: WHAT THE BOX'S HOST AGENT OFFERS: its platforms grant the clock lock exactly when it offers it
+            from fsla_devtools import agent
+
+            said = ssh(settings, box.address, f"{agent.INSTALLED} offers 2>/dev/null || true", 60).stdout.strip()
+            state["agent"] = None
+            with contextlib.suppress(ValueError, IndexError):
+                state["agent"] = json.loads(said.splitlines()[-1])
+            hello = state["agent"] or {}
+            print(f"gpu: the box's host agent: {agent.describe(hello) if hello.get('ok') else 'none'}", file=sys.stderr)
         router.ensure()
         pids = open_tunnel(settings, box.address, entry, kind)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]

@@ -18,7 +18,8 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
-| `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
+| `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared) and the SM clock lock (the machine's, counted by its holders), both the host agent's; the quiet lock (builds shared, a measurement exclusive) and named file locks |
+| `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on a box) offering a fixed list of operations over a unix socket -- the GPU lock and the SM clock lock -- the one host input a sandboxed device test reaches besides the driver and the devices; `bazel --agent`, [below](#the-host-agent) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
@@ -129,8 +130,9 @@ bazel run //measure:session_entmax -- --no-store       # measure, keep session.j
 bazel run //measure:session_entmax -- --store-root DIR --scratch DIR
 ```
 
-The program takes the GPU lock exclusive, then the quiet lock exclusive (no build beside it), then the machine's clock lock, and lowers no
-priority; refuses a host whose dev config declares no clock lock unless the claim is `unlocked`, and a locked host's
+The program takes the GPU lock exclusive, then the quiet lock exclusive (no build beside it), then the machine's clock lock (the
+host agent's, at the card's default level), and lowers no
+priority; refuses a host whose agent offers no clock lock unless the claim is `unlocked`, and a locked host's
 session without a clock reader; starts one entry worker per bundle, on the bundle's interpreter with the bundle's
 runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each worker reporting the
 digest of the code it draws cells with and the file each module the entry `binds` was loaded from -- a foreign draw or
@@ -434,13 +436,16 @@ test's is its platform's backend's -- the same file on this machine, on an execu
 ([GPU routing](#gpu-routing)). A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s `gpu_devices`) and the grants its own platform offers (`device_grants`: [GPU routing](#gpu-routing)), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
-clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
-`machine("host.gpu_lock")` reads one value.
+machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s `gpu_devices`) and the grants its own platform offers (`device_grants`: [GPU routing](#gpu-routing)), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap), the host agent's directory and idle bound:
+[the host agent](#the-host-agent)), `clock` (`levels`: each card model's default SM clock lock; `ghz`, `lock` and
+`unlock` are an older fsla-devtools' keys, read by none here, kept so one dev config serves a checkout pinned before the
+host agent) and `store` (`root`, the data repository's checkout the results store writes) -- and
+`machine("host.lock_dir")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
 `read(schema, owns_directory=True)`, which also refuses a file no section declares.
 
-The locks read only those sections, so one host and its containers share one of each:
+The locks read only those sections, and the GPU and clock locks are the host agent's, so one host and its containers
+share one of each:
 
 ```python
 from fsla_devtools.locks.gpu import gpu_lock
@@ -453,6 +458,13 @@ with host.quiet(label="tidy"):        # a CPU-heavy tool, as a build: never besi
     ...
 ```
 
+The GPU lock is a request to the host agent ([below](#the-host-agent)), held by the holder's own connection: exclusive
+for a measurement, shared by up to `host.gpu_shared_slots` correctness runs, a pending exclusive request holding back new
+shared ones; a holder that dies releases it with its connection. While a checkout on the machine still runs an
+fsla-devtools before the agent (the machine's one devtools checkout overrides every repository's pin until T49), a
+holder on the machine also holds the lock directory's file lock those take (`fsla_gpu.lock.rw`, in its mode), so a
+measurement of either kind never runs beside a test of the other; a sandboxed holder sees no lock directory.
+
 The quiet lock counts nothing: it is one reader/writer lock in `host.lock_dir`, held shared by every build phase (the
 front door), a CPU-only test shard and the CLI's command, exclusive by a measurement after the GPU, an exclusive request
 holding back new shared holders while it waits. How much CPU and memory the builds take is the build's limit
@@ -462,16 +474,63 @@ command that is not a Bazel action as a build runs (the quiet lock shared, niced
 its own: `cuda-gdb`, `ncu` by hand). A nested
 acquire in the same process or a child is a no-op, so an outer tool that locks can start an inner tool that locks. A
 shared GPU holder and the quiet lock's CLI command lower their own priority (`host.nice`); an exclusive holder, a
-measurement, never does. `with fsla_devtools.locks.clock.held():` holds the machine's clock lock the host declares: its
-first holder on the machine runs the lock command and its last runs the unlock, each holder a locked file under
-`host.lock_dir` holding its pid and boot, so one process exiting never unlocks the clock under another's session; the
-caller proves the lock with the device's own reading (`within`). Each step that needs a fixed clock takes it itself, on
-every platform, and no host keeps its clock locked between steps (Blake, 2026-11-29). A holder that died holding is
-found dead by the next count (its file unlocked), and where it held in this boot and no holder lives the unlock (the
-reset, `-rgc`) runs at once: every GPU lock's holder runs that check (`clock.reset_orphaned`), so no step runs on a
-clock a dead one left locked. On Linux `clock.json` is `sudo -n nvidia-smi -lgc F,F` and `sudo -n nvidia-smi -rgc`,
-which a platform's `gpu_clock_lock` grant allows ([GPU routing](#gpu-routing)); a lock the host refuses fails the step
-naming the rule.
+measurement, never does. `with fsla_devtools.locks.clock.held(mhz=None) as cfg:` holds the machine's clock lock through
+the host agent, at `mhz` or the card's default (`clock.levels`), and yields the level locked (`{"mhz", "ghz"}`), or None
+where the agent offers no clock lock (the host runs unlocked, which the caller states); the caller proves the lock with
+the device's own reading (`within`). Each step that needs a fixed clock takes it itself, on every platform, and no host
+keeps its clock locked between steps (Blake, 2026-11-29). The agent counts the holders: the first locks, a second at the
+same level joins, one at another level is refused while the clock is held, and the last one out resets it (`-rgc`) --
+also when the last holder's connection closes holding it, so no step runs on a clock a dead one left locked. A lock the
+host refuses fails the step naming why.
+
+## <a id="the-host-agent"></a>The host agent
+
+One host agent a machine (Blake, 2026-11-29), owned here (`fsla_devtools.agent`; the process is
+`fsla_devtools/agent/server.py`): a small process offering a fixed list of operations over a unix socket in
+`host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello` (its protocol, root or not,
+its offers), `gpu_lock {mode}` / `gpu_unlock`, `lock_clock {mhz}` / `unlock_clock`, `status`, `retire`. A new privileged
+operation is a new listed function, never a general shell, and nothing a config names is run. That socket is the one host
+input a sandboxed device test reaches besides the driver and the devices: this machine's sandbox mounts the agent's
+directory at itself (`host:/var/tmp/fsla-agent` in `bazel/hermetic.json`; Bazel 9.3.1 mounts a pair writable, so it is
+the directory's owner that keeps a test from writing it: root's, 0755, under the sudoers rule), and a box's action
+container mounts it read-only; no lock directory is mounted.
+
+**Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU hold and drops its
+clock hold; the last clock holder's end resets the clock at once. An agent that dies holding the clock leaves its mark
+(`clock.locked` in its directory), and the next agent resets the clock before it serves.
+
+**The clock backends**, a fixed list the agent picks at its start: `nvidia-smi` (Linux, as root: `nvidia-smi -lgc M,M`,
+`nvidia-smi -rgc`); `windows-task` (WSL, whose driver refuses a lock from Linux: the elevated scheduled tasks
+`gpu-lock`/`gpu-unlock` fsla's `bazel run //:clock -- --mhz N` registers, which lock at the one level the task's launcher
+names, so a step asking another is refused naming the re-registration); none (the agent then offers no `lock_clock`).
+The level a step asks none for is its card's default, `clock.levels` by the model nvidia-smi names (handed to the agent
+as `--level`: the RTX 3080 Ti at 1665 MHz, the H100 SXM at 1980 MHz). **A platform grants `gpu_clock_lock` exactly when
+its machine's agent offers `lock_clock`**: this machine's own (`local`) from the running agent's offer (never
+`host.device_grants`, which refuses it), a box's from what its agent offered when its start read it (`bazel --gpu
+start`, `gpu.clock_offered`); Modal has no agent and withholds it.
+
+**On a desk** the front door starts the agent on demand before every command on a machine with a device (`host.devices`)
+and holds a connection to it for the command's whole run -- the Bazel it execs inherits the descriptor -- so the agent
+idles out only between commands (`host.agent_idle_secs` with no connection). It starts as root through one sudoers rule
+naming only its installed copy, `/usr/local/sbin/fsla-host-agent` (a root-owned copy of `server.py`, so no file the user
+can write runs as root; under sudo it serves `/var/tmp/fsla-agent` alone, a directory root makes and refuses where another user
+made it, its socket the sudo user's with mode 0600, a peer of another user refused); without the rule it runs as the user
+from this checkout, offering the GPU lock and the clock lock where its backend needs no root (WSL's tasks).
+
+```sh
+bazel --agent status   # the running agent: root or not, its offers, its holds
+bazel --agent start    # start it where none answers (any bazel command does)
+bazel --agent stop     # retire it, where nothing is held
+bazel --agent rule     # the sudoers rule and the install, which the machine's owner runs once as root
+```
+
+The machine check's row is `fsla_devtools.agent.checks()` (a repository's `bazel run //:check`): on a machine with a
+device, the agent answers (started where none does), what it offers, whether its installed root copy is this
+checkout's agent, and a card the agent offers the clock lock for with no default level.
+
+**On a box** it is a system service of the prepared image (`fsla-host-agent.service`, root, never idling out:
+[GPU boxes](#gpu-boxes)), where a box's platforms grant the clock lock. Its `fsla-host-agent offers` prints the running
+agent's hello.
 
 ## The build graph
 
@@ -506,7 +565,9 @@ byte, and `stub_test(name, stub = "bazel/bazel")` in its gate fails a copy that 
 It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
-and every command that reads repositories builds the bundles it needs first ([above](#bundles)). `bazel --commit-gate`
+and every command that reads repositories builds the bundles it needs first ([above](#bundles)). On a machine with a
+device it starts the host agent where none answers and holds a connection to it for the command
+([the host agent](#the-host-agent)); `bazel --agent status|start|stop|rule` is the agent's tool. `bazel --commit-gate`
 is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([below](#the-bootstrap)).
 
 **The environment extension** (`bazel/extensions.bzl`). Its tags make the repositories a graph runs on:
@@ -926,10 +987,10 @@ A need is a constraint value of `//platforms` (`bazel/private/build/gpu.bzl`'s `
 `sm_90a`, `sm_100a`; one a target, so a tier wanted on two is two targets), a device of any architecture (`gpu_device`,
 which every platform with an architecture has: this repository's `//:device_tests`, a check of a device's own tooling,
 runs on whichever platform has one first) or a capability granted (`gpu_counters`,
-the profiler reads the counters; `gpu_clock_lock`, a step there may lock the SM clock -- a sudoers rule allowing exactly
-`nvidia-smi -lgc *` and `nvidia-smi -rgc`, never a clock held locked, since each step that needs a fixed clock locks and
-unlocks it itself through the counted lock (`fsla_devtools.locks.clock`: the first holder locks, the last one out
-resets, a dead holder's clock is reset before the next GPU holder runs); `gpu_exclusive`, one action at a time on the
+the profiler reads the counters; `gpu_clock_lock`, a step there may lock the SM clock -- granted exactly when the
+machine's host agent offers its clock lock ([the host agent](#the-host-agent)), never a clock held locked, since each
+step that needs a fixed clock locks and unlocks it itself through the agent's counted lock (`fsla_devtools.locks.clock`:
+the first holder locks, the last one out resets, a dead holder's clock is reset at once); `gpu_exclusive`, one action at a time on the
 device). A need may need another (gpu.bzl's `REQUIRES`): `gpu_clock_lock` needs `gpu_exclusive`, since the clock a step
 locks is every action's on its device, and a test declaring the lock without exclusivity is refused at its loading. The needs constrain the test's `test` exec group, which runs its test action (Bazel 9.3.1
 runs a test's action on that group, never on the target's default one), and the backend toolchain resolved there gives
@@ -951,10 +1012,13 @@ and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space librar
 `/usr/lib/x86_64-linux-gnu` named for the version `host.devices` gives (`libcuda.so.<driver>`,
 `libnvidia-<part>.so.<driver>`) and the links naming them -- each onto an empty placeholder of the same name the front
 door makes in `/var/tmp/fsla-driver` (Bazel 9.3.1 mounts only onto a path the machine has, and a file mounted at its own
-path in the shell layer's copy of the loader's directory fails, "Invalid cross-device link"); and the lock directory
-(`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where a device test takes the machine's GPU lock itself and a
-CPU tier's shards the quiet lock, beside every other holder (a measurement holding one exclusively keeps it waiting).
-Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
+path in the shell layer's copy of the loader's directory fails, "Invalid cross-device link") and the host agent's
+directory (`host.agent_dir`, `/var/tmp/fsla-agent`) at itself, whose socket is the one way a device test takes the
+machine's GPU lock and clock lock beside every other holder (a measurement holding it exclusively keeps it waiting;
+no writable path is added for it: the agent's directory, root's under the sudoers rule, is not a test's to write); and
+the lock directory (`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where a CPU tier's shards take the quiet
+lock beside every other holder (and, during the host agent's migration, a GPU holder the file lock a checkout before it
+takes). Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
 `LD_LIBRARY_PATH` (the driver's library directory in the sandbox) and its dev config (the locks' keys of this machine's
 config, `LOCK_KEYS`, an input: a changed lock setting reruns its tests). The mounts are no part of any action's key
 (the workspace rc's mount set is, [the shell layer](#the-shell-layer)): a device test here is keyed on its platform's
@@ -1071,12 +1135,14 @@ not yet placed).
 **The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
 FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
 (`fsla-box-action`, the worker's entrypoint: the action's directory at its own path, its environment, the GPU's
-libraries and devices mounted read-only by the runtime, no network, the machine's lock directory at its own path so
-its actions count one clock lock and one GPU lock), the pinned NativeLink, the worker's unit, and what its platforms
+libraries and devices mounted read-only by the runtime, no network, the host agent's directory at its own path,
+read-only, its socket the clock lock its steps take), the pinned NativeLink, the worker's unit, and what its platforms
 grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`) and
-a sudoers rule allowing the worker's user exactly `nvidia-smi -lgc *` and `nvidia-smi -rgc` (`gpu_clock_lock`,
-`/etc/sudoers.d/fsla-box-clock`, checked by `visudo`). Nothing locks the clock at boot: a box an earlier recipe
-prepared (the boot guard `fsla-box-clock.service`) has it removed and its clock reset. No action gets another
+the host agent as a system service (`gpu_clock_lock`: `/usr/local/sbin/fsla-host-agent`, `fsla-host-agent.service`,
+root, offering the clock lock at the card's default level; [the host agent](#the-host-agent)), whose offer the box's
+start reads and records, so its platforms grant the clock lock exactly when it offers it. Nothing locks the clock at
+boot: a box an earlier recipe prepared has its boot guard (`fsla-box-clock.service`) and its sudoers rule for the clock
+(`/etc/sudoers.d/fsla-box-clock`) removed and its clock reset. No action gets another
 privilege: an action's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
 profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=`, `apparmor=` or `systempaths=unconfined`: a seccomp
 profile (`/etc/fsla-box/seccomp.json`: docker's default, moby/profiles `box_seccomp_default.json`, with exactly `clone`,
