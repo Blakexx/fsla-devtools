@@ -1,10 +1,10 @@
-"""AN INSTRUMENT: a tool's JSON over the files it reads (`instrument`, `fsla_devtools.instrument`) -- an action, a device
-action (`run_instrument`'s `device`: routed by needs, as a device test is), or, over the devices' identity, what its
-store or test target runs.
+"""AN INSTRUMENT: a tool's JSON over the files it reads (`instrument`, `fsla_devtools.instrument`) -- an action, or a
+device action (`instrument(needs = ...)`, `run_instrument`'s `device`: routed by its needs, as a device test is); either
+way its JSON is a build output, which a gate reads and a store target records.
 """
 
 load(":common.bzl", "VENV_ATTR", "environment", "label_owner", "repository_name")
-load(":device.bzl", "DEVICE")
+load(":device.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_routing")
 
 InstrumentInfo = provider(
     doc = "An instrument: the tool, its arguments and the files it reads, and its output where a build makes it.",
@@ -13,8 +13,8 @@ InstrumentInfo = provider(
         "args": "its arguments, before `--json OUT`",
         "files": "every file it reads, laid out in its tree at its own path (`tree_path`)",
         "placed": "(path in the tree, file) of every file it reads at another path: a verdict's sides' runfiles",
-        "inputs": "what its output depends on: (label, its files) for the tool, each of `data` and the devices' identity",
-        "output": "the JSON a build makes; None for an instrument on the device, which its store target runs",
+        "inputs": "what its output depends on: (label, its files) for the tool, each of `data` and the environment",
+        "output": "the JSON the build makes",
         "name": "the output's name",
     },
 )
@@ -30,24 +30,15 @@ def tree_path(f):
 def tree_entry(f):
     return [tree_path(f), f.path]
 
-def run_instrument(ctx, tool, args, files, placed, inputs, devices, device = None):
-    """An instrument's providers: on the device (`devices`, its identity), what its store target or test runs; else the
-    action that runs it -- a DEVICE ACTION where `device` is the platform's backend (`device_backend`): in the `device`
-    exec group, with its environment and config, the tool seeing the device."""
+def run_instrument(ctx, tool, args, files, placed, inputs, device = None):
+    """An instrument's providers and the action that runs it -- a DEVICE ACTION where `device` is the platform's backend
+    (`device_backend`): in the `device` exec group, with its environment and config, the tool seeing the device."""
     name = ctx.label.name + ".json"
     #: the environment it runs on: its key is an input of the output
     env = environment(ctx)
     inputs = inputs + [(label_owner(ctx.attr.venv.label), depset([env.key]))]
-    if devices:
-        inputs = inputs + [(label_owner(devices.label), devices.files)]
 
-        #: named as the action's output would be, by its path in the tree
-        repo = repository_name(ctx.label.workspace_name)
-        where = (["external", repo] if repo else []) + [ctx.label.package, name]
-        return [DefaultInfo(), InstrumentInfo(tool = tree_path(tool), args = args, files = files, placed = placed,
-                                              inputs = inputs, output = None, name = "/".join([w for w in where if w]))]
-
-    #: an instrument without a device is an action: its tree laid out, the tool run in it, its JSON the output
+    #: its tree laid out, the tool run in it, its JSON the output
     listing = ctx.actions.args()
     listing.set_param_file_format("multiline")
     listing.add_all(files, map_each = tree_entry)
@@ -83,20 +74,37 @@ def _instrument_impl(ctx):
     targets = [ctx.attr.tool] + ctx.attr.data
     args = [ctx.expand_location(a, targets) for a in ctx.attr.arguments]
     return run_instrument(ctx, ctx.file.tool, args, depset([ctx.file.tool] + ctx.files.data), [],
-                       [(label_owner(t.label), t.files) for t in targets], ctx.attr.devices)
+                          [(label_owner(t.label), t.files) for t in targets],
+                          device_backend(ctx) if hasattr(ctx.attr, "needs") else None)
 
-instrument = rule(
+_ATTRS = {
+    "tool": attr.label(mandatory = True, allow_single_file = [".py"], doc = "the tool, run as `TOOL ARGS... --json " +
+                                                                           "OUT` on the environment's interpreter"),
+    "arguments": attr.string_list(doc = "its arguments, `$(rootpath ...)` of `tool` and `data` expanded to the tree's " +
+                                        "paths"),
+    "data": attr.label_list(allow_files = True, doc = "the files it reads, laid out at their paths in its tree"),
+    "venv": VENV_ATTR,
+}
+
+_DOC = ("A tool's JSON over the files it reads, a build output: an action, or on the device a device action. A tool " +
+        "that cannot run writes `{\"refused\": WHY}` and exits 0; one that fails fails.")
+
+_instrument = rule(implementation = _instrument_impl, attrs = _ATTRS, doc = _DOC)
+
+#: AN INSTRUMENT ON THE DEVICE: the backend toolchain resolved in its `device` exec group, which runs its action; its
+#: needs the constraints that group's platform satisfies
+_instrument_device = rule(
     implementation = _instrument_impl,
-    attrs = {
-        "tool": attr.label(mandatory = True, allow_single_file = [".py"], doc = "the tool, run as `TOOL ARGS... --json " +
-                                                                               "OUT` on the environment's interpreter"),
-        "arguments": attr.string_list(doc = "its arguments, `$(rootpath ...)` of `tool` and `data` expanded to the tree's " +
-                                            "paths"),
-        "data": attr.label_list(allow_files = True, doc = "the files it reads, laid out at their paths in its tree"),
-        "devices": attr.label(allow_single_file = True, doc = "an instrument on the device: the devices' identity, an " +
-                                                              "input of its record; its store target runs it"),
-        "venv": VENV_ATTR,
-    },
-    doc = "A tool's JSON over the files it reads: a build output, or, on the device, what its store target runs. A tool " +
-          "that cannot run writes `{\"refused\": WHY}` and exits 0; one that fails fails.",
+    attrs = _ATTRS | {"needs": attr.string_list(doc = "what the tool needs of its platform (gpu.bzl's `NEEDS`)")},
+    exec_groups = DEVICE_EXEC_GROUPS,
+    doc = _DOC,
 )
+
+def instrument(name, needs = [], timeout_s = 1800, **kwargs):
+    """AN INSTRUMENT: a tool's JSON over the files it reads. One on the device declares its `needs` (gpu.bzl's `NEEDS`)
+    and states its `timeout_s`, and is routed as a device test is (device.bzl), its output keyed on the platform it ran
+    on; a machine none of whose platforms serves them refuses it by name."""
+    if needs:
+        _instrument_device(name = name, needs = needs, **(device_routing(name, needs, timeout_s) | kwargs))
+    else:
+        _instrument(name = name, **kwargs)

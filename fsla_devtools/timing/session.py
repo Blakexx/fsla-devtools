@@ -4,8 +4,8 @@
     bazel run //measure:null_<group>_<arms>  # a null gate (fsla-bench declares them)
     bazel run //measure:memory               # a memory pass
     python -m fsla_devtools.timing.session --runfiles DIR --manifest PATH [...]   # what the target's launcher runs
-    bazel run //measure:session_entmax.store        # a device session (`device_session`): built on the platform its
-                                                    # needs route it to, stored here (`--action DIR`, `--store-from DIR`)
+    bazel build //measure:session_entmax.store      # a device session (`device_session`): measured on the platform its
+                                                    # needs route it to (`--action DIR`), stored by the store step
 
 `bazel/defs.bzl`'s `interleaved_timing` builds everything a session needs -- each entry's BUNDLE (its code, its
 library, its build's facts, its stamped commit), each cell's description, and the session's manifest -- and its launcher
@@ -32,8 +32,9 @@ nothing; samples already taken stay in the scratch directory, named.
 A DEVICE SESSION (`device_session`, bazel/private/build/session.bzl) runs this program as a build action routed by its
 needs (`--action DIR`): only where the platform holds the device (`HELD`, an executor's), taking none of this machine's
 locks -- on this machine's own platform the build holds the quiet lock shared, which a session takes exclusive, so it is
-refused there and the session runs as itself -- and it writes its output and its sample (`SAMPLE`: the label, semantics,
-provenance and run) into DIR, the action's output; the target's run stores that sample here (`--store-from DIR`), once.
+refused there and the session runs as itself -- and it writes its output and its sample directory into DIR, the
+action's output (`fsla_devtools.results.store_step`'s `sample.json`: the label, semantics, provenance and run, a timing);
+the target's store step stores it, once.
 
 THE NULL GATE (`interleaved_timing(null_gate = True)`, manifest `mode` `null`, stored at its own label) is the same
 session with every member set up TWICE, each copy in a worker of its own (`<owner>#a`, `<owner>#b`): per entry and
@@ -49,6 +50,7 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import random
 import shutil
 import subprocess
@@ -154,8 +156,6 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
 #: THE MARK a device action's platform sets where it holds the device for the action (`bazel/private/build/device.bzl`'s
 #: `HELD`): an executor's, whose resources admit the action alone where it is exclusive
 HELD = "FSLA_GPU_LOCK_HELD"
-#: a session's sample beside its output, written by a device action and stored by its run target (`--store-from`)
-SAMPLE = "sample.json"
 
 
 @contextlib.contextmanager
@@ -396,14 +396,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-store", action="store_true", help="measure and keep the output, store nothing")
     ap.add_argument("--store-root", help="the store's records directory (default: the store's own)")
     ap.add_argument("--action", metavar="DIR", help="run as a device action (a session's `.store` target's build): "
-                    "measure where the platform holds the device, write the output and its sample into DIR, store "
-                    "nothing")
-    ap.add_argument("--store-from", metavar="DIR", help="store the sample a device action wrote into DIR")
+                    "measure where the platform holds the device, write the output and its sample directory into DIR, "
+                    "store nothing")
     a = ap.parse_args(argv)
-    if a.store_from:
-        return store_from(Path(a.store_from), a.store_root)
     if not (a.runfiles and a.manifest):
-        ap.error("a session names its --runfiles and its --manifest (or --store-from DIR)")
+        ap.error("a session names its --runfiles and its --manifest")
     runfiles = Path(a.runfiles).absolute()
     manifest = _read(runfiles, a.manifest)
     run = run_id()
@@ -440,10 +437,12 @@ def main(argv: list[str]) -> int:
               f" ({out['clock']['before']} -> {out['clock']['after']} GHz)")
         summary = {"members": statuses, "samples": len(out["samples"]), **({"null": out["null"]} if "null" in out else {})}
     if a.action:
-        (scratch / SAMPLE).write_text(json.dumps({"label": manifest["label"], "file": name, "semantics": semantics,
-                                                  "provenance": provenance, "run": run, "summary": summary},
-                                                 sort_keys=True))
-        print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's run")
+        from fsla_devtools.results.store_step import write_sample
+
+        #: the host it ran on is the platform's, never the machine that stores it
+        write_sample(scratch, label=manifest["label"], semantics=semantics, output=name, run=run, timing=True,
+                     provenance={"host": platform.node(), **provenance}, extra={"summary": summary})
+        print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's store step")
         return 0
     if a.no_store:
         print(f"not stored: {scratch / name}")
@@ -454,24 +453,9 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-def store_from(directory: Path, root: str | None) -> int:
-    """Store the sample a device action wrote (`--action`): at its session's label, unless the label holds it."""
-    sample = json.loads((directory / SAMPLE).read_text())
-    from fsla_devtools.results import Store
-
-    store = Store(sample["label"], root)
-    if any(s["run"] == sample["run"] for s in store.samples()):
-        print(f"already stored: {sample['label']} sample {sample['run']}")
-        return 0
-    stored = _store(sample["label"], root, sample["semantics"], directory / sample["file"], sample["provenance"],
-                    sample["run"], sample["summary"])
-    print(f"stored: {sample['label']} sample {stored['run']}")
-    return 0
-
-
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["HELD", "Member", "Refused", "SAMPLE", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave",
-           "machine_locks", "measure", "memory", "null_gate", "run_id", "seed_of", "store_from"]
+__all__ = ["HELD", "Member", "Refused", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave",
+           "machine_locks", "measure", "memory", "null_gate", "run_id", "seed_of"]

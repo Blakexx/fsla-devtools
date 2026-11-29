@@ -13,7 +13,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.diff` | the diff: two sides over the same cells, each produced in its own bundle (`side`), compared under one rule (bit-identity, the per-slot clause rule, support equality) by a verdict (`verdict`), with a claim a gate can fail on -- a difference expected or refused |
 | `fsla_devtools.results` | the results store's code: one file a sample under its producing target's label, every sample kept, in the data repository (fsla-results); its index and views, the verdict (whether a candidate's timing is a regression against a reference timed in the same sessions) and the dashboard |
 | `fsla_devtools.instrument` | an instrument run: a tool over the files it reads, laid out as a tree of copies, its JSON (or its refusal) the output; what the `instrument` rule's action runs, and a store target's run for an instrument on the device |
-| `fsla_devtools.record` | the record of a build output: the program a `results_store` run target starts, storing each output file unless its record already holds it |
+| `fsla_devtools.record` | the record of a build output: the action of a `results_store` target that writes each output file as a sample directory, which its store step stores unless the store already holds it |
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
@@ -130,6 +130,10 @@ bazel run //measure:session_entmax -- --no-store       # measure, keep session.j
 bazel run //measure:session_entmax -- --store-root DIR --scratch DIR
 ```
 
+A session run so, on this machine's own platform, is THE ONE WRITER OF THE STORE OUTSIDE THE [STORE STEP](#the-store-step):
+it takes the quiet lock exclusive, which every build holds shared, so here it cannot be an action and stores from its
+run; a [device session](#device-sessions) is measured by an action and stored by the store step.
+
 The program takes the GPU lock exclusive, then the quiet lock exclusive (no build beside it), then the machine's clock lock (the
 host agent's, at the card's default level), and lowers no
 priority; refuses a host whose agent offers no clock lock unless the claim is `unlocked`, and a locked host's
@@ -156,19 +160,21 @@ and what it holds outside the allocator, stored at its own label.
 <a id="device-sessions"></a>A DEVICE SESSION is `device_session(name, session, needs, venv)`: a session (any of the
 three) run as a [device action](#device-actions) on the first platform its `needs` route it to -- the measurements'
 needs (Blake, 2026-11-29): a timing session, its null gate and a memory pass `[arch, "gpu_exclusive"]`, an ncu count
-`gpu_counters` beside them, a clock-locked step `gpu_clock_lock` -- and stored by its run:
+`gpu_counters` beside them, a clock-locked step `gpu_clock_lock` -- and stored by the [store step](#the-store-step):
 
 ```bash
-bazel build //measure:session_entmax.store    # measure on the platform the needs route it to (cached for its inputs)
-bazel run //measure:session_entmax.store      # that, then store its sample at @fsla//measure:session_entmax, once
+bazel build //measure:session_entmax.store    # measure on the platform the needs route it to (cached for its inputs),
+                                              # then store its sample at @fsla//measure:session_entmax, once
 ```
 
 The action runs the session program with `--action DIR`: only where the platform holds the device for it (an
 executor's, whose resources admit it alone where it is exclusive: the program takes none of this machine's locks, since
 a box running one action has no build beside it); on this machine's own platform it is refused, since the build holds
 the quiet lock shared that a session takes exclusive, and the session runs as itself (`bazel run //measure:session_entmax`).
-It writes its output and `sample.json` (the label, semantics, provenance and run) into DIR; the run stores that sample
-(`--store-from DIR`), and a second run stores nothing.
+It writes its output and its SAMPLE DIRECTORY's `sample.json` (the label, semantics, provenance -- the host it ran on
+among it -- and run, a timing) into DIR, an ordinary output; the target's store step stores that sample, and a second
+build stores nothing (the store holds its run). The target is `manual` and is compatible only where the machine serves
+its needs and mounts a store.
 
 ## <a id="bundles"></a>Bundles: another commit in the same session
 
@@ -237,28 +243,51 @@ own path finds the tree and never the checkout the files link into, and runs the
 path. A tool that cannot run on what it was handed writes `{"refused": WHY}` and exits 0: the refusal is its output and
 stops nothing else. A tool that fails, or exits 0 without its JSON, fails. Without a device an instrument is an action
 (the environment's launcher its tool), its JSON a build output; it sees no device
-and no machine's home. ON THE DEVICE (`devices`, the devices' identity, which keys its record) it is never an action: a
-build holds the quiet lock, and the GPU taken under it deadlocks against a measurement, which takes the GPU first, so
-it runs in the run phase of the store target that records it, in the run's environment, taking the machine's locks
-itself.
+and no machine's home. ON THE DEVICE (`instrument(needs = [...], timeout_s = ...)`) it is a [device
+action](#device-actions), routed by its needs as a device test is, its JSON a build output keyed on the platform it ran
+on: the tool sees the device through its platform's backend (its environment and dev config), never through an identity
+file of this machine's devices.
 
 **A BUILD OUTPUT'S RECORD** (`results_store`): `src` (any target's files, or an instrument), its `workspace` (its samples
 are stored at the store target's own label), and `inputs` (what the output depends on beyond an instrument's own). The build writes `<name>.record.json`: the source's
 label, each output file, the CONTENT DIGEST of every input (each of its files by its path and its bytes' digest) and the
-workspace's stamp, refusing a workspace that stamps no commit. `bazel run` starts `fsla_devtools.record`, which stores
-each file as one sample at the store target's label -- its SEMANTICS the source, the file's name, the inputs' digests
-and an instrument's arguments; its PROVENANCE the run and the stamped commit -- and ASKS THE STORE first
-(`Store.put(..., unless_stored=True)`): when a sample of that key already holds this outcome nothing is stored, so a second run over the same build stores nothing into
-whichever store it is pointed at. An instrument's refusal is a failed sample, `refused: WHY`. A record names another
-repository by its own name (`@warpline`, `@host_gpu`), never the canonical name Bazel derives, which moves with Bazel's
-release and the module graph.
+workspace's stamp, refusing a workspace that stamps no commit. `fsla_devtools.record` (an action) writes each file as a
+sample directory -- its SEMANTICS the source, the file's name, the inputs' digests and an instrument's arguments; its
+PROVENANCE the stamped commit -- and the target's [store step](#the-store-step) stores each at the store target's label,
+ASKING THE STORE first (`Store.put(..., unless_stored=True)`): when a sample of that key already holds this outcome
+nothing is stored, so a second build stores nothing into whichever store the machine mounts. An instrument's refusal is
+a failed sample, `refused: WHY`. A record names another repository by its own name (`@warpline`), never the canonical
+name Bazel derives, which moves with Bazel's release and the module graph.
 
 ```bash
-bazel run //measure:store_static_manifest                  # record each static manifest, or nothing if held
-bazel run //measure:store_oracle_tier                      # run the oracle tier on the device, then record it
-bazel run //measure:store_oracle_tier -- --no-store        # run it, keep its JSON in the scratch, store nothing
-bazel run //measure:store_static_manifest -- --store-root DIR
+bazel build //measure:store_static_manifest     # record each static manifest, or nothing where the store holds it
+bazel build //measure:store_oracle_tier         # run the oracle tier on the platform its needs route it to, record it
+bazel build //measure:oracle_tier               # the output alone, stored nowhere
 ```
+
+<a id="the-store-step"></a>**THE STORE STEP** (`bazel/private/build/store.bzl`, `fsla_devtools/results/store_step.py`) is
+the one action that writes into the store, and the machine's sandbox is all it runs in: every tool that stores -- a
+build output's record, a device session, a lab's run -- MEASURES in an action of its own, which writes a SAMPLE
+DIRECTORY as its output (`sample.json`: the label, semantics, provenance, run, the output's file or the error, its
+parts, `timing`, `unless_stored`; `write_sample`), and the store step reads those directories and puts each
+at its label in the store's records. Its only host input is THE RESULTS MOUNT: the records directory of the checkout the
+dev config's `store.root` names, which this machine's sandbox mounts at the fixed path `/var/tmp/fsla-results/records`,
+writable, where the dev config names a store (`fsla_devtools.graph.platforms.results_mount`; a `host:` entry of
+`bazel/hermetic.json`'s `mounts` with why). It runs in the `store` exec group (`STORE_EXEC_GROUPS`), whose constraint
+`//platforms:results_mounted` only this machine's own platform carries while the records are mounted, so it resolves
+there and nowhere else -- never the remote executor, never outside the sandbox, that platform's strategies being
+linux-sandbox's alone. It is kept from the disk and remote caches (`no-cache`, an `opt_outs` entry of
+`bazel/hermetic.json`) and keyed on THE STORE'S IDENTITY (`STORE_ATTRS`: `@host_platforms//:results/store.json`, the
+records mounted and their checkout's HEAD, which the front door writes and hands every store step through the flag
+`//platforms:results_store`), since `no-cache` does not reach Bazel's local action cache (2026-11-29: a second build of a
+store target hit it): a machine pointed at another store, or a store whose checkout moved, runs its store steps again,
+and the store says what it already holds (a sample's run, or with `unless_stored` its outcome). A store target (`results_store`, `device_session`, `store_samples` over any
+targets' sample directories) is `manual` -- a pattern never writes into the store -- and compatible only while the
+front door sets `//platforms:results_served` (it does with the mount); a machine with no store refuses one by
+`//platforms:no_results_mount_here`. A rule of a workspace's own stores through `store_action(ctx, [sample_dirs])` in
+a rule with `STORE_EXEC_GROUPS` and `STORE_ATTRS`, its macro passing `store_routing(kwargs)`. The mount is the Bazel server's, so every
+sandboxed action of the machine sees the directory; the store step alone is routed to write it, and nothing reads it
+as an input. Pointing a machine at another store (a scratch copy of fsla-results) is a dev config change, `store.root`.
 
 ## <a id="the-diff"></a>The diff
 
@@ -578,7 +607,7 @@ is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([
 | `python` | a Python environment by label, built in the graph: `:venv` is `py_environment` (`bazel/private/python/environment.bzl`), the interpreter's binary and standard library, every wheel of the lock (`requirements`: the workspace's `pip.parse` hub's `requirements.bzl`, rules_python's wheel repositories, one a wheel, fetched by Bazel's downloader against the lock's hashes and held once in the shared repository cache; omitted for a lock that holds no package, an environment of the standard library and `fsla_devtools` alone), the source packages pinned by commit (`packages`: an `http_archive`'s filegroup) and this module's `fsla_devtools` (`devtools`, linked file by file into the environment's repository), composed as RUNFILES: one link a file in a tree of real directories (`<name>.venv/`: `bin/python3`, `pyvenv.cfg`, `lib/python3.X/site-packages/`, the wheels' scripts in `bin/`), so a wheel's `$ORIGIN/../../nvidia/...` resolves inside the tree as in one installed site-packages (a tree of directory links would climb out of it, item 3's probe) and nothing is copied or lives outside Bazel. A test or a run takes the environment's runfiles; an action runs its launcher (the target's executable, `$0.runfiles/<root>/bin/python3`) as a tool, whose runfiles Bazel stages beside it in a sandbox and on an executor; its key (`<name>.key`: the lock's digest, the wheel repositories by name, the packages' files' digests) is an input of every record made on it. THE SHARED HUB: a workspace's own lock's hub is named `fsla_pypi` (`pip.parse(hub_name = "fsla_pypi")`; `python_env.bzl`'s `SHARED_HUB`, the tag refuses another name): rules_python keys a wheel's repository on a definition that names its hub and otherwise only the wheel, so a wheel that fsla's, fsla-devtools' and the bench's locks each hold is one extracted repository in the machine's repo contents cache; a hub of another lock (a bundle's, another stack's) is `own_hub = True`, its wheels extracted under its own name. uv compiles the lock (`lock_update`) and builds nothing. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`, `PyEnvironmentInfo`): a script finds it beside its runfiles' workspace directory (`venv_line`), an action runs its launcher, a description carries its mark's runfiles path (`<root>/pyvenv.cfg`, `fsla_devtools.timing.interpreter`) -- so no command, script or output names a machine path |
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
-| `host_gpu` | the machine's devices' identity, which the instruments on the device are keyed on (a device test, a device session and a device diff are keyed on its platform: [GPU routing](#gpu-routing)), written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
+| `host_gpu` | the machine's devices' identity (a device test, a device session, a device instrument and a device diff are keyed on their platform instead: [GPU routing](#gpu-routing)), written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
 | `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
@@ -615,7 +644,7 @@ commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the herm
 `--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why, and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
 `no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
 `kind:<rule>`; an action's own `execution_requirements` opt-out (`no-sandbox`, `no-remote-exec`, `no-cache`, ...), which the aspect
-cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>`. The machine's device is the one host
+cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>` (another repository's file by its own name, `file:@<repository>//<path>`, so this module's allowlist names its own files alike in every workspace: the store step's `no-cache`, `file:@fsla_devtools//bazel/private/build/store.bzl`). The machine's device is the one host
 input the front door adds, on a machine whose `host.devices` names one and only where a `host:` entry of this module's
 `mounts` names each mount (a pattern, `host:<source>[:<target>]`, a target ending `/` a directory of names): [the local
 sandbox](#the-local-sandbox). A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
@@ -665,7 +694,7 @@ host toolchain's RPMs, every environment). This module's Starlark is laid out so
 | `bazel/defs.bzl` | every build rule, macro and provider, re-exported: the one file a workspace loads them from; it defines nothing |
 | `bazel/extensions.bzl` | the environment extension and its tags, loading each tag's repository rule |
 | `bazel/private/repo/<rule>.bzl` | one repository rule a file (`python_env`, `pinned`, `host_gpu`, `cuda_toolkit`, `tree`, `data`, `cells`, `docrefs`, `hermetic_code`, `host_toolchain`, `bundle`), each loading only `common.bzl` beside it (a BUILD file's text, a tag's name, the interpreter attribute) |
-| `bazel/private/build/<family>.bzl` | one build-rule family a file: `common.bzl` (the environment by label, the store's naming), `tree`, `checkout`, `tool`, `tier`, `bazel_version`, `hermetic`, `layout`, `cell`, `timing`, `session`, `instrument`, `diff`, `results` |
+| `bazel/private/build/<family>.bzl` | one build-rule family a file: `common.bzl` (the environment by label, the store's naming), `tree`, `checkout`, `tool`, `tier`, `bazel_version`, `hermetic`, `layout`, `cell`, `timing`, `session`, `instrument`, `diff`, `results`, `store` (the store step), `device` (a device action), `gpu` (the routing vocabulary), `stub` |
 | `bazel/private/python/interpreter.bzl` | the interpreter an action runs and `python_inputs` |
 
 Every workspace's gate holds the layout lint over its tree, `starlark_layout_test(name = "starlark_layout", venv = VENV)`
@@ -706,8 +735,9 @@ index as a build output (`results_index`), a data repository's.
 entry in it (`timing_entry`), an interleaved session over entries or its null gate that `bazel run` measures and stores
 (`interleaved_timing`) and a memory pass (`measure_memory`), [above](#timing); another workspace's entry
 (`exported_entry`, the `bundle` tag's), [above](#bundles); a diff side, verdict and gate (`diff_side`, `diff_verdict`,
-`diff_test`), [above](#the-diff); an instrument (`instrument`) and a build output's record that `bazel run` stores
-(`results_store`), [above](#instruments); and the workspace's stamp alone (`workspace_stamp`, `<name>.stamp.json`,
+`diff_test`), [above](#the-diff); an instrument (`instrument`) and a build output's record that `bazel build` stores
+(`results_store`), [above](#instruments); the store step over any targets' sample directories (`store_samples`, and
+`store_action` for a rule of a workspace's own), [above](#the-store-step); and the workspace's stamp alone (`workspace_stamp`, `<name>.stamp.json`,
 refusing a workspace that stamps no commit), the provenance of what a program run by `bazel run` measures and stores
 itself (fsla's lab).
 
@@ -1030,7 +1060,10 @@ machine's GPU lock and clock lock beside every other holder (a measurement holdi
 no writable path is added for it: the agent's directory, root's under the sudoers rule, is not a test's to write); and
 the lock directory (`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where a CPU tier's shards take the quiet
 lock beside every other holder (and, during the host agent's migration, a GPU holder the file lock a checkout before it
-takes). Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
+takes); and, where the dev config names a store, its records at `/var/tmp/fsla-results/records`, writable, which the
+[store step](#the-store-step) alone is routed to write (measured 2026-11-29, a genrule routed there: its sandbox held
+the shell layer, the execroot, the lock directory, the WSL driver and the records, written to; `/home` did not exist).
+Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
 `LD_LIBRARY_PATH` (the driver's library directory in the sandbox) and its dev config (the locks' keys of this machine's
 config, `LOCK_KEYS`, an input: a changed lock setting reruns its tests). The mounts are no part of any action's key
 (the workspace rc's mount set is, [the shell layer](#the-shell-layer)): a device test here is keyed on its platform's

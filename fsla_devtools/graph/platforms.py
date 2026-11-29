@@ -126,6 +126,22 @@ _DRIVER_LIBRARY = re.compile(r"lib(?:cuda|nvidia-[\w-]+)\.so(?:\.[\d.]+)?")
 #: names as its `LD_LIBRARY_PATH` (this machine's backend's environment), the driver store beside them (libcuda there
 #: opens the store's own; without it CUDA finds no driver) and the paravirtualized GPU's one device node
 WSL_DEVICE = "/dev/dxg"
+#: THE RESULTS MOUNT: the store's records (`store.root`'s `records/`, the data repository's checkout) at one fixed path in
+#: the sandbox, the same on every machine, which the store step writes (bazel/private/build/store.bzl's `RECORDS`): the
+#: one host directory a sandboxed action writes into. Bazel 9.3.1 mounts only onto a path the machine has, so the front
+#: door makes the empty directory there; it is writable in the sandbox, where `RESULTS_CONSTRAINT` routes the store step
+RESULTS_DIR = "/var/tmp/fsla-results"
+RESULTS_RECORDS = f"{RESULTS_DIR}/records"
+#: the constraint value this machine's platform carries while the records are mounted, and the flag that says so
+#: (`//platforms:results_served`), by which a store target is compatible
+RESULTS_CONSTRAINT = "results_mounted"
+RESULTS_FLAG = "results_served"
+#: THE STORE'S IDENTITY, an input of every store step (the label flag `//platforms:results_store` names the file in
+#: `@host_platforms`): the records directory mounted and its checkout's HEAD, so a step runs again where the machine
+#: points at another store or the store's checkout moved -- Bazel's local action cache keeps a `no-cache` action's result
+#: (2026-11-29: a second build of a store target hit it), and the mount is in no action's key
+RESULTS_IDENTITY = "results/store.json"
+RESULTS_IDENTITY_FLAG = "results_store"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -197,11 +213,13 @@ def grants_without_device(grants: list | None, found: list[dict]) -> str | None:
     return None
 
 
-def local(found: list[dict], grants: list[str] | None = None, offered: list[str] | None = None) -> dict:
+def local(found: list[dict], grants: list[str] | None = None, offered: list[str] | None = None,
+          results: bool = False) -> dict:
     """This machine's platform from its devices: their one architecture (none where it names no device, or a compute
     capability `ARCHS` lacks) and its grants, which are `host.device_grants` as the config declares them (`grants`
     stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without --
-    and `gpu_clock_lock` exactly when this machine's host agent offers `lock_clock` (`offered` stands in for its offer)."""
+    and `gpu_clock_lock` exactly when this machine's host agent offers `lock_clock` (`offered` stands in for its offer).
+    `results`: its sandbox mounts the store's records (`results_mount`), so it carries `RESULTS_CONSTRAINT`."""
     declared = config.machine("host.device_grants") if grants is None else grants
     why = grants_without_device(declared, found)
     if why:
@@ -219,7 +237,7 @@ def local(found: list[dict], grants: list[str] | None = None, offered: list[str]
     if found and "lock_clock" in offered:
         own_grants.append(AGENT_GRANT)
     own = {"name": LOCAL, "arch": ARCHS.get(cap) if cap else None, "cap": cap,
-           "grants": own_grants, "backend": "local"}
+           "grants": own_grants, "backend": "local", "results": results}
     return own | {"exec_properties": _keyed(own, {DEVICES_PROPERTY: devices.encoded(found)} if found else {})}
 
 
@@ -312,7 +330,7 @@ def unserved_hint(output: str) -> str | None:
 def _platform(p: dict) -> str:
     values = ([f'"{MODULE}:{p["arch"]}"', f'"{MODULE}:{DEVICE_NEED}"'] if p["arch"] else []) + [
         f'"{MODULE}:{g}"' for g in p["grants"]] + [
-        f'"{MODULE}:backend_{p["backend"]}"']
+        f'"{MODULE}:backend_{p["backend"]}"'] + ([f'"{MODULE}:{RESULTS_CONSTRAINT}"'] if p.get("results") else [])
     props = "".join(f"        {json.dumps(k)}: {json.dumps(v)},\n" for k, v in sorted(p["exec_properties"].items()))
     return (f'platform(\n    name = "{p["name"]}",\n    constraint_values = [\n'
             + "".join(f"        {v},\n" for v in values) + "    ],\n"
@@ -337,6 +355,8 @@ def build_file(own: dict, remotes: list[dict], library_dir: str | None = None) -
             + 'load("@fsla_devtools//bazel/private/build:gpu.bzl", "gpu_backend")\n\n'
             + 'package(default_visibility = ["//visibility:public"])\n\n'
             + _local_backend(library_dir)
+            #: the store's identity (`RESULTS_IDENTITY`), which a label flag names from another package
+            + (f'exports_files(["{RESULTS_IDENTITY}"])\n\n' if own.get("results") else "")
             + "\n".join(_platform(p) for p in [own, *remotes]))
 
 
@@ -390,9 +410,37 @@ def declared(pair: tuple[str, str], mounts: dict[str, str]) -> bool:
     return False
 
 
+def results_mount(host: Path = Path("/")) -> tuple[str, str] | None:
+    """THE RESULTS MOUNT, (source, target): the records directory of the store's checkout (`store.root`'s `records/`) at
+    `RESULTS_RECORDS`, or None where the dev config names no store or its checkout has no `records/` -- then nothing of
+    the store is in the sandbox, and no platform carries `RESULTS_CONSTRAINT`. `host` is the machine's root (a test's
+    own)."""
+    root = config.machine("store.root")
+    if not root:
+        return None
+    records = Path(root).expanduser() / "records"
+    return (str(records), RESULTS_RECORDS) if (host / str(records).lstrip("/")).is_dir() else None
+
+
+def results_identity(host: Path = Path("/")) -> str | None:
+    """`results/store.json` of `@host_platforms`: the records directory the sandbox mounts and the HEAD of its checkout
+    (null where git reads none), or None where nothing is mounted (`results_mount`)."""
+    mount = results_mount(host)
+    if mount is None:
+        return None
+    import subprocess
+
+    checkout = host / str(Path(mount[0]).parent).lstrip("/")
+    done = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = done.stdout.strip() if done.returncode == 0 else None
+    return json.dumps({"records": mount[0], "head": head}, indent=1, sort_keys=True) + "\n"
+
+
 def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
     """THE LOCAL SANDBOX's rc lines: the lock directory (`host.lock_dir`, made here so the mount's source exists), writable,
-    where a CPU tier's shards take the quiet lock; where `found` names a device, also the driver's mounts (a library's
+    where a CPU tier's shards take the quiet lock; the store's records where the dev config names a store
+    (`results_mount`, its placeholder made here), writable, which the store step alone is routed to write; where
+    `found` names a device, also the driver's mounts (a library's
     placeholder made here) and the host agent's directory (`host.agent_dir`, which the agent makes: the front door starts
     it first), where a device test takes the GPU lock and the clock lock; each one a `mounts` entry (`mounts`, by default
     `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. The
@@ -410,6 +458,9 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     agent_dir = config.machine("host.agent_dir") if found else None
     if agent_dir:
         pairs.append((agent_dir, agent_dir))
+    results = results_mount(host)
+    if results:
+        pairs.append(results)
     undeclared = [f"{s}:{t}" for s, t in pairs if not declared((s, t), allow)]
     if undeclared:
         raise SystemExit(f"the local sandbox would mount {undeclared}, which no `mounts` entry of fsla-devtools' "
@@ -424,20 +475,28 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
             #: the placeholder a driver library is mounted onto: empty on the machine, the driver's file in the sandbox
             placeholder.parent.mkdir(parents=True, exist_ok=True)
             placeholder.touch()
+    if results:
+        (host / RESULTS_RECORDS.lstrip("/")).mkdir(parents=True, exist_ok=True)
     return ([f"build --sandbox_add_mount_pair={s}:{t}" for s, t in pairs]
-            + [f"build --sandbox_writable_path={locks}", *strategies])
+            + [f"build --sandbox_writable_path={locks}"]
+            + ([f"build --sandbox_writable_path={RESULTS_RECORDS}"] if results else []) + strategies)
 
 
 def repository(root: Path, host: Path = Path("/")) -> Path:
     """The `@host_platforms` directory under `root`, named by its content (written once, through renames)."""
     found = devices.configured()
-    text, own_config = build_file(local(found), remote(), driver_mounts(found, host)[1]), local_config()
-    where = root / hashlib.sha256((text + own_config).encode()).hexdigest()[:16]
+    identity = results_identity(host)
+    text, own_config = build_file(local(found, results=identity is not None), remote(),
+                                  driver_mounts(found, host)[1]), local_config()
+    where = root / hashlib.sha256((text + own_config + (identity or "")).encode()).hexdigest()[:16]
     if not (where / "BUILD.bazel").is_file():
         (where / "local_config").mkdir(parents=True, exist_ok=True)
+        (where / "results").mkdir(exist_ok=True)
         (where / "REPO.bazel").write_text("")
         tag = hashlib.sha256(str(where).encode()).hexdigest()[:8]
-        for name, content in (("local_config/host.json", own_config), ("BUILD.bazel", text)):
+        files = [("local_config/host.json", own_config), *([(RESULTS_IDENTITY, identity)] if identity else []),
+                 ("BUILD.bazel", text)]
+        for name, content in files:
             tmp = where / f"{name}.{tag}.tmp"
             tmp.write_text(content)
             tmp.replace(where / name)
@@ -449,7 +508,8 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
     and the local sandbox (`sandbox_lines`; `host` and `mounts` a test's own)."""
     where = repository(root, host)
     found = devices.configured()
-    own, remotes = local(found), remote()
+    results = results_mount(host) is not None
+    own, remotes = local(found, results=results), remote()
     platforms = [HOST, *(f"@{REPO}//:{p['name']}" for p in [own, *remotes])]
     toolchains = [LOCAL_TOOLCHAIN, f"{MODULE}:executor"]
     sets = served([own, *remotes])
@@ -466,9 +526,13 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
             f"common --extra_execution_platforms={','.join(platforms)}",
             f"common --extra_toolchains={','.join(toolchains)}",
             *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept,
+            *([f"common --{MODULE}:{RESULTS_FLAG}", f"common --{MODULE}:{RESULTS_IDENTITY_FLAG}=@{REPO}//:{RESULTS_IDENTITY}"]
+              if results else []),
             f"common --{MODULE}:dev_config=@{REPO}//:local_config/host.json", *sandbox_lines(found, mounts, host)]
 
 
 __all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL", "LOCAL_RESOLVED",
-           "LOCK_KEYS", "REPO", "build_file", "declared", "driver_mounts", "invalid", "local", "local_config", "need_set",
-           "rc_lines", "remote", "repository", "sandbox_lines", "served"]
+           "LOCK_KEYS", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG", "RESULTS_IDENTITY",
+           "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "build_file", "declared", "driver_mounts", "invalid", "local",
+           "local_config", "need_set", "rc_lines", "remote", "repository", "results_identity", "results_mount",
+           "sandbox_lines", "served"]

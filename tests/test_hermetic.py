@@ -82,6 +82,18 @@ class Execution(unittest.TestCase):
                               found[0])
                 self.assertIn("`file:r.bzl`", found[0])
 
+    def test_a_module_s_file_is_named_by_its_repository_in_every_workspace(self):
+        names = hermetic.file_names(Path("../fsla_devtools+/bazel/private/build/store.bzl"), module_is_main=False)
+        self.assertEqual(names, {"file:../fsla_devtools+/bazel/private/build/store.bzl",
+                                 "file:@fsla_devtools//bazel/private/build/store.bzl"})
+        #: in this module's own workspace its files are the main repository's
+        self.assertIn("file:@fsla_devtools//bazel/private/build/store.bzl",
+                      hermetic.file_names(Path("bazel/private/build/store.bzl"), module_is_main=True))
+        self.assertEqual(hermetic.file_names(Path("bazel/lab.bzl"), module_is_main=False), {"file:bazel/lab.bzl"})
+        #: the default allowlist's entry is the store step's, by that name
+        allow = json.loads((Path(__file__).resolve().parents[1] / "bazel" / "hermetic.json").read_text())
+        self.assertIn("file:@fsla_devtools//bazel/private/build/store.bzl", allow["opt_outs"])
+
     def test_a_file_the_allowlist_names_passes(self):
         self.assertEqual(self.found('x = dict(execution_requirements = {"no-sandbox": "1"})\n', opt_outs={}), [])
 

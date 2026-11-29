@@ -16,7 +16,7 @@ description, and the bundle the entries import from -- and the program run on it
   bundle's commit, and deletes its scratch; `--no-store` keeps the file and stores nothing.
 - As a device action (`--action DIR`) it is refused where the platform does not hold the device (this machine's own,
   whose build holds the quiet lock); where it does, it takes none of this machine's locks, writes its output and its
-  sample into DIR and stores nothing; `--store-from DIR` stores that sample at the session's label, once.
+  sample directory into DIR and stores nothing; the store step stores that sample at the session's label, once.
 `python -m unittest tests.test_session`"""
 from __future__ import annotations
 
@@ -240,24 +240,27 @@ class DeviceAction(SessionCase):
         self.assertIn("holds the device", done.stderr)
         self.assertFalse((self.tmp / "measured").exists())
 
-    def test_a_held_device_action_takes_no_lock_writes_its_sample_and_the_run_stores_it_once(self):
-        from fsla_devtools.results import Store
+    def test_a_held_device_action_takes_no_lock_writes_its_sample_and_the_store_step_stores_it_once(self):
+        from fsla_devtools.results import Store, store_step
 
         measured, records = self.tmp / "measured", self.tmp / "records"
         done = self.run_program("--action", str(measured), env={session.HELD: "platform"})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse((self.tmp / "locks").exists())
-        sample = json.loads((measured / session.SAMPLE).read_text())
-        self.assertEqual((sample["label"], sample["file"]), ("@fsla//measure:session", "session.json"))
+        sample = json.loads((measured / store_step.SAMPLE).read_text())
+        self.assertEqual((sample["label"], sample["output"], sample["timing"]),
+                         ("@fsla//measure:session", "session.json", True))
+        self.assertIn("host", sample["provenance"])
         self.assertEqual(len(json.loads((measured / "session.json").read_text())["samples"]), 2 * 3)
-        self.assertFalse(records.exists())
+        records.mkdir()
         for _ in range(2):
-            stored = subprocess.run([sys.executable, "-m", "fsla_devtools.timing.session", "--store-from", str(measured),
-                                     "--store-root", str(records)], capture_output=True, text=True, timeout=120,
-                                    env={**os.environ, "PYTHONPATH": str(ROOT)})
+            stored = subprocess.run([sys.executable, "-m", "fsla_devtools.results.store_step", "--records", str(records),
+                                     "--receipt", str(self.tmp / "receipt.json"), str(measured)],
+                                    capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)})
             self.assertEqual(stored.returncode, 0, stored.stderr)
         (one,) = Store("@fsla//measure:session", records).samples()
         self.assertEqual((one["run"], one["semantics"]), (sample["run"], sample["semantics"]))
+        self.assertIn("summary", one)
         self.assertIn("already stored", stored.stdout)
 
     def test_machine_locks_takes_the_gpu_and_quiet_locks_unless_the_platform_holds_the_device(self):

@@ -20,17 +20,17 @@ name). Docs: README.md#timing, README.md#bundles, README.md#the-diff, README.md#
     diff_verdict(name = "diff_oracle", left = "@candidate//:side_oracle", right = "@reference//:side_oracle",
                  strategy = "bit-identical", venv = VENV)
     diff_test(name = "diff_oracle_test", verdict = ":diff_oracle", venv = VENV)
-    instrument(name = "oracle_tier", tool = "oracle_tier.py", data = [...], devices = "@host_gpu//:identity.txt", venv = VENV)
+    instrument(name = "oracle_tier", tool = "oracle_tier.py", data = [...], needs = ["sm_90a"], venv = VENV)
     results_store(name = "store_oracle_tier", src = ":oracle_tier", workspace = "fsla", venv = VENV, python = ...)
 
 An instrument is a tool run over the files it reads, laid out as a tree (`fsla_devtools.instrument`): its JSON, or
-`{"refused": WHY}` when it cannot run, which stops nothing else. Without a device it is an action, its JSON a build
-output; over the devices' identity it runs in the run phase of the store target that records it, since a build holds
-the quiet lock and the GPU taken under it deadlocks against a measurement, which takes the GPU first. A diff verdict is
+`{"refused": WHY}` when it cannot run, which stops nothing else. It is an action, its JSON a build
+output; on the device a device action, routed by its `needs` as a device test is (device.bzl), its output keyed on the
+platform it ran on; a store target records either through the store step (store.bzl). A diff verdict is
 an instrument whose tool produces both sides, each on its own bundle's interpreter, and compares them: the sides'
 tensors never leave that run; over a side on the device it is a device action (`needs`), routed as a device test is. A store target's record keys each output file by its source, its name and the content digest of every
-input it depends on, stamps the workspace's commit into its provenance, and its program (`fsla_devtools.record`) asks
-the store whether the record already holds the outcome before it writes anything.
+input it depends on, stamps the workspace's commit into its provenance (`fsla_devtools.record` writes each output as a
+sample directory), and its store step asks the store whether it already holds the outcome before it writes anything.
 
 Everything a session needs is a build output: each cell's description (its record and the digest of the code that draws
 it, never its tensors), each entry's description (written here, nothing imported) and its BUNDLE -- the runfiles (the

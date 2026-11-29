@@ -3,7 +3,7 @@
 platforms themselves are the machine's, written by the front door from the dev config into `@host_platforms`
 (`fsla_devtools.graph.platforms`); no repository names a GPU provider. Docs: README.md#gpu-routing."""
 
-load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
 load("//bazel/private/build:gpu.bzl", "gpu_backend", "need_set_targets")
 
 package(default_visibility = ["//visibility:public"])
@@ -132,6 +132,51 @@ string_list_flag(
 )
 
 need_set_targets()
+
+#: THE RESULTS MOUNT (bazel/private/build/store.bzl): this machine's platform carries `results_mounted` while its local
+#: sandbox mounts the store's records (fsla_devtools.graph.platforms.results_mount), and no other platform ever does, so
+#: the store step -- the one action that writes into the store -- resolves to this machine's sandbox alone; the front door
+#: sets `results_served` with it, by which a store target is compatible, and a machine with no store refuses one by
+#: `no_results_mount_here` (a suite skips it)
+constraint_setting(
+    name = "results",
+    default_constraint_value = ":results_absent",
+)
+
+constraint_value(
+    name = "results_mounted",
+    constraint_setting = ":results",
+)
+
+constraint_value(
+    name = "results_absent",
+    constraint_setting = ":results",
+)
+
+constraint_value(
+    name = "no_results_mount_here",
+    constraint_setting = ":results",
+)
+
+bool_flag(
+    name = "results_served",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "serves_results",
+    flag_values = {":results_served": "True"},
+)
+
+#: THE STORE'S IDENTITY, an input of every store step: the front door sets this flag to `@host_platforms//:results/store.json`
+#: (the records mounted and their checkout's HEAD), so a step runs again where the machine points at another store or the
+#: store moved; unset, no store and no identity
+label_flag(
+    name = "results_store",
+    build_setting_default = ":no_results_store",
+)
+
+filegroup(name = "no_results_store")
 
 #: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and an executor's toolchain, which the front door registers
 #: (`--extra_toolchains`) beside this machine's (`@host_platforms//:local_toolchain`, written with its platform, which runs

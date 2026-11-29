@@ -62,7 +62,7 @@ def _diff_verdict_impl(ctx):
     return run_instrument(ctx, tool, args, depset([tool]), placed.items(), [
         (left.owner, left.runfiles.files),
         (right.owner, right.runfiles.files),
-    ], None, device_backend(ctx) if device else None)
+    ], device_backend(ctx) if device else None)
 
 _ATTRS = {
     "left": attr.label(mandatory = True, providers = [TimingEntryInfo], doc = "a diff side"),

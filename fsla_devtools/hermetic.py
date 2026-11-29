@@ -33,8 +33,10 @@ It reads, and refuses:
   `run_shell`), which the aspect cannot read (an action's `execution_info` is behind a legacy-API flag): the check reads
   the `.bzl` sources for it, refusing a literal dict that holds an opt-out key (`no-sandbox`, `no-remote-exec`, `local`,
   `no-cache`, ...) and a value it cannot read (a variable, a call), unless an `opt_outs` entry `file:<the file's path>`
-  names that file with why. The flags live in the workspace's own rc, never the front door's: a bundle builds an old commit by
-  its own pins, whose undeclared inputs a hermetic sandbox would break.
+  names that file with why -- a file of another repository by its own name, `file:@<repository>//<path>`, so the
+  module's default allowlist names its own files the same in every workspace (`file:@fsla_devtools//...`, which in
+  this module's own workspace is the main repository's file). The flags live in the workspace's own rc, never the front
+  door's: a bundle builds an old commit by its own pins, whose undeclared inputs a hermetic sandbox would break.
 """
 from __future__ import annotations
 
@@ -194,12 +196,30 @@ def _literal(text: str, start: int) -> str | None:
     return None
 
 
-def execution(files: list[Path], allow: dict) -> list[str]:
+#: THE MODULE'S OWN NAME, by which its default allowlist names its files in every workspace (`file:@fsla_devtools//...`)
+MODULE = "fsla_devtools"
+
+
+def file_names(f: Path, module_is_main: bool) -> set[str]:
+    """The `opt_outs` entries that name the Starlark file `f` (a short path): `file:<path>` as it is listed, and, for a
+    file of another repository (`../<canonical>/<path>`), `file:@<its own name>//<path>` -- or for the main repository's
+    file where this module is the main repository (`module_is_main`), `file:@fsla_devtools//<path>`."""
+    names = {f"file:{f}"}
+    parts = f.parts
+    if parts and parts[0] == "..":
+        own = parts[1].replace("~", "+").rstrip("+").split("+")[-1]
+        names.add(f"file:@{own}//{'/'.join(parts[2:])}")
+    elif module_is_main:
+        names.add(f"file:@{MODULE}//{f}")
+    return names
+
+
+def execution(files: list[Path], allow: dict, module_is_main: bool = False) -> list[str]:
     """The opt-outs the Starlark sources write as an action's `execution_requirements`: a literal dict with an opt-out
-    key, or a value that is no literal (so unreadable), in a file no `opt_outs` entry `file:<path>` names."""
+    key, or a value that is no literal (so unreadable), in a file no `opt_outs` entry names (`file_names`)."""
     found = []
     for f in files:
-        if f"file:{f}" in allow["opt_outs"]:
+        if file_names(f, module_is_main) & set(allow["opt_outs"]):
             continue
         text = f.read_text()
         for m in _EXECUTION.finditer(text):
@@ -260,7 +280,9 @@ def main(argv: list[str] | None = None) -> int:
         found += [f"{path}: `mounts` names the shell layer's program {entry}, which only fsla-devtools' allowlist (the "
                   "one set's) names: declare the input, or add it there"
                   for path, mounts in zip(a.allowlist[1:], own[1:], strict=True) for entry in shell_layer.programs(mounts)]
-        found += sandbox(a.bazelrc.read_text(), rows, allow, set_key) + execution(starlark, allow)
+        #: the module's default allowlist comes first: listed from the main repository, this module is the workspace
+        module_is_main = bool(a.allowlist) and a.allowlist[0].parts[:1] != ("..",)
+        found += sandbox(a.bazelrc.read_text(), rows, allow, set_key) + execution(starlark, allow, module_is_main)
     for line in found:
         print(line)
     print(f"hermetic: {len(rows)} actions, {len(starlark)} Starlark sources, the lockfile's extensions; "

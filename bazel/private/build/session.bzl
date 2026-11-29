@@ -1,11 +1,12 @@
 """THE SESSIONS OVER ENTRIES that `bazel run` starts and stores: an interleaved timing session or its null gate
 (`interleaved_timing`) and the entries' memory pass (`measure_memory`); and a session as a DEVICE ACTION
-(`device_session`), built on the platform its needs route it to and stored by its run.
+(`device_session`), built on the platform its needs route it to and stored by the store step (store.bzl).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":common.bzl", "VENV_ATTR", "WORKSPACE_ATTR", "environment", "label_owner", "rlocation", "store_label")
 load(":device.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_routing")
+load(":store.bzl", "STORE_ATTRS", "STORE_EXEC_GROUPS", "store_action", "store_routing")
 load(":timing.bzl", "TimingEntryInfo")
 
 _SESSION = """\
@@ -98,15 +99,6 @@ measure_memory = rule(
           "outside it; `bazel run` measures and stores it.",
 )
 
-_STORE_FROM = """\
-#!/bin/bash
-# a device session's store (fsla_devtools' device_session): the sample its action measured on its platform, stored here
-set -euo pipefail
-runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
-venv="$(dirname "$runfiles/{venv}")"
-exec "$venv/bin/python3" -P -m fsla_devtools.timing.session --store-from "$runfiles/{measured}" "$@"
-"""
-
 def _device_session_impl(ctx):
     measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
     own = device_backend(ctx)
@@ -121,18 +113,12 @@ def _device_session_impl(ctx):
         mnemonic = "DeviceSession",
         progress_message = "Measuring %{label} on its platform",
     )
-    launcher = ctx.actions.declare_file(ctx.label.name + ".sh")
-    env = environment(ctx)
-    ctx.actions.write(launcher, _STORE_FROM.format(venv = env.mark, measured = rlocation(ctx, measured)),
-                      is_executable = True)
-    return [DefaultInfo(executable = launcher, files = depset([measured]),
-                        runfiles = ctx.runfiles(files = [measured]).merge(env.runfiles))]
+    return [DefaultInfo(files = depset([store_action(ctx, [measured])]), runfiles = ctx.runfiles(files = [measured]))]
 
 _device_session = rule(
     implementation = _device_session_impl,
-    executable = True,
-    exec_groups = DEVICE_EXEC_GROUPS,
-    attrs = {
+    exec_groups = DEVICE_EXEC_GROUPS | STORE_EXEC_GROUPS,
+    attrs = STORE_ATTRS | {
         "session": attr.label(mandatory = True, executable = True, cfg = config.exec(DEVICE),
                               doc = "the session (`interleaved_timing`, `measure_memory`) the action runs"),
         "venv": VENV_ATTR,
@@ -142,7 +128,11 @@ _device_session = rule(
 def device_session(name, session, needs, venv, timeout_s = 1800, **kwargs):
     """A SESSION AS A DEVICE ACTION: `bazel build` measures `session` on the first platform its `needs` route it to
     (gpu.bzl's `NEEDS`; the measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`),
-    only one that holds the device for it (an executor's); `bazel run` stores the sample at the session's own label,
-    once; `timeout_s` its stated timeout (`device.bzl`'s `TIMEOUT`). A machine that serves no platform for the needs
-    refuses it by name."""
-    _device_session(name = name, session = session, venv = venv, **(device_routing(name, needs, timeout_s) | kwargs))
+    only one that holds the device for it (an executor's), and stores the sample at the session's own label through the
+    store step (store.bzl), once; `timeout_s` its stated timeout (`device.bzl`'s `TIMEOUT`). A machine that serves no
+    platform for the needs, or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures."""
+    routing = device_routing(name, needs, timeout_s)
+    stored = store_routing(kwargs)
+    _device_session(name = name, session = session, venv = venv, **(routing | stored | {
+        "target_compatible_with": routing["target_compatible_with"] + stored["target_compatible_with"],
+    }))

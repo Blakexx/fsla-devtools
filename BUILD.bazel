@@ -11,10 +11,11 @@ exports_files([
     "requirements.lock",
 ])
 
-#: the stub entries and sides the measurement rules' own targets bundle (tests/rules/)
+#: the stub entries, sides and instrument the measurement rules' own targets bundle and run (tests/rules/)
 exports_files(
     [
         "tests/fake_entries.py",
+        "tests/fake_instrument.py",
         "tests/fake_sides.py",
     ],
     visibility = ["//tests/rules:__pkg__"],
@@ -145,6 +146,7 @@ hermetic_test(
         ":tests",
         "//tests/rules:memory",
         "//tests/rules:planted_test",
+        "//tests/rules:probe",
         "//tests/rules:session",
     ],
 )

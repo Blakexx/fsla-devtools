@@ -12,6 +12,8 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
 - the pytest tiers and device lanes (`pytest_tier`, `device_lane`, `GPU`): `private/build/tier.bzl`
 - a device action, a build action routed by its needs (`NEEDS`, `DEVICE`, `DEVICE_EXEC_GROUPS`, `device_routing`,
   `device_backend`): `private/build/device.bzl`
+- the store step, the one action that writes into the store (`STORE`, `STORE_EXEC_GROUPS`, `STORE_ATTRS`, `RECORDS`,
+  `store_action`, `store_routing`, `store_samples`): `private/build/store.bzl`
 - a workspace's Bazel release (`bazel_version_test`): `private/build/bazel_version.bzl`
 - a workspace's front door stub (`stub_test`): `private/build/stub.bzl`
 - the hermetic check (`hermetic_test`): `private/build/hermetic.bzl`
@@ -61,6 +63,16 @@ load(
     _interleaved_timing = "interleaved_timing",
     _measure_memory = "measure_memory",
 )
+load(
+    "//bazel/private/build:store.bzl",
+    _RECORDS = "RECORDS",
+    _STORE = "STORE",
+    _STORE_ATTRS = "STORE_ATTRS",
+    _STORE_EXEC_GROUPS = "STORE_EXEC_GROUPS",
+    _store_action = "store_action",
+    _store_routing = "store_routing",
+    _store_samples = "store_samples",
+)
 load("//bazel/private/build:stub.bzl", _stub_test = "stub_test")
 load("//bazel/private/build:tier.bzl", _GPU = "GPU", _device_lane = "device_lane", _pytest_tier = "pytest_tier")
 load(
@@ -108,6 +120,14 @@ DEVICE = _DEVICE
 DEVICE_EXEC_GROUPS = _DEVICE_EXEC_GROUPS
 device_routing = _device_routing
 device_backend = _device_backend
+
+STORE = _STORE
+STORE_EXEC_GROUPS = _STORE_EXEC_GROUPS
+STORE_ATTRS = _STORE_ATTRS
+RECORDS = _RECORDS
+store_action = _store_action
+store_routing = _store_routing
+store_samples = _store_samples
 
 bazel_version_test = _bazel_version_test
 stub_test = _stub_test

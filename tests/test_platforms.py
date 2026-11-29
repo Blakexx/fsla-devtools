@@ -328,6 +328,52 @@ class Platforms(_Config):
         with self.assertRaises(SystemExit):
             platforms.sandbox_lines([], {})
 
+    def test_the_store_s_records_are_mounted_writable_at_the_fixed_path_and_route_the_store_step_here_alone(self):
+        self.host(lock_dir=str(self.root / "locks"))
+        locks, host = self.root / "locks", self.root / "machine"
+        store = self.root / "fsla-results"
+        mounts = {f"host:{locks}": "test", f"host:*/records:{platforms.RESULTS_RECORDS}": "test"}
+        #: no store named, or a checkout without records/: nothing of it is mounted, no platform carries the constraint
+        self.assertIsNone(platforms.results_mount(host))
+        (self.root / "store.json").write_text(json.dumps({"root": str(store)}))
+        config.reload()
+        self.assertIsNone(platforms.results_mount(host))
+        (host / str(store).lstrip("/") / "records").mkdir(parents=True)
+        self.assertEqual(platforms.results_mount(host), (f"{store}/records", platforms.RESULTS_RECORDS))
+        lines = platforms.sandbox_lines([], mounts, host)
+        self.assertIn(f"build --sandbox_add_mount_pair={store}/records:{platforms.RESULTS_RECORDS}", lines)
+        self.assertIn(f"build --sandbox_writable_path={platforms.RESULTS_RECORDS}", lines)
+        #: the placeholder Bazel mounts onto, made on the machine
+        self.assertTrue((host / platforms.RESULTS_RECORDS.lstrip("/")).is_dir())
+        #: the real allowlist names it wherever the store's checkout is, and at the fixed path alone
+        allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
+        self.assertTrue(platforms.declared(("/srv/data/fsla-results/records", platforms.RESULTS_RECORDS), allow))
+        self.assertFalse(platforms.declared(("/srv/data/fsla-results/records", "/srv/data/fsla-results/records"), allow))
+        self.assertFalse(platforms.declared(("/srv/data/fsla-results", platforms.RESULTS_RECORDS), allow))
+        #: this machine's platform carries the constraint, no other; the flag makes a store target compatible
+        text = platforms.build_file(platforms.local([], results=True), [{"name": "pool", "arch": "sm_90a", "grants": [],
+                                                                        "backend": "executor", "exec_properties": {}}])
+        own, pool = text.split('platform(\n    name = "local"')[1].split("platform(")[0], text.split('name = "pool"')[1]
+        self.assertIn(f'"{platforms.MODULE}:{platforms.RESULTS_CONSTRAINT}"', own)
+        self.assertNotIn(platforms.RESULTS_CONSTRAINT, pool)
+        self.assertNotIn(platforms.RESULTS_CONSTRAINT, platforms.build_file(platforms.local([]), []))
+        lines = platforms.rc_lines(self.root / "platforms", host, mounts)
+        self.assertIn(f"common --{platforms.MODULE}:{platforms.RESULTS_FLAG}", lines)
+        #: the store's identity, an input of every store step: the records mounted and the checkout's HEAD (none here)
+        self.assertIn(f"common --{platforms.MODULE}:{platforms.RESULTS_IDENTITY_FLAG}=@host_platforms//:"
+                      f"{platforms.RESULTS_IDENTITY}", lines)
+        where = platforms.repository(self.root / "platforms", host)
+        self.assertEqual(json.loads((where / platforms.RESULTS_IDENTITY).read_text()),
+                         {"records": f"{store}/records", "head": None})
+        #: another store is another identity, so its steps run again
+        other = self.root / "other-results"
+        (host / str(other).lstrip("/") / "records").mkdir(parents=True)
+        (self.root / "store.json").write_text(json.dumps({"root": str(other)}))
+        config.reload()
+        self.assertNotEqual(platforms.repository(self.root / "platforms", host), where)
+        values = set(re.findall(r'constraint_value\(\n    name = "([^"]+)"', (ROOT / "platforms" / "BUILD.bazel").read_text()))
+        self.assertIn(platforms.RESULTS_CONSTRAINT, values)
+
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()
         values = set(re.findall(r'constraint_value\(\n    name = "([^"]+)"', text))
