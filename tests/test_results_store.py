@@ -38,7 +38,7 @@ class StoreContract(unittest.TestCase):
 
     def test_a_label_is_its_folder_and_every_sample_is_its_own_file_newest_first(self) -> None:
         self.assertEqual(label_path("@fsla//measure/lab:add_rate.run"), Path("fsla/measure/lab/add_rate.run"))
-        self.assertEqual(label_path("@fsla//:container_check"), Path("fsla/container_check"))
+        self.assertEqual(label_path("@fsla//:census"), Path("fsla/census"))
         for bad in ("fsla/x", "//measure:x", "@fsla//a/../b:x", "@Fsla//a:x", "@fsla//a:b/c"):
             with self.assertRaises(ValueError):
                 Store(bad, self.root)

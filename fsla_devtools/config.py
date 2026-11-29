@@ -181,9 +181,9 @@ MACHINE: dict[str, dict[str, Key]] = {
                                    "and, under WSL, the Windows drive its virtual disk lives on (the mount that holds "
                                    "`windows_system32`)"),
         "windows_system32": Key("path?", None, "WSL only: the Windows System32 directory as mounted in Linux"),
-        "wsl_lib": Key("path?", None, "WSL only: the Windows driver's Linux libraries (libdxcore, libcuda); the dev "
-                       "container mounts their directory's parent read-only (the loader opens the driver store beside "
-                       "lib/), without which CUDA fails to initialize inside it"),
+        "wsl_lib": Key("path?", None, "WSL only: the Windows driver's Linux libraries (libdxcore, libcuda); a device "
+                       "test's sandbox mounts them and the driver store beside them at their own paths (libcuda there "
+                       "opens the store's own), without which CUDA finds no driver"),
     },
     "clock": {
         #: THE CARD'S DEFAULT LEVEL (the host agent's `lock_clock` with no level asked): a clock the card holds under a

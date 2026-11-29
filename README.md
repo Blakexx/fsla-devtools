@@ -350,7 +350,7 @@ Store(label, root, scratch=True)                    # a run not recorded (--no-s
   a tool keeps for a run it does not record, takes one.
 
 - **A label** names who produced it: `@<workspace>//<package>:<target>`, the workspace the repository's module name
-  (`@fsla//measure:session_entmax`, `@fsla//measure/lab:add_rate.run`, `@fsla//:container_check`). Every store rule
+  (`@fsla//measure:session_entmax`, `@fsla//measure/lab:add_rate.run`, `@fsla//measure:store_static_manifest`). Every store rule
   passes its own (`workspace = native.module_name()`); a program that stores names the target it is run by.
 - **A sample** is one execution, one file named by its RUN (`run_id()`: `<YYYYMMDDTHHMMSSZ>-<8 hex>`, so a folder sorts
   oldest first): its SEMANTICS (what it is a measurement of) and their digest, the KEY; its output (JSON, or a file moved

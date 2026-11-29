@@ -1,6 +1,6 @@
 {
     "name": "nsight_systems",
-    "role": "the timeline profiler (`nsys`, docs/measurement.md), a developer's (the devbox, docs/setup.md). NVIDIA's redistributable component at the toolkit's manifest, by its digest, as compute-sanitizer is.",
+    "role": "the timeline profiler (`nsys`, docs/measurement.md), a developer's (fsla's docs/setup.md#the-tools). NVIDIA's redistributable component at the toolkit's manifest, by its digest, as compute-sanitizer is.",
     "upstream": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json",
     "manifest": "redistrib_13.5.0.json (the toolkit pin's manifest, fsla-devtools' pins/cuda_toolkit_pin.json, by its digest)",
     "version": "2026.5.2.323",
