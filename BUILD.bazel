@@ -66,11 +66,13 @@ tree_test(
     data = [":tree"],
 )
 
-#: every test but the device's, in the hermetic sandbox (the device's are `tests/device_*.py`, the next target)
+#: every test but the device's, in the hermetic sandbox (the device's are `tests/device_*.py`, the next target); each suite
+#: runs through `fsla_devtools.graph.suite`, which fails a discovery that ran no test (a test file never `git add`ed is not
+#: in the check's copy of the tree)
 tree_test(
     name = "tests",
     size = "medium",
-    cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"],
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests"],
     data = [":tree"],
     git = True,
 )
@@ -81,7 +83,7 @@ tree_test(
 tree_test(
     name = "device_tests",
     size = "medium",
-    cmd = ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "device_*.py"],
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "device_*.py"],
     data = [":tree"],
     git = True,
     tags = ["no-sandbox"],
