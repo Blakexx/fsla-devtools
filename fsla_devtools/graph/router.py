@@ -994,13 +994,16 @@ GPU_MODE_ENV = {"FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"}, "FSLA_GPU_S
 QUIET = platforms.QUIET
 
 
-#: THE DESK RUNS AN ACTION AS ROOT IN ITS CONTAINER, AS A BOX AND BUILDBUDDY DO (T52, 2026-11-29: the container is the
-#: isolation -- no network, the box's seccomp profile, only the action's directory mounted): so an action behaves the
-#: same on every executor (a test that rewrites a copy of a read-only input: the paper's vale lint failed here as uid
-#: 1000, "Permission denied", and passed on BuildBuddy). NativeLink's worker here is this user, who must upload and
-#: remove what the action wrote: the container hands the action's directory back (`chown -R` to this user) as its
-#: last step, whatever the action's exit code, and an action the step's timeout or a signal ended (its container gone
-#: before that step) is handed back by one more container (`_GIVE_BACK`). `$1` the owner, `$2` the action's directory
+#: AN EXECUTOR NEVER OVERRIDES THE IMAGE'S USER (T52, 2026-11-29): an action runs as the user its image names -- the
+#: pinned devbox_base names none, so root -- here as on a box and on BuildBuddy, never `--user`: the image's own user is
+#: part of the action's environment, and the image's digest, in every action's key (`container-image`), carries it. The
+#: container is the isolation (no network, the box's seccomp profile, only the action's directory mounted), so an action
+#: behaves the same on every executor (a test that rewrites a copy of a read-only input: the paper's vale lint failed
+#: here under `--user` 1000, "Permission denied", and passed on BuildBuddy). NativeLink's worker here is this user, who
+#: must upload and remove what the action wrote: the container hands the action's directory back (`chown -R` to this
+#: user) as its last step, whatever the action's exit code, and an action the step's timeout or a signal ended (its
+#: container gone before that step) is handed back by one more container (`_GIVE_BACK`). `$1` the owner, `$2` the
+#: action's directory
 AS_ROOT = ("bash -c 'o=$1; r=$2; shift 2; rc=0; \"$@\" || rc=$?; chown -R \"$o\" \"$r\" 2>/dev/null || true; exit $rc' "
            "fsla-desk-action \"$(id -u):$(id -g)\" \"$action_root\" \"$@\"")
 #: the action's directory: the worker's work directory's entry the action's working directory is in
@@ -1014,7 +1017,8 @@ _GIVE_BACK = ('if [ "$rc" -ge 124 ] && [ -n "$(find "$action_root" ! -user "$(id
 def desk_action(router: dict) -> str:
     """THE DESK EXECUTOR'S ENTRYPOINT (bash; `desk_dir()/action.sh`, written at each start): the action's command in the
     pinned devbox_base under docker as a box runs it -- its directory at the same path, its environment (NativeLink
-    clears the worker's), no network, root in the container (`AS_ROOT`), the box's seccomp profile -- under the step's
+    clears the worker's), no network, the image's own user (never overridden: `AS_ROOT`), the box's
+    seccomp profile -- under the step's
     own timeout (`boxes.STEP_TIMEOUT`), holding this machine's quiet lock shared as every build step does, so a
     measurement here (the lock exclusive) has the desk to itself, and inside the build's limit (`host.build_limit`) as
     a build is."""
@@ -1051,7 +1055,7 @@ def desk_action(router: dict) -> str:
 
 def desk_gpu_action(router: dict, card: dict) -> str:
     """A DESK CARD'S ENTRYPOINT (bash; `desk_dir()/gpu<index>.sh`, written at each start): the action's command in the
-    pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, root in the container
+    pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, the image's own user
     (`AS_ROOT`), the box's seccomp profile) with this card alone -- docker's `--gpus device=<uuid>` and
     `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on another card -- and the host agent's directory at its own path
     (its socket: the clock lock a step takes itself); under the host agent's GPU lock OF THIS CARD (`--card <uuid>`: the

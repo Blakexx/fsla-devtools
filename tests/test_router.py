@@ -931,6 +931,9 @@ class Executors(Machine):
         self.assertIn("is outside", outside.stderr)
         card = router.desk_gpu_action(router.settings(), {**CARD, "index": 0, "device": CARD, "slots": 2})
         self.assertNotIn("--user", card)
+        #: no executor overrides the image's user: the box's action container neither
+        self.assertNotIn("--user", gpu._DOCKER)
+        self.assertNotIn(" -u ", gpu._DOCKER)
         self.assertIn("fsla-desk-action", card)
 
     def desked(self, devices: list[dict], gpu_platforms: list[dict] | None = None) -> dict:

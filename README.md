@@ -1090,9 +1090,11 @@ at 0): where `host.router.desk` names `"platforms": ["host"]`, the router runs N
 API on `127.0.0.1:<port + 9>`, its working store under `router/desk/` before Bazel's CAS (the desk's reach, read by the
 presence rule as the desk's), its results in the router's AC, at most `slots` actions at once. Each action runs through
 its entrypoint (`router/desk/action.sh`, `router.desk_action`, written at each start) as a box runs one: in the pinned
-devbox_base under docker -- its directory at the same path, its own environment, no network, root in the container as on
-a box and on BuildBuddy (the container is the isolation; `router.AS_ROOT`: an action behaves the same on every executor,
-and the container hands the action's directory back to this user, who uploads and removes it), the box's seccomp
+devbox_base under docker -- its directory at the same path, its own environment, no network, the image's own user -- AN
+EXECUTOR NEVER OVERRIDES THE IMAGE'S USER: the desk, a box and BuildBuddy all run an action as the user its image names
+(the pinned devbox_base names none: root), part of its environment and in its key through the image's digest; the
+container is the isolation, so an action behaves the same on every executor (`router.AS_ROOT`), and the container hands
+the action's directory back to this user, who uploads and removes it, the box's seccomp
 profile -- under its own timeout, holding this machine's quiet lock shared as every build step does, so a
 measurement here (the lock exclusive) has the desk to itself. Bazel's linux-sandbox runs inside such an action on WSL
 (seccomp alone, no AppArmor: docker's /proc masks stay and do not stop the sandbox's own proc mount; T115's lab, a CPU

@@ -219,7 +219,8 @@ done < <(env -0)
 @MARKS@mkdir -p @AGENT@
 @STEP@"""
 
-#: the action's command in the action image (`_ACTION`, under the step's own timeout: `boxes.step_run`)
+#: the action's command in the action image (`_ACTION`, under the step's own timeout: `boxes.step_run`), as the image's
+#: own user: an executor never overrides it (`router.AS_ROOT`)
 _DOCKER = ("docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 @SECURITY@ "
            '-v @ROOT@/work:@ROOT@/work -v @AGENT@:@AGENT@:ro -w "$PWD" "${env_args[@]}" "$(cat /etc/fsla-box/action-image)" '
            '"$@"')
