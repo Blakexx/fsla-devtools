@@ -53,7 +53,9 @@ THE RULE, for each step the router asks about (`Placer.place`):
 
 THE RUNAWAY GUARDS (Blake asked how spend is bounded): the budget filter above; at most `MAX_RETRIES` retries of one
 step across executors, each booked in the provider's book (`retries`), and only for an attempt that ended without a
-result (a lost worker, a box that never came: the fork's placed routes) -- a non-zero exit is a result, never retried;
+result (a lost worker, a box that never came: the fork's placed routes) -- a non-zero exit is a result, never retried --
+and a step whose last `MAX_RETRIES` + 1 attempts, over every operation Bazel sent of it, ended without a result is
+refused for `STEP_FAULT_SECS` (`_faulting`), so Bazel's own resubmissions multiply nothing;
 every start's own guards (fsla_devtools.graph.gpu: the book's refusal, the watchdog, the box's own idle guard and
 `shutdown -h` at its cap); a test's XML spawn, with no timeout of its own, run under `boxes.XML_SECS` by an executor's
 entrypoint; and each provider's book reconciled daily against its billed total where its API gives one (`refresh`).
@@ -102,6 +104,11 @@ HISTORY = 5
 CUT_GROWTH = 2.0
 #: a provider whose start failed is not placed on for this long
 FAULT_SECS = 600
+#: A STEP THAT KEEPS FAULTING IS REFUSED (GPU session 4: each faulted action placed ~18 times in ~10 s -- the fork's
+#: MAX_RETRIES held for each operation, and Bazel sent the action again as a new operation, six times): a step whose
+#: last `MAX_RETRIES` + 1 attempts, across every operation of it, ended without a result within `STEP_FAULT_SECS` is
+#: refused at placement, naming the last fault, until that window passes since its last fault
+STEP_FAULT_SECS = 600
 #: how long a price, the month's credits and a reconciliation hold before they are read again
 PRICE_SECS = 86400
 CREDITS_SECS = 600
@@ -139,6 +146,8 @@ class Option:
     start_billed: float = 0.0
     #: the wait for a slot that fits it, after the worker is ready
     queue_wait: float = 0.0
+    #: the operations placed on its executor that its queue counts (a box's: the log's evidence of what holds it)
+    queued: list = field(default_factory=list)
     #: a warm box that ends before the step would: a fresh one replaces it
     replace: bool = False
     #: where the step's expected run fits the box's life and its timeout does not: when the box's end kills it (its end
@@ -487,6 +496,9 @@ class Placer:
         self.reserved: dict[str, Reserved] = {}
         self.starts: dict[str, Any] = {}
         self.faults: dict[str, tuple[float, str]] = {}
+        #: each step's attempts that ended without a result, by its command's digest: (when, the fault), the latest
+        #: `MAX_RETRIES` + 1 kept, cleared by a result
+        self.step_faults: dict[str, list[tuple[float, str]]] = {}
         self.credits: dict[str, tuple[float, float]] = {}
         #: when each start under way should have its worker ready
         self.ready: dict[str, float] = {}
@@ -804,8 +816,10 @@ class Placer:
         else:
             ready, out.start_billed = now + wait, billed
         out.start_wait = ready - now
-        #: THE QUEUE: until the slots that fit the step free, by the steps placed on it and their expected ends
+        #: THE QUEUE: until the slots that fit the step free, by the steps placed on it and their expected ends (the
+        #: operations it counts logged beside it: GPU session 4's queue grew to 41,987 s, which no replay reproduces)
         out.queue_wait = self._queue(entry, s, ready)
+        out.queued = sorted(r.operation for r in self.reserved.values() if r.scheduler == entry["scheduler"])
         begin = ready + out.queue_wait
         if warm and s.clock and "lock_clock" not in ((state.get("agent") or {}).get("offers") or []):
             #: a step that locks the clock runs only where the box's host agent offers the clock lock
@@ -937,6 +951,10 @@ class Placer:
         self.reload()
         self._expire()
         s = self.step(request)
+        storm = self._faulting(s.digest)
+        if storm:
+            self._log("refused", {"operation": str(request.get("operation")), "step": s.digest, "why": storm})
+            return {"refused": storm}
         candidates = [c for c in request.get("candidates", []) if c in self.entries]
         unknown = [c for c in request.get("candidates", []) if c not in self.entries]
         tried = set(request.get("tried") or [])
@@ -1012,6 +1030,12 @@ class Placer:
         if entry is not None:
             self.last_end[entry["kind"]] = self.now()
         digest = request.get("command_digest") or ""
+        if request.get("outcome") == "fault" and digest:
+            kept = self.step_faults.setdefault(digest, [])
+            kept.append((self.now(), str(request.get("error") or "no result")[-300:]))
+            del kept[:-(MAX_RETRIES + 1)]
+        elif request.get("outcome") in ("result", "timeout", "cached"):
+            self.step_faults.pop(digest, None)
         if request.get("outcome") in ("result", "timeout") and request.get("duration_s"):
             self.history.record(digest, float(request["duration_s"]), str(request.get("scheduler")), cpu, cut)
         elif cut and held:
@@ -1022,6 +1046,19 @@ class Placer:
                            **({"cut_at_box_end": True, "cut_at": round(held.cut_at, 1), "timeout_s": held.timeout}
                               if cut else {})})
         return {}
+
+    def _faulting(self, digest: str) -> str | None:
+        """Why a step is refused for faulting (`STEP_FAULT_SECS`), or None: its last `MAX_RETRIES` + 1 attempts, over
+        every operation of it, each ended without a result within the window."""
+        kept = [f for f in self.step_faults.get(digest, []) if self.now() - f[0] < STEP_FAULT_SECS]
+        self.step_faults[digest] = kept
+        if not digest or len(kept) < MAX_RETRIES + 1:
+            if not kept:
+                self.step_faults.pop(digest, None)
+            return None
+        again = STEP_FAULT_SECS - (self.now() - kept[-1][0])
+        return (f"this step's last {len(kept)} attempts ended without a result (the last: {kept[-1][1]}); it is placed "
+                f"again in {again:.0f} s, or once its executors are fixed and the placer restarted")
 
     def _cut(self, held: Reserved, request: dict) -> bool:
         """Whether an attempt placed where its box's end comes before its timeout (`Reserved.cut_at`) was killed at

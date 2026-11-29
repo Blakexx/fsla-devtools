@@ -126,6 +126,61 @@ class _Placement(unittest.TestCase):
                                    "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more})
 
 
+class FaultingStep(_Placement):
+    """GPU session 4: each faulted action placed ~18 times in ~10 s -- the fork's retries held for each operation, and
+    Bazel sent the action again as a new operation. The cap is the step's, across its operations."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure()
+        self.warm("nebius")
+
+    def fault(self, operation: str, attempt: int) -> None:
+        self.placer.handle({"op": "done", "operation": operation, "scheduler": "NEBIUS_1", "outcome": "fault",
+                            "attempt": attempt, "command_digest": "step-x", "error": "action input missing from CAS"})
+
+    def test_a_step_whose_last_attempts_all_faulted_is_refused_whatever_operation_asks(self):
+        for attempt in range(placement.MAX_RETRIES + 1):
+            self.assertIn("scheduler", self.place(operation="a", command_digest="step-x"))
+            self.fault("a", attempt)
+        refused = self.place(operation="b", command_digest="step-x")["refused"]
+        self.assertIn(f"last {placement.MAX_RETRIES + 1} attempts ended without a result", refused)
+        self.assertIn("action input missing from CAS", refused)
+        #: another step is placed as before, and this one again once the window passes since its last fault
+        self.assertIn("scheduler", self.place(operation="c", command_digest="step-y"))
+        self.now += placement.STEP_FAULT_SECS + 1
+        self.assertIn("scheduler", self.place(operation="d", command_digest="step-x"))
+
+    def test_a_faulted_attempt_holds_nothing_of_its_executor_s_queue(self):
+        """GPU session 4: Nebius's queue grew by each faulted attempt's expected run (to 41,987 s)."""
+        for i in range(4):
+            chosen = self.place(operation=f"o{i}", command_digest=f"s{i}")["scheduler"]
+            self.placer.handle({"op": "done", "operation": f"o{i}", "scheduler": chosen, "outcome": "fault",
+                                "attempt": 0, "command_digest": f"s{i}", "error": "x"})
+            self.assertEqual(self.placer.reserved, {})
+        #: the fork's own retries of one operation, as GPU session 4's log has them: each attempt placed, then ended
+        for i in range(3):
+            for attempt in range(placement.MAX_RETRIES + 1):
+                r = self.place(operation=f"r{i}", command_digest=f"t{i}", attempt=attempt,
+                               tried=["NEBIUS_1"] if attempt else [])
+                logged = [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+                nebius = next(o for o in logged[-1]["options"] if o["scheduler"] == "NEBIUS_1")
+                self.assertEqual(nebius["queue_wait"], 0.0, (i, attempt, r))
+                self.placer.handle({"op": "done", "operation": f"r{i}", "scheduler": r["scheduler"],
+                                    "outcome": "fault", "attempt": attempt, "command_digest": f"t{i}",
+                                    "retried": attempt < placement.MAX_RETRIES, "error": "x"})
+
+    def test_a_result_clears_the_step_s_faults(self):
+        for attempt in range(placement.MAX_RETRIES):
+            self.place(operation="a", command_digest="step-x")
+            self.fault("a", attempt)
+        self.placer.handle({"op": "done", "operation": "a", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "command_digest": "step-x", "duration_s": 3.0, "exit_code": 1})
+        self.place(operation="b", command_digest="step-x")
+        self.fault("b", 0)
+        self.assertIn("scheduler", self.place(operation="c", command_digest="step-x"))
+
+
 class Objective(_Placement):
     """Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the providers rate, and
     just pick the smallest"."""

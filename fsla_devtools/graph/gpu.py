@@ -965,8 +965,9 @@ def hold_bound(provider: object, settings: dict, book: boxes.Book, box: dict, mi
 def mind(kind: str | None = None) -> int:
     """THE MINDER of a provider's box, from its start until it is down (`bazel --gpu start` arms it): it records the
     start's cold start once its first action began its command (`cold_start`, in the box's state until its session is
-    booked), and, for a box that does not end itself (`ends_idle`), stops it -- or destroys one its provider never
-    stops -- once no action is in flight and none began for the idle hold (`boxes.hold` of the cold starts its hold
+    booked); for a box that ends itself (`ends_idle`) it watches for its end and books it, clearing its state
+    (`settle_gone`); for one that does not, it stops it -- or destroys one its provider never stops -- once no action is
+    in flight and none began for the idle hold (`boxes.hold` of the cold starts its hold
     avoids, the provider's `avoids`, bounded by `hold_bound`)."""
     from fsla_devtools.locks import host
 
@@ -982,6 +983,8 @@ def mind(kind: str | None = None) -> int:
         state = read_state(kind)
         if not up(state) or state["box"]["id"] != box:
             print(f"gpu: the {kind} box {box} is down: the minder ends", flush=True)
+            return 0
+        if getattr(provider, "ends_idle", False) and settle_gone(kind, provider, settings, box):
             return 0
         hold = book.hold(provider.cold_start_secs, settings, provider.avoids,
                          hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"]),
@@ -1013,8 +1016,7 @@ def mind(kind: str | None = None) -> int:
                     write_state(state, kind)
                 print(f"gpu: the {kind} box's cold start {sample}", flush=True)
         if getattr(provider, "ends_idle", False):
-            if state.get("cold") is not None:
-                return 0
+            #: it ends itself; the minder watches for its end (`settle_gone`), so its state never outlives it
             continue
         idle = time.time() - max(since, marks["last"] or 0.0)
         if not marks["busy"] and idle >= hold:
@@ -1028,6 +1030,34 @@ def mind(kind: str | None = None) -> int:
                 state["idle_secs"] = round(state.get("idle_secs", 0.0) + idle, 1)
                 write_state(state, kind)
             return stop(kind) if provider.stops else destroy(kind)
+
+
+def settle_gone(kind: str, provider: object, settings: dict, box_id: str) -> bool:
+    """Whether the provider's recorded box `box_id` ended itself (its provider's two reads agree it is GONE): then its
+    session is booked and its state cleared (GPU session 4: a Modal sandbox that ended itself stayed `running` in its
+    state until a destroy by hand)."""
+    from fsla_devtools.locks import host
+
+    state = read_state(kind)
+    if not state or state["box"]["id"] != box_id:
+        return False
+    box = boxes.Box.from_json(state["box"])
+    seen = provider.status(box)
+    if not (seen.state == "GONE" and seen.verified):
+        return False
+    with host.file_lock(LOCK, label="gpu mind"):
+        state = read_state(kind)
+        if not state or state["box"]["id"] != box_id:
+            return True
+        close_tunnel(state)
+        box = boxes.Box.from_json(state["box"])
+        if box.running_since:
+            box.running_secs += max(0.0, time.time() - box.running_since)
+            box.running_since = None
+        _book_session(kind, settings, provider, state, box, True)
+        write_state(None, kind)
+    print(f"gpu: the {kind} box {box_id} ended itself (two reads): its session booked, its state cleared", flush=True)
+    return True
 
 
 def worst_minutes(provider: object, settings: dict, book: boxes.Book, minutes: int, for_secs: int | None) -> float:
@@ -1075,7 +1105,20 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             #: same box, never a second one
             box = boxes.Box.from_json(state["box"])
             seen = provider.status(box)
-            if seen.state == "STOPPED" and seen.verified and provider.stops:
+            if seen.state == "GONE" and seen.verified:
+                #: it ended itself (its idle end, its cap: a Modal sandbox, a box its guard powered off and its provider
+                #: deleted) -- booked, its state cleared, and a new one started below, never a failed start (the placer
+                #: would fault the provider for it: GPU session 4)
+                close_tunnel(state)
+                if box.running_since:
+                    box.running_secs += max(0.0, time.time() - box.running_since)
+                    box.running_since = None
+                _book_session(kind, settings, provider, state, box, True)
+                write_state(None, kind)
+                print(f"gpu: the {kind} box {box.id} ended itself (two reads): its session booked, a new one starts",
+                      file=sys.stderr)
+                state = None
+            elif seen.state == "STOPPED" and seen.verified and provider.stops:
                 #: its own idle guard (or its cap's shutdown) powered it off: stopped, its disk kept, resumed below
                 close_tunnel(state)
                 state["state"] = "stopped"
@@ -1255,22 +1298,7 @@ def destroy(kind: str | None = None) -> int:
         _end(settings, provider, box, state)
         close_tunnel(state)
         gone = provider.destroy(box)
-        minutes = (time.time() - box.created) / 60.0
-        running = box.running_secs / 60.0
-        if getattr(provider, "ends_at_cap", False) and state.get("minutes"):
-            #: a box its provider ends at the cap (Modal's sandbox) ran no longer than the cap, however late it is booked
-            minutes, running = min(minutes, state["minutes"] + 1), min(running, state["minutes"] + 1)
-        dollars = provider.cost(running, minutes)
-        book = boxes.book(kind, settings)
-        book.record({
-            "vm": box.id, "name": box.name, "purpose": state.get("purpose", "bazel --gpu"), "minutes": round(minutes, 1),
-            "running_minutes": round(running, 1), "dollars": dollars, "gone": gone, "phases": box.phases,
-            **({"image": state["image"]} if state.get("image") else {}),
-            **({"end": state["end"]} if state.get("end") else {}),
-            **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
-            **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {}),
-            **({"buildbuddy": state["buildbuddy"]} if state.get("buildbuddy") else {})})
-        print(f"gpu: the book {book.path}: {book.publish(f'{kind} box {box.id}: its session booked')}", file=sys.stderr)
+        minutes, running, dollars, book = _book_session(kind, settings, provider, state, box, gone)
         if not gone:
             state["box"] = box.to_json()
             write_state(state, kind)
@@ -1280,6 +1308,29 @@ def destroy(kind: str | None = None) -> int:
         print(f"gpu: {kind} box {box.id} gone (two reads), {minutes:.1f} min ({running:.1f} running), at most "
               f"${dollars:.2f}; ${book.spent():.2f} of the book's ceiling spent")
     return 0
+
+
+def _book_session(kind: str, settings: dict, provider: object, state: dict, box: boxes.Box,
+                  gone: bool) -> tuple[float, float, float, boxes.Book]:
+    """A box's session booked (`destroy`, and a start that finds its recorded box ended itself): its minutes, running
+    minutes and dollars, and the book."""
+    minutes = (time.time() - box.created) / 60.0
+    running = box.running_secs / 60.0
+    if getattr(provider, "ends_at_cap", False) and state.get("minutes"):
+        #: a box its provider ends at the cap (Modal's sandbox) ran no longer than the cap, however late it is booked
+        minutes, running = min(minutes, state["minutes"] + 1), min(running, state["minutes"] + 1)
+    dollars = provider.cost(running, minutes)
+    book = boxes.book(kind, settings)
+    book.record({
+        "vm": box.id, "name": box.name, "purpose": state.get("purpose", "bazel --gpu"), "minutes": round(minutes, 1),
+        "running_minutes": round(running, 1), "dollars": dollars, "gone": gone, "phases": box.phases,
+        **({"image": state["image"]} if state.get("image") else {}),
+        **({"end": state["end"]} if state.get("end") else {}),
+        **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
+        **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {}),
+        **({"buildbuddy": state["buildbuddy"]} if state.get("buildbuddy") else {})})
+    print(f"gpu: the book {book.path}: {book.publish(f'{kind} box {box.id}: its session booked')}", file=sys.stderr)
+    return minutes, running, dollars, book
 
 
 def image(family: str, kind: str | None = None) -> int:

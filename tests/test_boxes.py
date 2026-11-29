@@ -867,6 +867,30 @@ class Lifecycle(_Box):
         self.assertEqual(gpu.start(30), 0)
         self.assertTrue(gpu.state_path("nebius").is_file())
 
+    def test_a_box_that_ended_itself_is_booked_and_a_start_makes_a_new_one(self):
+        """GPU session 4: a Modal sandbox that ended itself stayed `running` in its state, and the next start on
+        demand failed on it ('GONE, not running'), which faulted the provider for ten minutes. Its two reads agreeing
+        it is gone, its session is booked and its state cleared -- by the start, and by the minder of a box that ends
+        itself -- and the start makes a new box."""
+        self.assertEqual(gpu.start(30), 0)
+        self.fake.status = lambda box: boxes.Status("GONE", None, True)
+        #: its tunnel closed with it
+        with mock.patch.object(gpu, "close_tunnel"), mock.patch.object(gpu, "up", return_value=False):
+            self.assertEqual(gpu.start(30), 0)
+        self.assertEqual([c[0] for c in self.fake.calls], ["start", "start"])
+        session = json.loads(self.book.read_text())["sessions"][-1]
+        self.assertEqual((session["vm"], session["gone"]), ("vm-1", True))
+        self.assertEqual(gpu.read_state()["state"], "running")
+        #: the minder's settle: booked once, the state cleared; one read that does not agree settles nothing
+        before = len(json.loads(self.book.read_text())["sessions"])
+        self.fake.status = lambda box: boxes.Status("GONE", None, False)
+        self.assertFalse(gpu.settle_gone("nebius", self.fake, gpu._served("nebius")[1], "vm-1"))
+        self.fake.status = lambda box: boxes.Status("GONE", None, True)
+        with mock.patch.object(gpu, "close_tunnel"):
+            self.assertTrue(gpu.settle_gone("nebius", self.fake, gpu._served("nebius")[1], "vm-1"))
+        self.assertIsNone(gpu.read_state())
+        self.assertEqual(len(json.loads(self.book.read_text())["sessions"]), before + 1)
+
     def test_start_stop_resume_destroy_books_the_session(self):
         self.assertEqual(gpu.start(30), 0)
         state = gpu.read_state()

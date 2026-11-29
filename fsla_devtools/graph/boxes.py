@@ -364,12 +364,19 @@ set -u
 marks=@MARKS@; work=@ROOT@/work; hold_file=@HOLD@; margin=@MARGIN@
 mkdir -p "$marks"; [ -e "$marks/armed" ] || touch "$marks/armed"
 idle_end() {
-  [ -n "$(ls -A "$work" 2>/dev/null)" ] && return 1
-  hold=$(cat "$hold_file" 2>/dev/null) || return 1
-  case "$hold" in ''|*[!0-9]*) return 1 ;; esac
+  hold=$(cat "$hold_file" 2>/dev/null) || { said "no idle hold at $hold_file"; return 1; }
+  case "$hold" in ''|*[!0-9]*) said "the idle hold is not a number: $hold"; return 1 ;; esac
   last=$(stat -c %Y "$marks/last-action" 2>/dev/null || stat -c %Y "$marks/armed")
   age=$(( $(date +%s) - last ))
-  [ "$age" -ge $(( hold + margin )) ]
+  [ "$age" -ge $(( hold + margin )) ] || return 1
+  held=$(ls -A "$work" 2>/dev/null | head -5 | tr '\n' ' ')
+  # what keeps a box past its hold, said once a change (GPU session 4: a sandbox lived to its cap, nothing said why)
+  if [ -n "$held" ]; then said "past its hold ($age s), held up by $work: $held"; return 1; fi
+}
+said() {
+  [ "$(cat "$marks/held-by" 2>/dev/null)" = "$1" ] && return 0
+  printf '%s' "$1" > "$marks/held-by"
+  echo "fsla-box-idle: $(date -u +%FT%TZ) $1"
 }
 if [ "${1:-}" = once ]; then idle_end; exit $?; fi
 while sleep @POLL@; do
