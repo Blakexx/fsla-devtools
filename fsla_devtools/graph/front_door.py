@@ -25,6 +25,11 @@ depends on this module or is it: Bazel's host platform first, then this machine'
 platforms (`host.gpu_platforms`, while `host.remote_executor` is set) and the ones that report a test none satisfies, so a
 device test routed by its needs runs on the first platform that has them.
 
+It makes THE SHELL LAYER (`fsla_devtools.shell_layer`) before a build, test or run: every set the workspace's
+`.bazelrc` mounts into its hermetic sandbox -- the pinned dev box base's shell, coreutils and the libraries they load, at
+the fixed path `/var/tmp/fsla-shell/<key>` -- composed in the build cache's `shell/` once per machine and linked there (a
+stat when it is); and it puts the rc's mount set into every action's cache key (`sandbox_key`).
+
 It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refused before Bazel starts while a watched
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
 the cap, the census, a removal that takes the output base with it), which starts no Bazel build; and every Bazel
@@ -50,7 +55,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fsla_devtools import config, pinned
+from fsla_devtools import config, pinned, shell_layer
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, devices, platforms
 from fsla_devtools.locks import host
@@ -82,6 +87,11 @@ def _cache() -> Path:
 def bundles() -> Path:
     """The bundle cache (fsla_devtools.graph.bundle): the bundles by content, and the commits they are built from."""
     return Path(config.machine("host.build_cache")) / "bundles"
+
+
+def shell_store() -> Path:
+    """The shell layers, unpacked by digest (fsla_devtools.shell_layer), each linked at its fixed path."""
+    return Path(config.machine("host.build_cache")) / "shell"
 
 
 #: the commands that read no repository, so no bundle is built before them
@@ -201,12 +211,27 @@ OWN_PINS = "FSLA_GRAPH_OWN_PINS"
 STATUS = CHECKOUT / "bazel" / "status.sh"
 
 
+#: the execution property that carries the sandbox's mount set into every action's key (`sandbox_key`)
+SANDBOX_PROPERTY = "fsla-sandbox"
+
+
+def sandbox_key(workspace: Path) -> str:
+    """THE MOUNT SET IN EVERY ACTION'S CACHE KEY: `--remote_default_exec_properties=fsla-sandbox=<digest>`, the digest of
+    the workspace's rc's mount pairs (`shell_layer.mount_set`), so a change to what a sandbox sees misses every result
+    made under the old set. An execution property is in the key of every action, a Starlark action without the default
+    shell environment and a tool built for the exec configuration too (an `--action_env` reaches only the actions that
+    take the default environment, a `--platform_suffix` no exec tool); empty for an rc that mounts nothing."""
+    rc = workspace / ".bazelrc"
+    digest = shell_layer.mount_set(rc.read_text()) if rc.is_file() else None
+    return f"build --remote_default_exec_properties={SANDBOX_PROPERTY}={digest}\n" if digest else ""
+
+
 def workspace_rc(workspace: Path) -> Path | None:
     """The workspace's own settings, where it depends on this module: the build's stamp, this checkout's `bazel/status.sh`
     as its `--workspace_status_command` (the one stamp script of every repository), and, where the build is not one by the
     workspace's own pins (`OWN_PINS`), this checkout as the override of its `fsla_devtools` pin and the machine's
     execution platforms (`fsla_devtools.graph.platforms`, whose `//platforms` an older pin lacks) -- which this module's
-    own workspace takes too."""
+    own workspace takes too; and every workspace's sandbox mount set in every action's key (`sandbox_key`)."""
     depends, own_pins = depends_on_module(workspace), os.environ.get(OWN_PINS)
     if not depends and not is_module(workspace):
         return None
@@ -214,6 +239,7 @@ def workspace_rc(workspace: Path) -> Path | None:
     return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
         f"# written by fsla_devtools.graph.front_door for {workspace.name}: the fsla-devtools checkout it ran from\n"
         + (f"build --workspace_status_command={STATUS}\n" if depends else "")
+        + sandbox_key(workspace)
         + ("" if own_pins or not depends else f"common --override_module={MODULE}={CHECKOUT}\n")
         + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
 
@@ -305,6 +331,8 @@ def main(argv: list[str], workspace: Path) -> int:
         worktrees.sweep(workspace)
         floor.hold(command, workspace)
         contents.trim_if_due()
+        #: THE SHELL LAYER before the build: every one the workspace's rc mounts into its sandbox exists at its fixed path
+        shell_layer.ensure_named(workspace / ".bazelrc", shell_store(), _cache() / "repository")
     dev_config_link(workspace)
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fsla_devtools import hermetic
+from fsla_devtools import hermetic, shell_layer
 
 #: a home directory, spelled so this file carries none (the tripwire reads it)
 HOME = "/" + "home" + "/someone"
@@ -24,19 +24,34 @@ class Sandbox(unittest.TestCase):
     """`--sandbox`: the workspace's rc holds the hermetic sandbox, its mounts are named, its opt-outs are named."""
 
     RC = "".join(f"build {flag}\n" for flag in hermetic.SANDBOX_FLAGS)
-    ALLOW = {"mounts": {"/bin": "the shell"}, "opt_outs": {"kind:_tier_test": "the locks", "//:docs": "the history"}}
+    ALLOW = {"mounts": {"/bin/bash": "the shell", "host:/dev/nvidia0": "the card"},
+             "opt_outs": {"kind:_tier_test": "the locks", "//:docs": "the history"}}
+    SET, OTHER = "ab" * 32, "cd" * 32
+
+    def mount(self, pair: str) -> list[str]:
+        return hermetic.sandbox(self.RC + f"build --sandbox_add_mount_pair={pair}\n", [], self.ALLOW, self.SET)
 
     def test_an_rc_with_the_sandbox_and_named_mounts_passes(self):
-        self.assertEqual(hermetic.sandbox(self.RC + "build --sandbox_add_mount_pair=/bin\n", [], self.ALLOW), [])
+        rc = self.RC + "".join(f"build {line}\n" for line in shell_layer.lines(self.SET))
+        self.assertEqual(hermetic.sandbox(rc, [], self.ALLOW, self.SET), [])
+        self.assertEqual(self.mount("/dev/nvidia0"), [])
 
     def test_a_missing_flag_is_refused_naming_it(self):
         found = hermetic.sandbox("build --spawn_strategy=linux-sandbox,local\n", [], self.ALLOW)
-        self.assertEqual(len(found), len(hermetic.SANDBOX_FLAGS) - 1)
+        self.assertEqual(len(found), 2)
         self.assertTrue(all("the hermetic sandbox is off" in f for f in found))
 
-    def test_an_unnamed_mount_is_refused(self):
-        found = hermetic.sandbox(self.RC + "build --sandbox_add_mount_pair=/etc\n", [], self.ALLOW)
-        self.assertEqual(found, [".bazelrc: mounts /etc into every sandbox, which no `mounts` entry names with why"])
+    def test_the_machine_s_shell_is_refused_naming_the_set_s_line(self):
+        self.assertEqual(self.mount("/bin"), [
+            ".bazelrc: mounts the machine's /bin into every sandbox, which no `mounts` entry names (`host:/bin`) with "
+            f"why: the shell layer's is `--sandbox_add_mount_pair={shell_layer.ROOT}/{self.SET}/bin:/bin`"])
+
+    def test_a_set_s_line_of_another_set_or_off_its_directories_is_refused(self):
+        self.assertIn("from the shell layer's set cdcdcdcdcdcd, not abababababab",
+                      self.mount(f"{shell_layer.ROOT}/{self.OTHER}/bin:/bin")[0])
+        for pair in (f"{shell_layer.ROOT}/{self.SET}/etc:/etc", f"{shell_layer.ROOT}/{self.SET}/usr/bin:/bin"):
+            with self.subTest(pair):
+                self.assertIn("a line mounts one of the set's directories", self.mount(pair)[0])
 
     def test_an_opt_out_is_refused_unless_its_label_or_kind_is_named(self):
         rows = [row(owner="//:tier", kind="_tier_test", tags=["no-sandbox"]),

@@ -61,7 +61,8 @@ MACHINE: dict[str, dict[str, Key]] = {
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
                            "(`bazel/`), the bundles by content and the commits they are built from (`bundles/`), the "
                            "fsla-devtools commits the repositories pin, each checked out once for its front door "
-                           "(`devtools/`, bazel/bazel), the results index (`results/`), the machine's execution "
+                           "(`devtools/`, bazel/bazel), the hermetic sandbox's shell layers by digest (`shell/`), the results "
+                           "index (`results/`), the machine's execution "
                            "platforms' repository the front door writes (`platforms/`, fsla_devtools.graph.platforms); "
                            "wipeable"),
         #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)

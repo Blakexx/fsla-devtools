@@ -1,8 +1,8 @@
 {
   "machine": {
-    "/bin/bash": "Bazel's own shell: its test wrapper and genrule setup are bash scripts, and every script the graph writes runs in it; what runs in it is plumbing (redirection, exec), whose bytes no shell release changes",
-    "/bin": "the action search path Bazel fixes (never the client's): the machine's coreutils copy, list and print, transforming no content the graph keys on",
-    "/usr/bin": "the action search path Bazel fixes (never the client's): the machine's coreutils copy, list and print, transforming no content the graph keys on",
+    "/bin/bash": "Bazel's own shell: its test wrapper and genrule setup are bash scripts, and every script the graph writes runs in it -- in the sandbox the shell layer's (pins/devbox_base_pin.json), never the machine's; what runs in it is plumbing (redirection, exec), whose bytes no shell release changes",
+    "/bin": "the action search path Bazel fixes (never the client's): in the sandbox the shell layer's coreutils, which copy, list and print, transforming no content the graph keys on",
+    "/usr/bin": "the action search path Bazel fixes (never the client's): in the sandbox the shell layer's coreutils, which copy, list and print, transforming no content the graph keys on",
     "/usr/local/bin": "the action search path Bazel fixes for its own C++ and genrule actions (never the client's)",
     "/usr/bin/env": "rules_python's own wheel-record rewriter (`wheel_record_rewriter_py`, a script rules_python expands for a wheel whose scripts it rewrites): its shebang, which no graph action runs -- the environment runs every Python file on its own interpreter"
   },
@@ -12,12 +12,20 @@
     "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine"
   },
   "mounts": {
-    "/bin": "Bazel's fixed action path and /bin/bash, the shell every script the graph writes runs in",
-    "/usr/bin": "Bazel's fixed action path: the coreutils an action's plumbing copies, lists and prints with",
-    "/usr/local/bin": "Bazel's fixed action path for its own C++ and genrule actions",
-    "/lib64": "the dynamic loader every machine binary above starts through",
-    "/lib/x86_64-linux-gnu": "the C library and the libraries those binaries load",
-    "/usr/lib/x86_64-linux-gnu": "the C library and the libraries those binaries load, by their /usr path"
+    "/bin/bash": "the shell layer's (pins/devbox_base_pin.json, fsla_devtools.shell_layer): Bazel's shell, in which its test wrapper, genrule setup and every script the graph writes run",
+    "/bin/sh": "the shell layer's: the POSIX shell (dash) a `#!/bin/sh` script a rule ships starts in",
+    "/usr/bin/env": "the shell layer's: the `#!/usr/bin/env` a rule's script starts through (rules_python's bootstrap, rules_oci's descriptor)",
+    "dpkg:coreutils": "the shell layer's coreutils, every program of the package: the plumbing an action's script copies, lists, prints and names paths with (cat, cp, ln, mkdir, dirname, readlink, ...), transforming no content the graph keys on",
+    "dpkg:libc6": "the shell layer's C library, every shared object of glibc's package (libc, libm, libpthread, libdl, librt, libutil, the loader...): what a binary built for glibc -- the pinned Python, the pinned toolchain's programs -- loads by name from the system, never a file of its own release",
+    "dpkg:libstdc++6": "the shell layer's C++ runtime (libstdc++.so.6): torch's extension modules and every wheel built against the system's C++ library load it by name, never from their own release; to be declared by the environment that needs it (owed)",
+    "dpkg:libgcc-s1": "the shell layer's GCC runtime (libgcc_s.so.1), which libstdc++ and C++ wheels load by name",
+    "dpkg:sed": "the shell layer's sed: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
+    "dpkg:grep": "the shell layer's grep: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
+    "dpkg:findutils": "the shell layer's find: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
+    "/usr/bin/git": "the shell layer's git: the tree is the checkout's git index and the stamp its commit (the `tools` entry), so a check of the tree or of a commit (`tree_test(git = True)`, the declarations, a bundle's state) reads them with git's own builtins; its helpers (/usr/lib/git-core) are not mounted",
+    "dpkg:libatomic1": "the shell layer's libatomic.so.1: the pinned mold release (pins/mold_pin.json) loads it by name, as it does glibc's objects and libgcc_s",
+    "/usr/bin/git-receive-pack": "the shell layer's git-receive-pack (a link to git): the receiving side git runs by name for a push to a repository on the same disk, which a test of the worktree sweep and of a bundle's state makes",
+    "/usr/bin/git-upload-pack": "the shell layer's git-upload-pack (a link to git): the sending side git runs by name for a clone or fetch from a repository on the same disk"
   },
   "opt_outs": {
     "kind:_tier_test": "a test tier or device lane takes the machine's locks in host.lock_dir and reads the dev config through the checkout's .bazel/dev-config, neither of which the sandbox holds; a device tier opens the GPU",

@@ -121,9 +121,10 @@ def _hermetic_test_impl(ctx):
         sources = shell.quote(sources_list.short_path),
         allowlists = " ".join(["--allowlist " + shell.quote(f.short_path) for f in allowlists]),
         cc = " --cc" if ctx.attr.cc else "",
-        sandbox = " --sandbox" if ctx.attr.sandbox else "",
+        sandbox = " --sandbox --shell-layer " + shell.quote(ctx.file._shell_layer.short_path) if ctx.attr.sandbox else "",
     ), is_executable = True)
-    files = rows + starlark + env + allowlists + [rows_list, sources_list, ctx.file.lock, ctx.file.bazelrc]
+    files = rows + starlark + env + allowlists + [rows_list, sources_list, ctx.file.lock, ctx.file.bazelrc,
+                                                  ctx.file._shell_layer]
     return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = files).merge(runfiles))]
 
 _hermetic_test = rule(
@@ -144,6 +145,8 @@ _hermetic_test = rule(
         "check": attr.label(allow_files = True, doc = "the check's code for `python`: the environment extension's " +
                                                      "`hermetic` repository's `:check`"),
         "_default": attr.label(default = Label("//bazel:hermetic.json"), allow_single_file = True),
+        #: the shell layer's pin: the image whose paths the rc's mounts name (fsla_devtools.shell_layer)
+        "_shell_layer": attr.label(default = Label("//pins:devbox_base_pin.json"), allow_single_file = True),
     },
 )
 

@@ -16,6 +16,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.record` | the record of a build output: the program a `results_store` run target starts, storing each output file unless its record already holds it |
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
+| `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
@@ -448,7 +449,8 @@ dev config (the shared caches and the bundle cache, build without the bytes and 
 [below](#remote)), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
 checkout it runs from (an rc file of the workspace's own) -- the pinned commit's, or the dev config's
 `workspace.devtools`, so a change made there is the one the graph runs -- holds the quiet lock shared around each build
-phase and holds the build's limit ([below](#the-builds-limit)).
+phase and holds the build's limit ([below](#the-builds-limit)). Before a build, test or run it makes every shell layer set the workspace's
+`.bazelrc` mounts into its sandbox and puts the mount set into every action's key ([below](#the-shell-layer)).
 
 <a id="the-stub"></a>**The stub.** Every repository's `bazel/bazel` is a copy of this repository's (`bazel/bazel`,
 standard library only, since it runs before any environment exists). It reads the checkout's pin -- its `MODULE.bazel`'s
@@ -506,11 +508,44 @@ this module for `rctx.which("<tool>")` and `rctx.execute(["<tool>", ...])`, each
 `.bazelrc` keeps rules_cc from detecting the machine's compiler (`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`). With `sandbox = True`
 the workspace builds in THE HERMETIC SANDBOX: its own `.bazelrc` (never the front door's, since a bundle builds an old
 commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the hermetic linux-sandbox, no network,
-`--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why (the default
-names Bazel's action path and the C library), and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
+`--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why, and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
 `no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
 `kind:<rule>`. A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
 the checks that run on a store venv wait for the environment composed in the graph.
+
+<a id="the-shell-layer"></a>**The shell layer** (`fsla_devtools.shell_layer`). What a sandboxed action runs without
+declaring it -- `/bin/bash` (Bazel's shell), `/bin/sh`, `/usr/bin/env` and the coreutils, the sed, grep and find Bazel's
+own test runner and rules_python's bootstrap run, git and its pack programs for the tree and the stamp, and the C and
+C++ runtimes a binary built for the system loads by name -- is THE PINNED DEV BOX BASE's (`pins/devbox_base_pin.json`: buildpack-deps:jammy by
+digest, fsla's `devbox_base`; glibc 2.35, above the pinned host toolchain's 2.28 floor), never the machine's, so a local
+action runs on the same shell and C library as a remote one on any host OS (Ubuntu 26.04's coreutils, which live under
+`/usr/lib/cargo`, broke the machine's mounts). And it is EXACT FILES: the programs `bazel/hermetic.json`'s `mounts` names
+(a path, or `dpkg:<package>`, the package's files in the set's directories as the image's dpkg lists them) and the
+loader and libraries their ELF files need, closed over -- 159 paths, 21 MB: 118 entries of `/usr/bin` and 40 of
+`/usr/lib/x86_64-linux-gnu` (the image's own `ldd` set for bash and the coreutils, glibc's objects, libstdc++, libgcc_s,
+and the libatomic the pinned mold loads) -- never a whole directory of the image or the machine, so an action that runs anything else (a `tar`, a `perl`, the
+machine's libraries) fails until it declares it. The front door fetches the image by its digest (the index, its
+`linux/amd64` manifest, each layer, every blob checked against the digest that names it, read from Bazel's repository
+cache when there and written into it when fetched), unpacks it once per machine into `<host.build_cache>/shell/image/`
+(727 MB, 22 s; whiteouts applied, links as written, no devices, no set-id bit), composes the set from it into
+`<host.build_cache>/shell/<key>` (hard links; a `MANIFEST` names each file and why it is there) and links it at the FIXED
+PATH `/var/tmp/fsla-shell/<key>`, the same on every machine. The KEY is the digest of the image, its platform, the
+program entries and the composition's form, so a workspace's `.bazelrc` names it in static lines, one a directory the
+set fills (`/bin`, `/usr/bin`, `/lib64`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`), each mounted at itself
+-- `python3 -m fsla_devtools.shell_layer --lines` prints them -- and the hermetic check holds each to the key. Every set
+an rc names is made before a build, test or run (a stat when it is). THE MOUNT SET IS IN EVERY ACTION'S CACHE KEY: the
+front door writes `--remote_default_exec_properties=fsla-sandbox=<digest of the rc's mount pairs>` into the workspace's
+rc, and an execution property is in the key of every action, so a change to what a sandbox sees misses every result
+made under the old set. The two other forms each miss actions (measured 2026-11-29 on a genrule, a Starlark action, a
+test and an exec-configuration tool, the disk cache alone): an `--action_env` reaches only an action that takes the
+default shell environment (`use_default_shell_env`), so a Starlark action without it kept its key and hit; a
+`--platform_suffix` moves the target configuration's output paths but not the exec configuration's (`k8-opt-exec`), so
+a tool built for the exec configuration hit. A target's own `exec_properties` (fsla's compile sizes) keep the
+property: it is merged with them, never replaced (measured the same way). Beside the set's lines, the `mounts` section
+names each HOST INPUT a sandbox reads, `host:<path>` (`host:<source>:<target>` where they differ), with why -- the
+default names none -- and a program entry belongs to this module's allowlist alone, the one set's. A target tagged out
+of the sandbox (an `opt_outs` entry) and a `bazel run` run on the machine's own `/bin` and `/usr`, their one host
+dependency.
 
 <a id="the-starlark-layout"></a>**The Starlark layout** (`starlark_layout_test`, `fsla_devtools.starlark_layout`). Bazel keys a fetched
 repository on the file that defines its rule and on everything that file loads, so a repository rule shares its file

@@ -58,8 +58,25 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("--workspace_status_command=", text)
         self.assertNotIn("--override_module", text)
 
+    def test_the_sandbox_s_mount_set_is_in_every_action_s_key_and_moves_with_it(self):
+        workspace = self._workspace('module(name = "w")\nbazel_dep(name = "fsla_devtools", version = "0.1.0")\n')
+        self.assertNotIn(front_door.SANDBOX_PROPERTY, front_door.workspace_rc(workspace).read_text())
+        texts = []
+        for target in ("/bin", "/usr/bin"):
+            (workspace / ".bazelrc").write_text(f"build --sandbox_add_mount_pair={target}\n")
+            texts.append(front_door.workspace_rc(workspace).read_text())
+            self.assertIn(f"build --remote_default_exec_properties={front_door.SANDBOX_PROPERTY}=", texts[-1])
+        self.assertNotEqual(texts[0], texts[1])
+
     def test_a_workspace_that_does_not_gets_no_override(self):
         self.assertIsNone(front_door.workspace_rc(self._workspace('module(name = "w")\nbazel_dep(name = "other")\n')))
+
+    def test_a_workspace_that_does_not_still_keys_its_actions_on_its_mount_set(self):
+        workspace = self._workspace('module(name = "fsla_devtools")\n')
+        (workspace / ".bazelrc").write_text("build --sandbox_add_mount_pair=/bin\n")
+        text = front_door.workspace_rc(workspace).read_text()
+        self.assertIn(f"--remote_default_exec_properties={front_door.SANDBOX_PROPERTY}=", text)
+        self.assertNotIn("--override_module", text)
 
     def test_the_machine_rc_names_the_machine_s_caches(self):
         text = front_door.machine_rc().read_text()

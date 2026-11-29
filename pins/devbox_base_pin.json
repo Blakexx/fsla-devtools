@@ -1,0 +1,9 @@
+{
+    "name": "devbox_base",
+    "role": "the hermetic sandbox's shell layer (fsla_devtools.shell_layer): every sandboxed action's /bin and /usr -- the shell, coreutils, the dynamic loader and the C library -- are this image's, unpacked by its digest, never the machine's; the same image as fsla's dev box base (its MODULE.bazel `devbox_base`), so a local action and a remote one on it run on one shell and one glibc (2.35, above the pinned host toolchain's 2.28 floor)",
+    "upstream": "https://hub.docker.com/_/buildpack-deps",
+    "version": "jammy",
+    "image": "index.docker.io/library/buildpack-deps",
+    "digest": "sha256:12415f057b11a5d155b7262cfdc9e6cb4127a3cf1f5a447e063e41b9c176b70e",
+    "platform": "linux/amd64"
+}

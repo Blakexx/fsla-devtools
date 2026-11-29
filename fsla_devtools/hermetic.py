@@ -21,7 +21,12 @@ It reads, and refuses:
 - with `--cc`, a `.bazelrc` that lets rules_cc detect the machine's compiler: it keeps
   `--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`, so the one C++ toolchain is the pinned one.
 - with `--sandbox`, a `.bazelrc` without THE HERMETIC SANDBOX (`SANDBOX_FLAGS`: only an action's declared inputs and
-  the allowlist's `mounts` are visible to it, no network), or with a `--sandbox_add_mount_pair` no `mounts` entry names;
+  the allowlist's `mounts` are visible to it, no network), or with a `--sandbox_add_mount_pair` no `mounts` entry names:
+  every layer line mounts one of THE SHELL LAYER's directories (`fsla_devtools.shell_layer.DIRECTORIES`) at itself from
+  the set the pin (`--shell-layer`) and the module's allowlist's program entries make (`shell_layer.key`: the set's
+  path names it, so a line of another image or another program list is refused), and every other is a MACHINE path a
+  `mounts` entry names `host:<path>` (`host:<source>:<target>` where they differ) -- a host input the sandbox reads,
+  with why; a program entry (a path, or `dpkg:<package>`) belongs to the module's allowlist alone, the one set's;
   and AN OPT-OUT -- a target's `no-sandbox`, `local`, `requires-network`, `no-remote-exec` or `external` tag, as the
   aspect reads `ctx.rule.attr.tags` -- that no `opt_outs` entry names, by the target's label or its rule's kind
   (`kind:<rule>`). The flags live in the workspace's own rc, never the front door's: a bundle builds an old commit by
@@ -35,6 +40,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import shell_layer
 from .results.store import machine_paths
 
 #: an absolute path under the machine's own directories, as a word or inside one (`PATH=/bin:/usr/bin`, `#!/bin/bash`),
@@ -117,17 +123,37 @@ def sources(files: list[Path], allow: dict) -> list[str]:
     return found
 
 
-def sandbox(bazelrc: str, rows: list[dict], allow: dict) -> list[str]:
-    """The hermetic sandbox's findings: a flag the rc lacks, a mount the allowlist does not name, an opt-out it does
-    not name (by the target's label, or `kind:<its rule's kind>`)."""
+def mount(pair: str, allow: dict, set_key: str | None) -> str | None:
+    """A `--sandbox_add_mount_pair` value's finding: one of the shell layer's directories, at itself, from the set of
+    `set_key`; or a machine path a `mounts` entry names `host:<path>`; else what is wrong with it."""
+    found, path, target = shell_layer.split(pair)
+    lines = "`python3 -m fsla_devtools.shell_layer --lines`"
+    if found is None:
+        key = f"host:{path}" if path == target else f"host:{path}:{target}"
+        if key in allow["mounts"]:
+            return None
+        layer = (f": the shell layer's is `--sandbox_add_mount_pair={shell_layer.ROOT}/{set_key}{target}:{target}`"
+                 if set_key and target in shell_layer.DIRECTORIES else "")
+        return (f".bazelrc: mounts the machine's {path} into every sandbox, which no `mounts` entry names "
+                f"(`{key}`) with why{layer}")
+    if found != set_key:
+        return (f".bazelrc: mounts {target} from the shell layer's set {found[:12]}, not {(set_key or 'none')[:12]}, the "
+                f"one the pin and the allowlist's programs make: its lines are {lines}'s")
+    if path != target or target not in shell_layer.DIRECTORIES:
+        return (f".bazelrc: mounts the set's {path} at {target}: a line mounts one of the set's directories "
+                f"({', '.join(shell_layer.DIRECTORIES)}) at itself, {lines}")
+    return None
+
+
+def sandbox(bazelrc: str, rows: list[dict], allow: dict, set_key: str | None = None) -> list[str]:
+    """The hermetic sandbox's findings: a flag the rc lacks, a mount that is neither of the shell layer's set `set_key`
+    nor a named host input, an opt-out the allowlist does not name (by the target's label, or `kind:<its rule's
+    kind>`)."""
     words = [w.strip("'\"") for m in _RC_LINE.finditer(bazelrc) for w in m.group(1).split()]
     found = [f".bazelrc: the hermetic sandbox is off: add `build {flag}` (an action sees only its inputs and the "
              "allowlist's mounts)" for flag in SANDBOX_FLAGS if flag not in words]
-    for word in words:
-        if word.startswith("--sandbox_add_mount_pair="):
-            source = word.split("=", 1)[1].split(":", 1)[0]
-            if source not in allow["mounts"]:
-                found.append(f".bazelrc: mounts {source} into every sandbox, which no `mounts` entry names with why")
+    pairs = [word.split("=", 1)[1] for word in words if word.startswith("--sandbox_add_mount_pair=")]
+    found += [finding for pair in pairs if (finding := mount(pair, allow, set_key)) is not None]
     for row in rows:
         for tag in sorted(set(row.get("tags") or []) & set(OPT_OUTS)):
             if row["owner"] not in allow["opt_outs"] and f"kind:{row.get('kind')}" not in allow["opt_outs"]:
@@ -161,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cc", action="store_true", help="the workspace compiles C++: its one toolchain is the pinned one")
     ap.add_argument("--sandbox", action="store_true", help="the workspace builds in the hermetic sandbox: its rc, mounts "
                     "and opt-outs are checked")
+    ap.add_argument("--shell-layer", type=Path, help="the shell layer's pin (pins/devbox_base_pin.json): with the "
+                    "first allowlist's programs, the set the rc's mounts name")
     a = ap.parse_args(argv)
     allow = merged(a.allowlist)
     rows = [row for listed in a.rows.read_text().split() for row in json.loads(Path(listed).read_text())]
@@ -170,7 +198,13 @@ def main(argv: list[str] | None = None) -> int:
         found.append(".bazelrc: the machine's C++ toolchain is detectable: keep "
                      "`common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`, the one C++ toolchain is the pinned one")
     if a.sandbox:
-        found += sandbox(a.bazelrc.read_text(), rows, allow)
+        own = [json.loads(path.read_text()).get("mounts", {}) for path in a.allowlist]
+        set_key = (shell_layer.key(json.loads(a.shell_layer.read_text()), shell_layer.programs(own[0]))
+                   if a.shell_layer and own else None)
+        found += [f"{path}: `mounts` names the shell layer's program {entry}, which only fsla-devtools' allowlist (the "
+                  "one set's) names: declare the input, or add it there"
+                  for path, mounts in zip(a.allowlist[1:], own[1:], strict=True) for entry in shell_layer.programs(mounts)]
+        found += sandbox(a.bazelrc.read_text(), rows, allow, set_key)
     for line in found:
         print(line)
     print(f"hermetic: {len(rows)} actions, {len(starlark)} Starlark sources, the lockfile's extensions; "

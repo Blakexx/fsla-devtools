@@ -2,6 +2,8 @@
 command's process group the way a profiler's measured process can."""
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,7 +39,7 @@ class StopsTheTree(unittest.TestCase):
             try:
                 self.assertTrue(alive(grandchild), "the control no longer shows the defect")
             finally:
-                subprocess.run(["kill", str(grandchild)], check=False)
+                os.kill(grandchild, signal.SIGTERM)  # no machine `kill`: the sandbox mounts none
 
     def test_a_command_that_finishes_returns_its_code_and_output(self):
         done = run([sys.executable, "-c", "import sys; print('out'); sys.stderr.write('err'); sys.exit(3)"], timeout=30)
