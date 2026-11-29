@@ -1,0 +1,152 @@
+"""THE GPU PLATFORMS' VOCABULARY, every FSLA repository's: the constraint settings a device test's needs name
+(`bazel/private/build/gpu.bzl`'s `NEEDS`) and a machine's execution platforms carry, and the backend toolchains. The
+platforms themselves are the machine's, written by the front door from the dev config into `@host_platforms`
+(`fsla_devtools.graph.platforms`); no repository names a GPU provider. Docs: README.md#gpu-routing."""
+
+load("//bazel/private/build:gpu.bzl", "gpu_backend")
+
+package(default_visibility = ["//visibility:public"])
+
+#: THE ARCHITECTURE: the device's, `gpu_none` on a machine with none (the default, so a platform that names no device --
+#: Bazel's host platform -- has none)
+constraint_setting(
+    name = "gpu_arch",
+    default_constraint_value = ":gpu_none",
+)
+
+constraint_value(
+    name = "gpu_none",
+    constraint_setting = ":gpu_arch",
+)
+
+constraint_value(
+    name = "sm_86",
+    constraint_setting = ":gpu_arch",
+)
+
+constraint_value(
+    name = "sm_90a",
+    constraint_setting = ":gpu_arch",
+)
+
+constraint_value(
+    name = "sm_100a",
+    constraint_setting = ":gpu_arch",
+)
+
+#: THE CAPABILITIES, one setting each, granted (the value a test needs) or absent (the default): the profiler can read
+#: the counters; the SM clock is held by the machine's guard; one action at a time on the device. A platform declares
+#: what its machine grants; an action never gets the privilege itself
+constraint_setting(
+    name = "gpu_counters_grant",
+    default_constraint_value = ":gpu_counters_absent",
+)
+
+constraint_value(
+    name = "gpu_counters",
+    constraint_setting = ":gpu_counters_grant",
+)
+
+constraint_value(
+    name = "gpu_counters_absent",
+    constraint_setting = ":gpu_counters_grant",
+)
+
+constraint_setting(
+    name = "gpu_clock_lock_grant",
+    default_constraint_value = ":gpu_clock_lock_absent",
+)
+
+constraint_value(
+    name = "gpu_clock_lock",
+    constraint_setting = ":gpu_clock_lock_grant",
+)
+
+constraint_value(
+    name = "gpu_clock_lock_absent",
+    constraint_setting = ":gpu_clock_lock_grant",
+)
+
+constraint_setting(
+    name = "gpu_exclusive_grant",
+    default_constraint_value = ":gpu_exclusive_absent",
+)
+
+constraint_value(
+    name = "gpu_exclusive",
+    constraint_setting = ":gpu_exclusive_grant",
+)
+
+constraint_value(
+    name = "gpu_exclusive_absent",
+    constraint_setting = ":gpu_exclusive_grant",
+)
+
+#: THE BACKEND KIND behind a platform, on which the backend toolchain resolves: this machine (`backend_local`), a remote
+#: executor's pool (`backend_executor`), a serverless shim (`backend_shim`, no toolchain yet), and the front door's last
+#: platforms, which only report that nothing matched (`backend_unmatched`). No default: a platform with no backend runs
+#: no device test
+constraint_setting(name = "gpu_backend")
+
+constraint_value(
+    name = "backend_local",
+    constraint_setting = ":gpu_backend",
+)
+
+constraint_value(
+    name = "backend_executor",
+    constraint_setting = ":gpu_backend",
+)
+
+constraint_value(
+    name = "backend_shim",
+    constraint_setting = ":gpu_backend",
+)
+
+constraint_value(
+    name = "backend_unmatched",
+    constraint_setting = ":gpu_backend",
+)
+
+#: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and its kinds' toolchains, which the front door registers
+#: (`--extra_toolchains`): on this machine a device test runs outside the sandbox and never on an executor; on an
+#: executor's platform it is that executor's action, its platform's `exec_properties` its Command's
+toolchain_type(name = "backend")
+
+gpu_backend(
+    name = "local_backend",
+    #: the values the tags give (`tier.bzl`'s `MACHINE`), so a tier routed here runs as one tagged so did
+    requirements = {
+        "no-remote-exec": "",
+        "no-sandbox": "",
+    },
+)
+
+gpu_backend(name = "executor_backend")
+
+toolchain(
+    name = "local",
+    exec_compatible_with = [":backend_local"],
+    toolchain = ":local_backend",
+    toolchain_type = ":backend",
+)
+
+toolchain(
+    name = "executor",
+    exec_compatible_with = [":backend_executor"],
+    toolchain = ":executor_backend",
+    toolchain_type = ":backend",
+)
+
+#: the parent of every platform the front door writes: the machine's OS and CPU, which a test's own exec group's
+#: toolchains (Bazel's test toolchain) resolve on
+platform(
+    name = "host",
+    parents = ["@platforms//host"],
+)
+
+#: this package's part of the tree (`tree_part`'s `tracked`; that macro needs this repository's own graph): its one file
+filegroup(
+    name = "tracked",
+    srcs = ["BUILD.bazel"],
+)

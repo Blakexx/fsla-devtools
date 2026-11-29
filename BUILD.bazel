@@ -38,6 +38,7 @@ filegroup(
         ":tracked",
         "//bazel:tracked",
         "//pins:tracked",
+        "//platforms:tracked",
         "//fsla_devtools/graph:tracked",
         "//tests/rules:tracked",
     ],

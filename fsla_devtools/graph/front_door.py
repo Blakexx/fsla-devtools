@@ -18,6 +18,11 @@ refused while another server on the machine is building. A command's build phase
 measurement takes its own locks as it does outside the graph -- a GPU test under a held quiet lock is the deadlock the
 lock order (the GPU first) exists to prevent.
 
+It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
+depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
+platforms (`host.gpu_platforms`, while `host.remote_executor` is set) and the ones that report a test none satisfies, so a
+device test routed by its needs runs on the first platform that has them.
+
 It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refused before Bazel starts while a watched
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
 the cap, the census, a removal that takes the output base with it), which starts no Bazel build; and every Bazel
@@ -45,7 +50,7 @@ from pathlib import Path
 
 from fsla_devtools import config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, devices
+from fsla_devtools.graph import build_limit, bundle, devices, platforms
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -172,10 +177,18 @@ def dev_config_link(workspace: Path) -> Path:
     return link
 
 
+def _module_text(workspace: Path) -> str:
+    return (workspace / "MODULE.bazel").read_text() if (workspace / "MODULE.bazel").is_file() else ""
+
+
 def depends_on_module(workspace: Path) -> bool:
     """Whether the workspace's module file depends on this module (`bazel_dep(name = "fsla_devtools", ...)`)."""
-    text = (workspace / "MODULE.bazel").read_text() if (workspace / "MODULE.bazel").is_file() else ""
-    return re.search(rf'bazel_dep\(\s*name\s*=\s*"{MODULE}"', text) is not None
+    return re.search(rf'bazel_dep\(\s*name\s*=\s*"{MODULE}"', _module_text(workspace)) is not None
+
+
+def is_module(workspace: Path) -> bool:
+    """Whether the workspace is this module itself (`module(name = "fsla_devtools", ...)`)."""
+    return re.search(rf'(^|\n)module\(\s*name\s*=\s*"{MODULE}"', _module_text(workspace)) is not None
 
 
 #: set by the environment extension's `bundle` tag for a commit it builds: the workspace builds by ITS OWN pins, so no
@@ -189,14 +202,18 @@ STATUS = CHECKOUT / "bazel" / "status.sh"
 def workspace_rc(workspace: Path) -> Path | None:
     """The workspace's own settings, where it depends on this module: the build's stamp, this checkout's `bazel/status.sh`
     as its `--workspace_status_command` (the one stamp script of every repository), and, where the build is not one by the
-    workspace's own pins (`OWN_PINS`), this checkout as the override of its `fsla_devtools` pin."""
-    if not depends_on_module(workspace):
+    workspace's own pins (`OWN_PINS`), this checkout as the override of its `fsla_devtools` pin and the machine's
+    execution platforms (`fsla_devtools.graph.platforms`, whose `//platforms` an older pin lacks) -- which this module's
+    own workspace takes too."""
+    depends, own_pins = depends_on_module(workspace), os.environ.get(OWN_PINS)
+    if not depends and not is_module(workspace):
         return None
-    key = hashlib.sha256(f"{workspace.resolve()}:{os.environ.get(OWN_PINS, '')}".encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{workspace.resolve()}:{own_pins or ''}:{config.directory()}".encode()).hexdigest()[:16]
     return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
         f"# written by fsla_devtools.graph.front_door for {workspace.name}: the machine's fsla-devtools checkout\n"
-        f"build --workspace_status_command={STATUS}\n"
-        + ("" if os.environ.get(OWN_PINS) else f"common --override_module={MODULE}={CHECKOUT}\n")))
+        + (f"build --workspace_status_command={STATUS}\n" if depends else "")
+        + ("" if own_pins or not depends else f"common --override_module={MODULE}={CHECKOUT}\n")
+        + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
 
 
 def _wait(argv: list[str]) -> int:

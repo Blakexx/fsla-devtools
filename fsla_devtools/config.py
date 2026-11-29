@@ -27,8 +27,8 @@ POINTER = "FSLA_DEV_CONFIG"
 
 @dataclass(frozen=True)
 class Key:
-    kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices or properties (an object of
-    #: strings); a trailing ? admits null
+    kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices, properties (an object of
+    #: strings) or gpu_platforms (fsla_devtools.graph.platforms.invalid); a trailing ? admits null
     default: Any
     doc: str
 
@@ -60,7 +60,8 @@ MACHINE: dict[str, dict[str, Key]] = {
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
                            "(`bazel/`), the bundles by content and the commits they are built from (`bundles/`), the "
-                           "results index (`results/`); wipeable"),
+                           "results index (`results/`), the machine's execution platforms' repository the front door "
+                           "writes (`platforms/`, fsla_devtools.graph.platforms); wipeable"),
         #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
@@ -89,6 +90,14 @@ MACHINE: dict[str, dict[str, Key]] = {
                                       "(`--remote_default_exec_properties`, one a property), e.g. {\"OSFamily\": \"Linux\", "
                                       "\"container-image\": \"docker://<image>@sha256:<digest>\"}: an image with glibc >= "
                                       "2.28, the pinned host toolchain's floor. Null: the executor's default"),
+        #: THE MACHINE'S REMOTE GPU PLATFORMS (Blake, 2026-11-29: GPU work is routed by execution platforms): the front
+        #: door registers each after this machine's own (fsla_devtools.graph.platforms); no repository names a provider
+        "gpu_platforms": Key("gpu_platforms?", None, "the remote GPU pools a device test may run on, each one more "
+                             "execution platform: {\"name\", \"arch\" (sm_86, sm_90a or sm_100a), \"backend\" "
+                             "(\"executor\"), \"grants\" (of gpu_counters, gpu_clock_lock, gpu_exclusive), "
+                             "\"exec_properties\" (the pool's: e.g. Pool, container-image, resources:gpu_share)}, "
+                             "registered while `remote_executor` names the executor. Null or []: this machine's own "
+                             "platform alone"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),
@@ -164,6 +173,13 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
           "bool": isinstance(value, bool), "argv": strings, "paths": strings, "devices": _devices(value),
           "properties": isinstance(value, dict) and all(isinstance(k, str) and "=" not in k and isinstance(v, str)
                                                         for k, v in value.items())}
+    if kind == "gpu_platforms":
+        from fsla_devtools.graph import platforms  # the vocabulary is the platforms' (it reads this module)
+
+        why = platforms.invalid(value)
+        if why:
+            raise SystemExit(f"{where}: {why} ({key.doc})")
+        return value
     if not ok[kind]:
         raise SystemExit(f"{where} must be {kind}, got {value!r} ({key.doc})")
     if kind == "paths":

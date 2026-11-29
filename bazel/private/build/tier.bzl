@@ -1,9 +1,12 @@
 """THE PYTEST TIERS AND DEVICE LANES (`pytest_tier`, `device_lane`): a tier's inputs copied into a real tree, the machine's
-locks taken by the tests themselves.
+locks taken by the tests themselves. A device tier or lane that declares its `needs` (gpu.bzl's `NEEDS`) is routed by
+execution platform: the needs constrain its `test` exec group, and the backend of the platform that resolves gives its
+action's requirements (README.md#gpu-routing).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
+load(":gpu.bzl", "BACKEND", "backend_requirements", "needs_constraints")
 
 _TIER = """\
 #!/bin/bash
@@ -77,28 +80,43 @@ def _tier_impl(ctx):
     #: a device tier's pass is its devices': their identity is one of its inputs
     identity = [ctx.file.devices] if ctx.attr.devices else []
     files = depset(ctx.files.data + ctx.files.toolkit + identity + [ctx.file.anchor], transitive = carried)
-    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
+    out = [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
+    if hasattr(ctx.attr, "needs"):
+        #: a routed device test: its action runs as its platform's backend says (on this machine, or on an executor)
+        out.append(testing.ExecutionInfo(backend_requirements(ctx), exec_group = "test"))
+    return out
+
+_TIER_ATTRS = {
+    "tests": attr.string_list(doc = "a pytest tier's paths, as pytest takes them"),
+    "marks": attr.string(doc = "its marker expression (`-m`); none keeps the project's default selection"),
+    "cmd": attr.string_list(doc = "a lane's command, in place of pytest, run from the copy's root; a word `{name}` " +
+                                  "is the path of the tool binary of that name"),
+    "tools": attr.label_keyed_string_dict(allow_files = True, doc = "the command's tools: each label's binary, by its name"),
+    "data": attr.label_list(allow_files = True, doc = "what it reads: the tree and what the graph builds for it"),
+    "repos": attr.label_keyed_string_dict(allow_files = True, doc = REPOS_DOC),
+    "venv": VENV_ATTR,
+    "anchor": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel, which " +
+                                                                           "resolves to the checkout"),
+    "toolkit": attr.label(doc = "a pinned CUDA toolkit the tests compile, assemble and disassemble with: an input, " +
+                                "so a new one reruns them"),
+    "nvcc": attr.label(allow_single_file = True, doc = "the toolkit's nvcc, by which the tests find it"),
+    "devices": attr.label(allow_single_file = True, doc = "a device tier's: the devices' identity (`host_gpu`), " +
+                                                          "an input of its pass; the tier sees the device"),
+}
 
 _tier_test = rule(
     implementation = _tier_impl,
     test = True,
-    attrs = {
-        "tests": attr.string_list(doc = "a pytest tier's paths, as pytest takes them"),
-        "marks": attr.string(doc = "its marker expression (`-m`); none keeps the project's default selection"),
-        "cmd": attr.string_list(doc = "a lane's command, in place of pytest, run from the copy's root; a word `{name}` " +
-                                      "is the path of the tool binary of that name"),
-        "tools": attr.label_keyed_string_dict(allow_files = True, doc = "the command's tools: each label's binary, by its name"),
-        "data": attr.label_list(allow_files = True, doc = "what it reads: the tree and what the graph builds for it"),
-        "repos": attr.label_keyed_string_dict(allow_files = True, doc = REPOS_DOC),
-        "venv": VENV_ATTR,
-        "anchor": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel, which " +
-                                                                               "resolves to the checkout"),
-        "toolkit": attr.label(doc = "a pinned CUDA toolkit the tests compile, assemble and disassemble with: an input, " +
-                                    "so a new one reruns them"),
-        "nvcc": attr.label(allow_single_file = True, doc = "the toolkit's nvcc, by which the tests find it"),
-        "devices": attr.label(allow_single_file = True, doc = "a device tier's: the devices' identity (`host_gpu`), " +
-                                                              "an input of its pass; the tier sees the device"),
-    },
+    attrs = _TIER_ATTRS,
+)
+
+#: A ROUTED DEVICE TEST: the backend toolchain resolved in its `test` exec group, which runs the test action; its needs,
+#: the constraints that group's platform satisfies (`exec_group_compatible_with`)
+_device_tier_test = rule(
+    implementation = _tier_impl,
+    test = True,
+    attrs = _TIER_ATTRS | {"needs": attr.string_list(doc = "what the test needs of its platform (gpu.bzl's `NEEDS`)")},
+    exec_groups = {"test": exec_group(toolchains = [BACKEND])},
 )
 
 #: a device's test takes the server's GPU resource (the front door's `--local_resources=gpu`, the GPU lock's shared
@@ -110,14 +128,30 @@ GPU = "resources:gpu:1"
 #: `host.remote_executor`), whose machine holds neither these locks nor the device; its pass is still cached
 MACHINE = ["no-sandbox", "no-remote-exec"]
 
-def pytest_tier(name, devices = None, tags = [], **kwargs):
+def _device_test(name, devices, needs, tags, **kwargs):
+    """A device test routed by its needs: the GPU resource for this machine's scheduling (an executor's own resource is
+    its platform's exec property), the sandbox and the executor its backend's."""
+    if not devices:
+        fail("%s needs %s: a test with needs is a device test, keyed on the devices (`devices`)" % (name, needs))
+    _device_tier_test(name = name, devices = devices, needs = needs, tags = tags + [GPU],
+                      exec_group_compatible_with = {"test": needs_constraints(name, needs)}, **kwargs)
+
+def pytest_tier(name, devices = None, needs = [], tags = [], **kwargs):
     """A test tier as one target, on this machine outside the sandbox (`MACHINE`): it takes the machine's locks itself
     -- a device tier the GPU lock (`host.gpu_lock`), a CPU tier's shard the quiet lock (`host.lock_dir`) -- and both live
     in `/tmp` by default, which a sandboxed test sees as its own. A device tier (`devices`, the devices' identity) takes
-    the GPU (`GPU`)."""
+    the GPU (`GPU`); one that declares its `needs` (`["sm_90a"]`, gpu.bzl's `NEEDS`) runs on the first of the machine's
+    execution platforms that satisfies them, this machine's own first, and its backend says how."""
+    if needs:
+        _device_test(name, devices, needs, tags, **kwargs)
+        return
     _tier_test(name = name, devices = devices, tags = tags + MACHINE + ([GPU] if devices else []), **kwargs)
 
-def device_lane(name, cmd, devices, tags = [], **kwargs):
+def device_lane(name, cmd, devices, needs = [], tags = [], **kwargs):
     """A device lane: a command over the tree on the machine's device, as a device tier runs (the GPU, on this machine
-    outside the sandbox, keyed on the devices), never part of a suite a commit runs (`manual`)."""
+    outside the sandbox, keyed on the devices; routed by its `needs` as a tier is), never part of a suite a commit runs
+    (`manual`)."""
+    if needs:
+        _device_test(name, devices, needs, tags + ["manual"], cmd = cmd, **kwargs)
+        return
     _tier_test(name = name, cmd = cmd, devices = devices, tags = tags + MACHINE + [GPU, "manual"], **kwargs)

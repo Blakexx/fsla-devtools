@@ -1,0 +1,149 @@
+"""The machine's execution platforms (`fsla_devtools.graph.platforms`): this machine's own from its devices, the remote
+GPU platforms from `host.gpu_platforms` while an executor is named, their order (Bazel's host platform first, the
+`unmatched` ones last), the repository the front door injects, and its vocabulary held to `//platforms`."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fsla_devtools import config
+from fsla_devtools.graph import front_door, platforms
+
+CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680", "driver": "610.88", "compute_cap": "8.6",
+        "memory_mib": 12288}
+H100 = {"name": "h100_shared", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_clock_lock"],
+        "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class _Config(unittest.TestCase):
+    """A dev config of its own, `host.json` written by `host`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.old = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = str(self.root)
+        self.host()
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop(config.POINTER, None)
+        else:
+            os.environ[config.POINTER] = self.old
+        config.reload()
+        self.tmp.cleanup()
+
+    def host(self, **keys):
+        (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"), **keys}))
+        config.reload()
+
+
+class Platforms(_Config):
+    def test_this_machine_s_platform_is_its_device_s_architecture_and_the_gpu_lock_s_exclusivity(self):
+        self.assertEqual(platforms.local([CARD])["arch"], "sm_86")
+        self.assertEqual(platforms.local([CARD])["grants"], ["gpu_exclusive"])
+        self.assertEqual(platforms.local([{**CARD, "compute_cap": "9.0"}])["arch"], "sm_90a")
+        none = platforms.local([])
+        self.assertEqual((none["arch"], none["grants"]), (None, []))
+        #: a capability no architecture names gives no architecture, never a refusal: its builds still run
+        self.assertIsNone(platforms.local([{**CARD, "compute_cap": "8.9"}])["arch"])
+        with self.assertRaises(SystemExit):
+            platforms.local([CARD, {**CARD, "compute_cap": "9.0"}])
+
+    def test_a_remote_platform_is_registered_only_while_an_executor_is_named(self):
+        self.host(gpu_platforms=[H100])
+        self.assertEqual(platforms.remote(), [])
+        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        self.assertEqual([p["name"] for p in platforms.remote()], ["h100_shared"])
+        self.host(gpu_platforms=[{k: v for k, v in H100.items() if k not in ("grants", "exec_properties")}],
+                  remote_executor="grpcs://executor.invalid")
+        self.assertEqual((platforms.remote()[0]["grants"], platforms.remote()[0]["exec_properties"]), ([], {}))
+
+    def test_the_key_refuses_a_malformed_entry(self):
+        for bad in ({**H100, "arch": "sm_89"}, {**H100, "backend": "shim"}, {**H100, "grants": ["root"]},
+                    {**H100, "name": "local"}, {**H100, "name": "unmatched_x"}, {**H100, "name": "H100"},
+                    {**H100, "provider": "nebius"}, {k: v for k, v in H100.items() if k != "arch"},
+                    {**H100, "exec_properties": {"Pool": 1}}):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(platforms.invalid([bad]))
+                self.host(gpu_platforms=[bad])
+                with self.assertRaises(SystemExit):
+                    config.machine("host.gpu_platforms")
+        self.assertIsNotNone(platforms.invalid([H100, H100]))
+        self.assertIsNone(platforms.invalid([H100]))
+
+    def test_the_build_file_holds_the_machine_s_platforms_and_the_unmatched_ones_last(self):
+        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        text = platforms.build_file(platforms.local([CARD]), platforms.remote())
+        names = re.findall(r'platform\(\n    name = "([^"]+)"', text)
+        self.assertEqual(names, ["local", "h100_shared", "unmatched_sm_86", "unmatched_sm_90a", "unmatched_sm_100a"])
+        self.assertIn('"Pool": "h100"', text)
+        self.assertIn('"resources:gpu_share": "1"', text)
+        #: this machine's own platform carries no exec property: a property would key every action on it
+        local = text.split('platform(\n    name = "local"')[1].split("\n)\n")[0]
+        self.assertNotIn("exec_properties", local)
+        self.assertIn("h100_shared (sm_90a; grants gpu_counters, gpu_clock_lock)", text)
+
+    def test_the_failure_names_the_key_that_adds_a_platform(self):
+        text = platforms.described(platforms.local([CARD]), [])
+        self.assertIn("local (sm_86; grants gpu_exclusive) from host.devices", text)
+        self.assertIn("host.gpu_platforms names none", text)
+        self.host(gpu_platforms=[H100])
+        self.assertIn("1 entries are not registered while host.remote_executor is null",
+                      platforms.described(platforms.local([]), []))
+
+    def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
+        self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        lines = platforms.rc_lines(self.root / "platforms")
+        registered = next(line for line in lines if "--extra_execution_platforms=" in line).split("=", 1)[1].split(",")
+        self.assertEqual(registered[:3], [platforms.HOST, "@host_platforms//:local", "@host_platforms//:h100_shared"])
+        self.assertTrue(all(name.startswith("@host_platforms//:unmatched_") for name in registered[3:]))
+        injected = Path(next(line for line in lines if "--inject_repository=" in line).split("=", 2)[2])
+        self.assertTrue((injected / "BUILD.bazel").is_file() and (injected / "REPO.bazel").is_file())
+        #: named by its content: the same config writes the same directory, another config another
+        self.assertEqual(platforms.repository(self.root / "platforms"), injected)
+        self.host(devices=[CARD])
+        self.assertNotEqual(platforms.repository(self.root / "platforms"), injected)
+
+    def test_the_vocabulary_is_the_platforms_package_s(self):
+        text = (ROOT / "platforms" / "BUILD.bazel").read_text()
+        values = set(re.findall(r'constraint_value\(\n    name = "([^"]+)"', text))
+        self.assertLessEqual({*platforms.ARCHS.values(), *platforms.GRANTS, "gpu_none"}, values)
+        self.assertLessEqual({f"backend_{b}" for b in (*platforms.BACKENDS, "local", "unmatched")}, values)
+        self.assertIn('toolchain_type(name = "backend")', text)
+
+
+class FrontDoorPlatforms(_Config):
+    def _workspace(self, module: str) -> Path:
+        workspace = self.root / "workspace"
+        workspace.mkdir(exist_ok=True)
+        (workspace / "MODULE.bazel").write_text(module)
+        return workspace
+
+    def test_a_workspace_that_depends_on_the_module_registers_the_machine_s_platforms(self):
+        text = front_door.workspace_rc(self._workspace('bazel_dep(name = "fsla_devtools", version = "0.1.0")\n')).read_text()
+        self.assertIn("--extra_execution_platforms=", text)
+        self.assertIn("--inject_repository=host_platforms=", text)
+
+    def test_the_module_s_own_workspace_registers_them_and_overrides_nothing(self):
+        module = '"""doc"""\n\nmodule(name = "fsla_devtools", version = "0.1.0")\n'
+        text = front_door.workspace_rc(self._workspace(module)).read_text()
+        self.assertIn("--extra_execution_platforms=", text)
+        self.assertNotIn("--override_module", text)
+        self.assertNotIn("--workspace_status_command", text)
+
+    def test_a_build_by_its_own_pins_registers_none(self):
+        workspace = self._workspace('bazel_dep(name = "fsla_devtools", version = "0.1.0")\n')
+        with mock.patch.dict(os.environ, {front_door.OWN_PINS: "1"}):
+            text = front_door.workspace_rc(workspace).read_text()
+        self.assertNotIn("--extra_execution_platforms", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
