@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import fake_agent
+from fake_reach import declared
 
 from fsla_devtools import config
 from fsla_devtools.graph import box_modal, box_modal_sdk, boxes, gpu, platforms, router
@@ -110,8 +111,8 @@ class _Modal(unittest.TestCase):
         executors = executors if executors is not None else [
             {"modal": self.settings(), "platforms": ["modal_h100", "modal_h100_exclusive"]}]
         value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
-                 "router": {"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
-                            "executors": executors},
+                 "router": declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
+                            "executors": executors}),
                  "gpu_platforms": gpu_platforms or [SHARED, EXCLUSIVE]}
         (self.root / "host.json").write_text(json.dumps(value))
         config.reload()
@@ -129,7 +130,8 @@ class Settings(_Modal):
         self.assertIsNone(router.invalid(config.machine("host.router")))
         self.assertEqual([p["kind"] for p in router.providers(config.machine("host.router"))], ["modal"])
         bad = {**config.machine("host.router"),
-               "executors": [{"modal": self.settings(volumes="x"), "platforms": ["modal_h100"]}]}
+               "executors": [{"modal": self.settings(volumes="x"), "platforms": ["modal_h100"],
+                              "reads": ["volume", "tier"], "writes": ["volume", "tier"]}]}
         self.assertIn("unknown ['volumes']", router.invalid(bad))
         bad["executors"][0]["modal"] = self.settings(cache_max_gb=0)
         self.assertIn("cache_max_gb", router.invalid(bad))
@@ -381,22 +383,27 @@ class Worker(_Modal):
     def test_the_worker_reads_its_disk_then_the_volume_then_the_router(self):
         entry = router.providers(config.machine("host.router"))[0]
         stores = {s["name"]: s for s in gpu.worker_config(entry, box_modal.MOUNT)["stores"]}
-        tiers = stores["BOX_CAS"]["fast_slow"]
+        tiers = stores["BOX_CAS"]["fast_slow_union"]
         self.assertEqual(tiers["fast"]["filesystem"]["content_path"], f"{gpu.BOX_ROOT}/cas")
-        middle = tiers["slow"]["fast_slow"]
+        middle = tiers["slow"]["fast_slow_union"]
         self.assertEqual(middle["fast"]["filesystem"]["content_path"], "/vol/cas")
         #: the Volume is bounded by its provider's sweep, never by NativeLink
         self.assertEqual(middle["fast"]["filesystem"]["eviction_policy"], {"max_bytes": 0})
-        self.assertEqual(middle["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
+        self.assertEqual((middle["slow"], middle["fast_direction"]), ({"ref_store": {"name": "ROUTER_CAS"}}, "both"))
         grpc = stores["ROUTER_CAS"]["grpc"]
         self.assertEqual(grpc["endpoints"][0], {"address": "grpc://127.0.0.1:50361"})
         #: a blob it lacks costs a round trip to the desk: many in flight, over several connections, each tunnel its own
         #: TCP flow
         self.assertEqual(len(grpc["endpoints"]), gpu.TUNNELS)
         self.assertGreaterEqual(len(grpc["endpoints"]) * grpc["connections_per_endpoint"], gpu.TUNNEL_CONNECTIONS)
-        #: a box with no Volume reads its disk, then the router
-        plain = {s["name"]: s for s in gpu.worker_config(entry)["stores"]}
-        self.assertEqual(plain["BOX_CAS"]["fast_slow"]["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
+        #: an entry that reads no Volume reads its disk, then the router
+        entry = {**entry, "reach": {**entry["reach"], "reads": ["disk", "tier"], "writes": ["disk", "tier"]}}
+        plain = {s["name"]: s for s in gpu.worker_config(entry, box_modal.MOUNT)["stores"]}
+        self.assertEqual(plain["BOX_CAS"]["fast_slow_union"]["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
+        #: an entry that reads a Volume its box has not is refused
+        entry = {**entry, "reach": {**entry["reach"], "reads": ["volume", "tier"], "writes": ["tier"]}}
+        with self.assertRaises(SystemExit):
+            gpu.worker_config(entry)
 
     def test_ssh_reaches_a_box_behind_its_provider_s_tcp_tunnel(self):
         argv = gpu.ssh_argv({"ssh_key": "/k"}, "203.0.113.9:40001", "true")

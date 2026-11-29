@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 import fake_agent
+from fake_reach import declared
 
 from fsla_devtools import config, pinned
 from fsla_devtools.graph import box_nebius, box_sandbox, boxes, gpu, platforms, router
@@ -65,8 +66,8 @@ class _Box(unittest.TestCase):
         executors = executors if executors is not None else [
             {"nebius": self.settings(), "platforms": ["h100", "h100_exclusive"]}]
         value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
-                 "router": {"port": 50151, "cache": cache or [{"path": str(self.root / "tier"), "size_gb": 4}],
-                            "executors": executors},
+                 "router": declared({"port": 50151, "cache": cache or [{"path": str(self.root / "tier"), "size_gb": 4}],
+                            "executors": executors}),
                  "gpu_platforms": [SHARED, EXCLUSIVE], **keys}
         (self.root / "host.json").write_text(json.dumps(value))
         config.reload()
@@ -84,8 +85,8 @@ class Settings(_Box):
         self.assertEqual((filled["platform"], filled["disk_gib"], filled["max_dph"]), ("gpu-h100-sxm", 100, 2.5))
 
     def test_the_router_reads_a_provider_s_settings_by_its_schema(self):
-        value = {"cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
-                 "executors": [{"nebius": self.settings(), "platforms": ["h100"]}]}
+        value = declared({"cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
+                 "executors": [{"nebius": self.settings(), "platforms": ["h100"]}]})
         self.assertIsNone(router.invalid(value))
         value["executors"][0]["nebius"] = {"key_file": "k", "image": "i", "policy": "p"}
         self.assertIn("missing", router.invalid(value))
@@ -312,8 +313,12 @@ class Configs(_Box):
         #: one endpoint a tunnel, the worker API's port first
         self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"][0], {"address": f"grpc://127.0.0.1:{port}"})
         self.assertEqual(len(stores["ROUTER_CAS"]["grpc"]["endpoints"]), gpu.TUNNELS)
-        self.assertEqual(stores["BOX_CAS"]["fast_slow"]["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
-        self.assertTrue(stores["BOX_CAS"]["fast_slow"]["fast"]["filesystem"]["content_path"].startswith(gpu.BOX_ROOT))
+        #: its reach: its disk (the working store, filled and written), then this machine's tier through the router,
+        #: written, never filled
+        box = stores["BOX_CAS"]["fast_slow_union"]
+        self.assertEqual((box["slow"], box["fast_direction"], box["slow_direction"]),
+                         ({"ref_store": {"name": "ROUTER_CAS"}}, "both", "both"))
+        self.assertTrue(box["fast"]["filesystem"]["content_path"].startswith(gpu.BOX_ROOT))
         worker = out["workers"][0]["local"]
         self.assertEqual(worker["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{port}")
         self.assertEqual(worker["upload_action_result"], {"ac_store": "ROUTER_AC"})
@@ -336,12 +341,14 @@ class Configs(_Box):
                   cache=[{"path": str(self.root / "tier"), "size_gb": 4}, bb])
         entry = gpu.provider_entry(router.settings())
         stores = {s["name"]: s for s in gpu.worker_config(entry)["stores"]}
-        last = stores["BOX_CAS"]["fast_slow"]["slow"]["fast_slow"]
-        #: the router's copy first, then BuildBuddy; what is read there streams past the router (update-only), and no
-        #: output is written to BuildBuddy (read-only)
-        self.assertEqual(last, {"fast": {"ref_store": {"name": "ROUTER_CAS"}}, "fast_direction": "update",
-                                "slow": {"ref_store": {"name": "BUILDBUDDY_CAS"}}, "slow_direction": "read_only"})
-        direct = stores["BUILDBUDDY_CAS"]["grpc"]
+        last = stores["BOX_CAS"]["fast_slow_union"]["slow"]["fast_slow_union"]
+        #: the router's tiers first, then BuildBuddy behind its health state; what is read there streams past the
+        #: router (update-only), and no output is written to BuildBuddy (read-only)
+        self.assertEqual({k: v for k, v in last.items() if k != "slow"},
+                         {"fast": {"ref_store": {"name": "ROUTER_CAS"}}, "fast_direction": "update",
+                          "slow_direction": "read_only"})
+        self.assertEqual(last["slow"]["health"]["name"], "buildbuddy")
+        direct = last["slow"]["health"]["backend"]["grpc"]
         self.assertEqual(direct["endpoints"], [{"address": router.BUILDBUDDY, "tls_config": {"use_native_roots": True}}])
         #: the key's place holds its file's path, never the key
         self.assertEqual(direct["headers"], {router.HEADER: f"@@KEY:{key}@@"})
@@ -349,7 +356,14 @@ class Configs(_Box):
         #: a router of no BuildBuddy tier: the worker reads the router alone
         self.host()
         plain = {s["name"]: s for s in gpu.worker_config(gpu.provider_entry(router.settings()))["stores"]}
-        self.assertNotIn("BUILDBUDDY_CAS", plain)
+        self.assertNotIn("grpcs://", json.dumps(plain["BOX_CAS"]))
+        #: a box whose entry does not read BuildBuddy reads the router alone, beside a BuildBuddy tier
+        self.host(executors=[{"buildbuddy": {"key_file": str(key)}, "platforms": ["host"]},
+                             {"nebius": self.settings(), "platforms": ["h100", "h100_exclusive"],
+                              "reads": ["disk", "tier"], "writes": ["disk", "tier"]}],
+                  cache=[{"path": str(self.root / "tier"), "size_gb": 4}, bb])
+        unread = {s["name"]: s for s in gpu.worker_config(gpu.provider_entry(router.settings()))["stores"]}
+        self.assertNotIn("grpcs://", json.dumps(unread["BOX_CAS"]))
 
     def test_the_providers_key_reaches_the_box_s_memory_alone(self):
         key = self.root / "providers.key"
@@ -604,7 +618,8 @@ class StepTimeout(unittest.TestCase):
         from fsla_devtools.graph import router as routes
 
         provider = {"kind": "nebius", "settings": {"minutes": 150}, "worker_port": 50161,
-                    "platforms": [{"name": "h100", "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}]}
+                    "platforms": [{"name": "h100", "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}],
+                    "reach": {"reads": ["disk", "tier"], "writes": ["disk", "tier"], "kinds": {"tier": "local"}}}
         worker = gpu.worker_config(provider)["workers"][0]["local"]
         self.assertEqual(worker["max_action_timeout_s"], 150 * 60)
         self.assertEqual(worker["additional_environment"]["FSLA_STEP_TIMEOUT_S"], {"property": routes.TIMEOUT})

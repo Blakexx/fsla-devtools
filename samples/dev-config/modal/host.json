@@ -4,18 +4,23 @@
   "router": {
     "port": 50051,
     "cache": [
-      {"path": "~/.cache/fsla/nativelink", "size_gb": 60}
+      {"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 60},
+      {"name": "buildbuddy", "buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
+                                            "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
     ],
+    "desk": {"reads": ["disk", "ssd", "buildbuddy"], "writes": ["ssd"]},
     "executors": [
       {"modal": {"key_file": "~/.modal.toml", "ceiling": 30.0,
                  "log": "~/.cache/fsla/modal_api.log", "ssh_key": "~/.ssh/fsla_box", "cache_max_gb": 200,
                  "minutes": 15, "run_usd": 2.0, "month_usd": 30.0, "credits_usd": 30.0, "idle_max_secs": 300},
-       "platforms": ["h100", "h100_counters"]},
+       "platforms": ["h100", "h100_counters"],
+       "reads": ["volume", "ssd", "buildbuddy"], "writes": ["volume", "ssd"]},
       {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
                   "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
                   "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
                   "ssh_key": "~/.ssh/fsla_box", "minutes": 150},
-       "platforms": ["h100", "h100_counters", "h100_clock"]}
+       "platforms": ["h100", "h100_counters", "h100_clock"],
+       "reads": ["disk", "ssd", "buildbuddy"], "writes": ["disk", "ssd"]}
     ]
   },
   "gpu_platforms": [

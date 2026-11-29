@@ -3,18 +3,21 @@
   "router": {
     "port": 50051,
     "cache": [
-      {"path": "~/.cache/fsla/nativelink", "size_gb": 20},
-      {"path": "/mnt/wsl/fslacache/nativelink", "size_gb": 100},
-      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
-                      "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
+      {"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 20},
+      {"name": "e", "path": "/mnt/wsl/fslacache/nativelink", "size_gb": 100},
+      {"name": "buildbuddy", "buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
+                                            "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
     ],
+    "desk": {"reads": ["disk", "ssd", "e", "buildbuddy"], "writes": ["ssd", "e"]},
     "executors": [
-      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"]},
+      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"],
+       "reads": ["buildbuddy"], "writes": ["buildbuddy"]},
       {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
                   "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
                   "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
                   "ssh_key": "~/.ssh/fsla_box"},
-       "platforms": ["h100"]}
+       "platforms": ["h100"],
+       "reads": ["disk", "ssd", "e", "buildbuddy"], "writes": ["disk", "ssd", "e"]}
     ]
   },
   "remote_jobs": 80,

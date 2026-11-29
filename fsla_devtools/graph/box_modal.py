@@ -11,10 +11,11 @@ Modal ends it at the start's cap (`minutes`), whatever this machine does. Everyt
 the worker's launcher, the idle watcher and the end of a session -- goes in over ssh at start (`setup_script`), so
 devtools' code is never an image layer.
 
-THE CAS THE WORKER EXECUTES FROM, three tiers (fsla_devtools.graph.gpu.worker_config with `volume`): the sandbox's
-own disk, then a filesystem store on a Modal Volume (`settings["volume"]`, v2, mounted at `MOUNT`: it outlives every
-sandbox, so a blob crosses the home link once), then the router's own copy through the tunnel. Its outputs and action
-results go to the router.
+THE CAS THE WORKER EXECUTES FROM is its entry's reach (fsla_devtools.graph.cache_reach, its `reads` and `writes`,
+fsla_devtools.graph.gpu.worker_config): the sandbox's own disk first, its own tier `volume` -- a filesystem store on a
+Modal Volume (`settings["volume"]`, v2, mounted at `MOUNT`: it outlives every sandbox, so a blob crosses the home link
+once) -- where the entry reads it, then the tiers of this machine and BuildBuddy it reads. Its outputs go to the tiers
+it writes, its action results to the router.
 
 THE VOLUME'S BOUND (`cache_max_gb`): NativeLink evicts nothing there (its filesystem store keys eviction on the files'
 atime, which it never sets). At a session's end (`fsla-box-end`: `bazel --gpu destroy`, or the sandbox's own idle end)
@@ -306,6 +307,7 @@ class Modal:
     stops = False
     #: Modal ends the sandbox at the start's minutes itself (fsla_devtools.graph.boxes: the worst case is the cap)
     ends_at_cap = True
+    #: its own tier `volume` (fsla_devtools.graph.cache_reach.OWN), the worker's where the entry reads it
     volume = MOUNT
     worker = WORKER
     cold_start_secs = COLD_START_SECS
@@ -317,7 +319,7 @@ class Modal:
     ends_idle = True
     #: the providers' key reaches the sandbox as Modal's secret, not over ssh (fsla_devtools.graph.gpu._worker_up)
     key_env = KEY_ENV
-    #: the router's BuildBuddy tier for the workers (`router.direct`), set by `bazel --gpu start` before `start`
+    #: BuildBuddy as the workers read it (`router.direct`, where the entry reads it), set by `bazel --gpu start`
     direct: dict | None = None
 
     def __init__(self, settings: dict):

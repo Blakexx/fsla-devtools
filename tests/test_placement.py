@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import fake_agent
+from fake_reach import declared
 
 from fsla_devtools import config
 from fsla_devtools.graph import box_modal, box_nebius, boxes, placement, router
@@ -99,8 +100,8 @@ class _Placement(unittest.TestCase):
              "platforms": ["h100", "h100_whole"]},
         ]
         value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
-                 "router": {"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
-                            "executors": executors}, "gpu_platforms": [H100, WHOLE], **host}
+                 "router": declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
+                            "executors": executors}), "gpu_platforms": [H100, WHOLE], **host}
         (self.root / "host.json").write_text(json.dumps(value))
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):

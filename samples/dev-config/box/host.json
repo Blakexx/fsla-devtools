@@ -3,14 +3,15 @@
   "router": {
     "port": 50051,
     "cache": [
-      {"path": "~/.cache/fsla/nativelink", "size_gb": 60}
+      {"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 60}
     ],
+    "desk": {"reads": ["disk", "ssd"], "writes": ["ssd"]},
     "executors": [
       {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
                   "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
                   "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
                   "ssh_key": "~/.ssh/fsla_box", "minutes": 150},
-       "platforms": ["h100", "h100_exclusive"]}
+       "platforms": ["h100", "h100_exclusive"], "reads": ["disk", "ssd"], "writes": ["disk", "ssd"]}
     ]
   },
   "gpu_platforms": [

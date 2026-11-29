@@ -26,9 +26,10 @@ from pathlib import Path
 from unittest import mock
 
 import fake_agent
+from fake_reach import declared
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import credentials, front_door, platforms, router
+from fsla_devtools.graph import cache_reach, credentials, front_door, platforms, router
 
 KEY = "dummy-router-key-0123456789"
 #: a provider's platform (every grant, its pool and a resource) and a BuildBuddy pool's
@@ -38,6 +39,9 @@ H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
 #: a Modal sandbox's settings beside its key file (fsla_devtools.graph.box_modal.SETTINGS' required ones)
+#: a Modal platform (its sandboxes grant no clock lock)
+MODAL_H100 = {"name": "h100_modal", "arch": "sm_90a", "backend": "executor", "grants": [],
+              "exec_properties": {"Pool": "modal", "gpu_slots": "1"}}
 MODAL = {"book": "/modal-book.json", "log": "/modal.log", "ssh_key": "/key"}
 #: a Nebius box's settings beside its key file (fsla_devtools.graph.box_nebius.SETTINGS' required ones)
 NEBIUS = {"image": "fsla-box", "policy": "spot", "profile": "bench", "project": "project-1", "subnet": "subnet-1",
@@ -54,7 +58,8 @@ if sys.argv[1:] == ["--version"]:
 text = open(sys.argv[1]).read()
 Path(__file__).with_name("seen.json").write_text(text)
 cfg = json.loads(text)
-headers = [s["grpc"]["headers"] for s in cfg["stores"] if "grpc" in s]
+headers = [s["health"]["backend"]["grpc"]["headers"] for s in cfg["stores"]
+           if "grpc" in s.get("health", {}).get("backend", {})]
 print("starting; store headers", json.dumps(headers), flush=True)
 port = int(cfg["servers"][0]["listener"]["http"]["socket_address"].rsplit(":", 1)[1])
 class Status(http.server.BaseHTTPRequestHandler):
@@ -99,7 +104,7 @@ class Machine(unittest.TestCase):
         value = {"cache": [{"path": str(self.root / "ssd"), "size_gb": 2}, {"path": str(self.root / "hdd"), "size_gb": 100},
                            {"buildbuddy": {"key_file": str(self.key)}}],
                  "executors": [{"buildbuddy": {"key_file": str(self.key)}, "platforms": ["host"]}]}
-        return value | over
+        return declared(value | over)
 
     def boxed(self, **over) -> dict:
         """The router with BuildBuddy for the host platform and a BuildBuddy pool (a100), and a Nebius box for h100."""
@@ -108,7 +113,7 @@ class Machine(unittest.TestCase):
                       "platforms": ["h100"]}]
         cache = [*self.routed()["cache"][:-1], {"buildbuddy": {"key_file": str(self.key),
                                                                "providers_key_file": str(self.providers_key)}}]
-        return self.routed(executors=executors, cache=cache) | over
+        return declared(self.routed(executors=executors, cache=cache) | over)
 
     def host(self, **keys):
         keys = {"build_cache": str(self.root / "cache"), "tools_dir": str(self.root / "tools"),
@@ -164,7 +169,7 @@ class Schema(Machine):
                 self.assertIn(why, router.invalid(value) or "")
 
     def test_the_dev_config_refuses_a_malformed_router_and_the_two_paths_at_once(self):
-        self.host(remote="router", router={"cache": []})
+        self.host(remote="router", router={"cache": [], "desk": {"reads": [], "writes": []}})
         with self.assertRaises(SystemExit) as refused:
             config.machine("host.router")
         self.assertIn("cache is a list of tiers", str(refused.exception))
@@ -181,82 +186,145 @@ class Schema(Machine):
             router.mode()
 
 
-class Presence(Machine):
-    """THE PRESENCE RULE: what the router reports present a provider's workers reach -- BuildBuddy itself, read-only,
-    on the providers' own key -- so a router of the BuildBuddy tier and box providers names that key."""
+class Reach(Machine):
+    """THE REACH TABLE (fsla_devtools.graph.cache_reach): every tier named, the desk's and each executor's reads (nearest
+    first) and writes declared, every store chain derived from them, and THE PRESENCE RULE handed to the fork."""
 
-    def test_a_buildbuddy_tier_beside_box_providers_names_the_providers_key(self):
-        self.host(gpu_platforms=[H100, POOL])
+    def table(self) -> dict:
+        """Blake's table (2026-11-29) on this test's tiers: BuildBuddy reads and writes itself; the desk reads its disk,
+        ssd, hdd, BuildBuddy and writes ssd and hdd; the box its disk, the desk's tiers, BuildBuddy, writing its disk
+        and the desk's; Modal its Volume, the desk's tiers, BuildBuddy, writing its Volume and the desk's."""
         value = self.boxed()
+        value["executors"].append({"modal": {**MODAL, "key_file": "/m"}, "platforms": ["h100_modal"],
+                                   "reads": ["volume", "ssd", "hdd", "buildbuddy"], "writes": ["volume", "ssd", "hdd"]})
+        return value
+
+    def test_blake_s_table_is_valid_and_is_the_table(self):
+        self.host(gpu_platforms=[H100, POOL, MODAL_H100])
+        value = self.table()
         self.assertIsNone(router.invalid(value))
-        bare = {**value, "cache": [*value["cache"][:-1], {"buildbuddy": {"key_file": str(self.key)}}]}
-        self.assertIn("providers_key_file", router.invalid(bare))
-        #: a router with no box provider, or none of BuildBuddy's tier, needs none
-        self.assertIsNone(router.invalid(self.routed()))
-        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}],
-                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
-        self.assertIsNone(router.invalid(local))
-        self.assertIn("unknown ['nope']", router.invalid(
-            {**value, "cache": [*value["cache"][:-1], {"buildbuddy": {"key_file": "/k", "nope": "x"}}]}))
+        t = cache_reach.table(router.expanded(value))
+        self.assertEqual(t["entries"], {
+            "desk": {"reads": ["disk", "ssd", "hdd", "buildbuddy"], "writes": ["ssd", "hdd"]},
+            "buildbuddy": {"reads": ["buildbuddy"], "writes": ["buildbuddy"]},
+            "nebius": {"reads": ["disk", "ssd", "hdd", "buildbuddy"], "writes": ["disk", "ssd", "hdd"]},
+            "modal": {"reads": ["volume", "ssd", "hdd", "buildbuddy"], "writes": ["volume", "ssd", "hdd"]}})
+        self.assertEqual({n: v["kind"] for n, v in t["tiers"].items()},
+                         {"ssd": "local", "hdd": "local", "buildbuddy": "buildbuddy"})
+        self.assertEqual(t["own"]["modal"], ["disk", "volume"])
 
-    def test_a_box_s_output_is_written_through_to_buildbuddy_and_its_read_stays_on_the_router(self):
+    def test_a_reach_that_is_not_declared_or_does_not_hold_is_refused_naming_why(self):
+        value = self.table()
+        nebius, modal = value["executors"][1], value["executors"][2]
+        bare_bb = {"name": "buildbuddy", "buildbuddy": {"key_file": str(self.key)}}
+        cases = {
+            'cache tier 0 is {"name"': {**value, "cache": [{k: v for k, v in value["cache"][0].items() if k != "name"},
+                                                 *value["cache"][1:]]},
+            "share a name": {**value, "cache": [value["cache"][0], {**value["cache"][1], "name": "ssd"},
+                                                 value["cache"][2]]},
+            "is an entry's own tier's": {**value, "cache": [{**value["cache"][0], "name": "disk"}, *value["cache"][1:]]},
+            "and no \"desk\"": {k: v for k, v in value.items() if k != "desk"},
+            'the tiers it "reads" and "writes"': {**value, "executors": [
+                *value["executors"][:1], {k: v for k, v in nebius.items() if k != "writes"}]},
+            "neither a cache tier's name": {**value, "desk": {"reads": ["disk", "nvme"], "writes": []}},
+            "reads its own tiers": {**value, "executors": [
+                *value["executors"][:1], {**nebius, "reads": ["ssd", "disk"]}]},
+            "which it does not read": {**value, "desk": {"reads": ["disk", "ssd"], "writes": ["ssd", "hdd"]}},
+            "the desk writes a cache tier": {**value, "desk": {"reads": ["disk", "ssd"], "writes": []}},
+            "reaches BuildBuddy's cache alone": {**value, "executors": [
+                {**value["executors"][0], "reads": ["ssd", "buildbuddy"]}, *value["executors"][1:]]},
+            "writes a tier of this machine": {**value, "executors": [
+                *value["executors"][:1], {**nebius, "writes": ["disk"]}]},
+            "never writes BuildBuddy's cache": {**value, "executors": [
+                *value["executors"][:2], {**modal, "writes": ["volume", "ssd", "buildbuddy"]}]},
+            "providers_key_file": {**value, "cache": [*value["cache"][:2], bare_bb]},
+        }
+        for why, case in cases.items():
+            with self.subTest(why):
+                self.assertIn(why, router.invalid(case) or "")
+        #: a provider that does not read BuildBuddy needs no providers' key
+        no_bb = {**value, "cache": [*value["cache"][:2], bare_bb],
+                 "executors": [value["executors"][0], {**nebius, "reads": ["disk", "ssd", "hdd"]}]}
+        self.assertIsNone(router.invalid(no_bb))
+
+    def test_no_provider_writes_buildbuddy_its_outputs_land_on_this_machine_s_tiers(self):
         self.host(gpu_platforms=[H100, POOL])
-        stores = {s["name"]: s for s in router.nativelink_config(router.expanded(self.boxed()))["stores"]}
-        #: reads: the router's copy, then an update-only BuildBuddy over nothing (never read); writes: both
-        self.assertEqual(stores["PROVIDER_CAS"]["fast_slow"], {
-            "fast": {"ref_store": {"name": "LOCAL_CAS"}},
-            "slow": {"fast_slow": {"fast": {"ref_store": {"name": "BB_CAS"}}, "fast_direction": "update",
-                                   "slow": {"noop": {}}}}})
-        #: a router of no BuildBuddy tier serves its boxes its own copy
-        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}], "port": 50051,
-                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
-        cfg = router.nativelink_config(local)
-        self.assertNotIn("PROVIDER_CAS", {s["name"] for s in cfg["stores"]})
-        self.assertEqual(cfg["servers"][1]["services"]["cas"], [{"instance_name": "", "cas_store": "LOCAL_CAS"}])
+        stores = self.stores(self.boxed())
+        #: the box's server: ssd and hdd, both written, a read filling ssd; BuildBuddy is no part of it
+        self.assertEqual(stores["CAS_NEBIUS"]["fast_slow_union"], {
+            "fast": {"ref_store": {"name": "TIER_SSD"}}, "fast_direction": "both",
+            "slow": {"ref_store": {"name": "TIER_HDD"}}, "slow_direction": "both"})
+        self.assertNotIn("TIER_BUILDBUDDY", json.dumps(stores["CAS_NEBIUS"]))
+        self.assertNotIn("PROVIDER_CAS", stores)
+        #: the presence rule's source: every shared tier, read-only
+        self.assertEqual(json.dumps(stores["REACH_SOURCE"]).count('"read_only"'), 4)
+        cfg = router.nativelink_config(router.expanded(self.boxed()))
+        self.assertEqual(cfg["servers"][1]["services"]["cas"], [{"instance_name": "", "cas_store": "CAS_NEBIUS"}])
+        self.assertEqual(cfg["servers"][1]["services"]["ac"], [{"instance_name": "", "ac_store": "LOCAL_AC"}])
 
-    def test_a_provider_reads_buildbuddy_directly_on_the_providers_key(self):
+    def test_a_provider_reads_buildbuddy_directly_on_the_providers_key_where_it_reads_it(self):
         self.host(gpu_platforms=[H100, POOL])
         [box] = router.providers(router.expanded(self.boxed()))
         self.assertEqual(box["buildbuddy"], {"endpoint": router.BUILDBUDDY, "key_file": str(self.providers_key)})
-        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}], "port": 50051,
-                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
-        self.assertIsNone(router.providers(local)[0]["buildbuddy"])
+        self.assertEqual(box["reach"]["reads"], ["disk", "ssd", "hdd", "buildbuddy"])
+        value = self.boxed()
+        value["executors"][1] = {**value["executors"][1], "reads": ["disk", "ssd", "hdd"]}
+        self.assertIsNone(router.providers(router.expanded(value))[0]["buildbuddy"])
         #: the router itself never reads the providers' key: only a box's start does (the check reads its mode)
         self.assertNotIn(str(self.providers_key), json.dumps(router.nativelink_config(router.expanded(self.boxed()))))
         self.assertIn(str(self.providers_key), [p for _, p in router.key_files(router.expanded(self.boxed()))])
         self.assertNotIn(str(self.providers_key),
                          [p for _, p in router.key_files(router.expanded(self.boxed()), boxes=False)])
 
+    def test_the_desk_writing_buildbuddy_uploads_no_local_result(self):
+        value = self.routed()
+        value["desk"] = {"reads": ["disk", "ssd", "hdd", "buildbuddy"], "writes": ["ssd", "buildbuddy"]}
+        self.host(remote="router", router=value, remote_upload=True)
+        self.assertFalse(router.uploads())
+        self.host(remote="router", router=self.routed(), remote_upload=True)
+        self.assertTrue(router.uploads())
+
+    def stores(self, value: dict) -> dict:
+        return {s["name"]: s for s in router.nativelink_config(router.expanded(value))["stores"]}
+
 
 class NativeLinkConfig(Machine):
     def stores(self, value: dict) -> dict:
         return {s["name"]: s for s in router.nativelink_config(router.expanded(value))["stores"]}
 
-    def test_the_cas_is_the_tiers_fastest_first_then_buildbuddy_written_through(self):
+    def test_bazel_s_cas_is_the_desk_s_tiers_nearest_first_each_behind_its_health_never_writing_buildbuddy(self):
         stores = self.stores(self.routed())
-        self.assertEqual(stores["TIER0"]["filesystem"]["content_path"], f"{self.root / 'ssd'}/cas")
-        self.assertEqual(stores["TIER1"]["filesystem"]["eviction_policy"]["max_bytes"], 99 * router.GIB)
-        self.assertEqual(stores["LOCAL0"]["fast_slow"], {"fast": {"ref_store": {"name": "TIER0"}},
-                                                         "slow": {"ref_store": {"name": "TIER1"}}})
-        self.assertEqual(stores["CAS"]["fast_slow"], {"fast": {"ref_store": {"name": "LOCAL0"}},
-                                                      "slow": {"ref_store": {"name": "BB_CAS"}}})
-        self.assertEqual(stores["BB_CAS"]["grpc"]["endpoints"][0]["address"], router.BUILDBUDDY)
+        ssd, hdd, bb = (stores[f"TIER_{n}"]["health"] for n in ("SSD", "HDD", "BUILDBUDDY"))
+        self.assertEqual((ssd["name"], ssd["timeout_s"], ssd["recheck_s"]), ("ssd", 10, 30))
+        self.assertEqual(ssd["backend"]["filesystem"]["content_path"], f"{self.root / 'ssd'}/cas")
+        self.assertEqual(hdd["backend"]["filesystem"]["eviction_policy"]["max_bytes"], 99 * router.GIB)
+        self.assertEqual(bb["backend"]["grpc"]["endpoints"][0]["address"], router.BUILDBUDDY)
+        #: the desk reads ssd, hdd, buildbuddy and writes ssd and hdd: a union, a read filling this machine's tiers
+        self.assertEqual(stores["CAS"]["fast_slow_union"], {
+            "fast": {"ref_store": {"name": "TIER_SSD"}}, "fast_direction": "both", "slow_direction": "both",
+            "slow": {"fast_slow_union": {"fast": {"ref_store": {"name": "TIER_HDD"}}, "fast_direction": "both",
+                                         "slow": {"ref_store": {"name": "TIER_BUILDBUDDY"}},
+                                         "slow_direction": "read_only"}}})
 
-    def test_the_ac_is_a_local_tier_over_a_completeness_check_of_buildbuddy_s(self):
+    def test_the_ac_is_a_local_tier_over_buildbuddy_s_behind_a_completeness_check(self):
         stores = self.stores(self.routed())
-        ac = stores["AC"]["fast_slow"]
-        self.assertEqual(ac["fast"], {"ref_store": {"name": "LOCAL_AC"}})
-        self.assertEqual(stores["LOCAL_AC"]["filesystem"]["content_path"], f"{self.root / 'hdd'}/ac")
-        self.assertEqual(stores["LOCAL_CAS"], {"name": "LOCAL_CAS", "ref_store": {"name": "LOCAL0"}})
-        self.assertEqual(ac["slow"], {"completeness_checking": {"backend": {"ref_store": {"name": "BB_AC"}},
-                                                                "cas_store": {"ref_store": {"name": "CAS"}}}})
+        self.assertEqual(stores["AC"]["fast_slow_union"], {
+            "fast": {"ref_store": {"name": "LOCAL_AC"}}, "fast_direction": "both",
+            "slow": {"ref_store": {"name": "AC_BUILDBUDDY"}}, "slow_direction": "read_only"})
+        self.assertEqual(stores["LOCAL_AC"]["health"]["backend"]["filesystem"]["content_path"],
+                         f"{self.root / 'hdd'}/ac")
+        self.assertEqual(stores["AC_BUILDBUDDY"]["health"]["backend"]["completeness_checking"]["cas_store"],
+                         {"ref_store": {"name": "TIER_BUILDBUDDY"}})
 
     def test_the_scheduler_forwards_bazel_s_key_and_the_stores_hold_only_the_key_file_s_path(self):
         cfg = router.nativelink_config(router.expanded(self.routed()))
         text = json.dumps(cfg)
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
         self.assertEqual(schedulers["ROUTER"], {"name": "ROUTER", "platform_router": {
-            "routes": [], "default_scheduler": "BUILDBUDDY", "child_timeout_s": router.CHILD_TIMEOUT_SECS}})
+            "routes": [], "default_scheduler": "BUILDBUDDY", "child_timeout_s": router.CHILD_TIMEOUT_SECS,
+            #: THE PRESENCE RULE: BuildBuddy's executor reads BuildBuddy alone, so its inputs are copied there
+            "reach": {"source": "REACH_SOURCE", "verified_ttl_s": 300,
+                      "children": {"BUILDBUDDY": {"reads": ["TIER_BUILDBUDDY"], "copy_to": ["TIER_BUILDBUDDY"]}}}}})
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["endpoint"]["address"], router.BUILDBUDDY)
         self.assertEqual(cfg["servers"][0]["services"]["execution"][0]["scheduler"], "ROUTER")
@@ -272,11 +340,10 @@ class NativeLinkConfig(Machine):
         self.assertNotIn("execution", cfg["servers"][0]["services"])
 
     def test_a_local_only_cache_has_no_buildbuddy_store(self):
-        stores = self.stores({"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}]})
-        self.assertEqual(stores["CAS"], {"name": "CAS", "ref_store": {"name": "LOCAL_CAS"}})
-        self.assertEqual(stores["LOCAL_CAS"], {"name": "LOCAL_CAS", "ref_store": {"name": "TIER0"}})
+        stores = self.stores(declared({"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}]}))
+        self.assertEqual(stores["CAS"], {"name": "CAS", "ref_store": {"name": "TIER_HDD"}})
         self.assertEqual(stores["AC"], {"name": "AC", "ref_store": {"name": "LOCAL_AC"}})
-        self.assertNotIn("BB_CAS", stores)
+        self.assertNotIn("TIER_BUILDBUDDY", stores)
 
     def test_a_provider_s_platform_is_routed_to_its_simple_scheduler_and_worker_api(self):
         self.host(gpu_platforms=[H100, POOL])
@@ -287,6 +354,10 @@ class NativeLinkConfig(Machine):
             "gpu_arch": "sm_90a", "gpu_counters": "granted", "gpu_clock_lock": "granted", "gpu_exclusive": "granted",
             "gpu_image": router.box_image(), "Pool": "h100"}, "place": ["NEBIUS_0"]}], "default_scheduler": "BUILDBUDDY",
             "child_timeout_s": router.CHILD_TIMEOUT_SECS,
+            "reach": {"source": "REACH_SOURCE", "verified_ttl_s": 300, "children": {
+                "BUILDBUDDY": {"reads": ["TIER_BUILDBUDDY"], "copy_to": ["TIER_BUILDBUDDY"]},
+                "NEBIUS_0": {"reads": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"],
+                             "copy_to": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"]}}},
             "placer": {"socket": str(router.placer_socket()), "max_retries": 2,
                        "headers": ["x-fsla-time-value", "x-fsla-task"]}})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
@@ -301,12 +372,12 @@ class NativeLinkConfig(Machine):
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["no_worker_action_timeout_s"], router.NO_WORKER_SECS)
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
-        #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's), the
-        #: CAS's writes through to BuildBuddy under the presence rule
+        #: the boxes' server: the worker API, the tiers of this machine its entry reads as their CAS (never
+        #: BuildBuddy's: a BuildBuddy action's inputs reach BuildBuddy by the presence rule) and the router's AC
         self.assertEqual(workers["services"], {"worker_api": {"scheduler": "NEBIUS_0"},
-                                               "cas": [{"instance_name": "", "cas_store": "PROVIDER_CAS"}],
+                                               "cas": [{"instance_name": "", "cas_store": "CAS_NEBIUS"}],
                                                "ac": [{"instance_name": "", "ac_store": "LOCAL_AC"}],
-                                               "bytestream": [{"instance_name": "", "cas_store": "PROVIDER_CAS"}],
+                                               "bytestream": [{"instance_name": "", "cas_store": "CAS_NEBIUS"}],
                                                "capabilities": [{"instance_name": ""}]})
         #: the BuildBuddy pool's platform is no route's: the default takes it
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
@@ -332,8 +403,8 @@ class NativeLinkConfig(Machine):
 
     def test_a_router_of_boxes_alone_has_no_default(self):
         self.host(gpu_platforms=[H100])
-        value = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}],
-                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n", "minutes": 90}, "platforms": ["h100"]}]}
+        value = declared({"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}],
+                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n", "minutes": 90}, "platforms": ["h100"]}]})
         self.assertIsNone(router.invalid(value))
         cfg = router.nativelink_config(router.expanded(value))
         self.assertEqual([s["name"] for s in cfg["schedulers"]], ["ROUTER", "NEBIUS_0"])
@@ -396,7 +467,8 @@ class NativeLinkConfig(Machine):
         text = json.dumps(router.nativelink_config(router.expanded(self.routed())))
         full, keys = router.filled(text)
         self.assertEqual(keys, [KEY])
-        self.assertEqual(json.loads(full)["stores"][-4]["grpc"]["headers"], {router.HEADER: KEY})
+        bb = {s["name"]: s for s in json.loads(full)["stores"]}["TIER_BUILDBUDDY"]["health"]["backend"]
+        self.assertEqual(bb["grpc"]["headers"], {router.HEADER: KEY})
         self.assertNotIn("@@KEY", full)
         self.assertNotIn(KEY, router.scrub(f"\x1b[32mINFO\x1b[0m sent {KEY}\n", keys))
         self.assertEqual(router.scrub('x-buildbuddy-api-key: "other-key-value"', []),
@@ -413,8 +485,8 @@ class MachineRc(Machine):
         self.assertIn("common --remote_cache=grpc://localhost:50123", text)
         self.assertIn("build --remote_executor=grpc://localhost:50123", text)
         self.assertIn(front_door.REMOTE_STRATEGY, text)
-        #: the BuildBuddy tier writes every upload through: a local result is never uploaded
-        self.assertIn("build --noremote_upload_local_results", text)
+        #: the desk writes this machine's tiers, never BuildBuddy's: a local result is uploaded there
+        self.assertNotIn("build --noremote_upload_local_results", text)
         self.assertRegex(text, r"common --credential_helper=localhost=\S+/credential-helper-[0-9a-f]{12}\n")
         self.assertNotIn(KEY, text)
         #: no lock-in: an action whose remote execution fails runs here -- but never where a provider serves a GPU
@@ -660,7 +732,8 @@ class Lifecycle(Machine):
         self.start()
         state = router._state()
         seen = json.loads(self.seen.read_text())
-        self.assertIn({router.HEADER: KEY}, [s["grpc"]["headers"] for s in seen["stores"] if "grpc" in s])
+        self.assertIn({router.HEADER: KEY}, [s["health"]["backend"]["grpc"]["headers"] for s in seen["stores"]
+                                             if "grpc" in s.get("health", {}).get("backend", {})])
         cmdline = Path(f"/proc/{state['nativelink']}/cmdline").read_bytes().decode()
         self.assertRegex(cmdline, r"/dev/fd/\d+")
         self.assertNotIn(KEY, cmdline)

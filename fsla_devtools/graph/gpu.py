@@ -1,16 +1,18 @@
 """THE GPU BOX, on the router (README.md#gpu-boxes): a box of a router's provider (fsla_devtools.graph.boxes) whose
 NativeLink worker serves that provider's GPU platforms, `bazel --gpu start|status|stop|destroy|image|prepare|ssh`.
 
-The router serves each provider entry (`host.router`'s `{"<kind>": {settings}, "platforms": [names]}`) as a simple
-scheduler and one server on 127.0.0.1 at `worker_port` (the router's port + 10 + the entry's index): the worker API,
-and the router's own copy of its cache as the boxes' CAS and AC, never written through to BuildBuddy
-(fsla_devtools.graph.router: `providers`, `worker_properties`, the contract this module writes the worker from). The
-box runs NativeLink's worker (`worker_config`), which dials that server through the tunnel the front door opens, and
-keeps the CAS it executes from on its own disk (seeded by the prepared image, so the environment's gigabytes do not
-cross the home link again): a blob it lacks it reads from the router, and its outputs and action results it writes
-there. Which provider's box runs a step is the router's at dispatch (fsla_devtools.graph.placement), which starts a
-box on demand (`start --for-secs`, the step's timeout); under a router of boxes alone (no default route) an action of
-Bazel's host platform stays on this machine (fsla_devtools.graph.platforms.rc_lines).
+The router serves each provider entry (`host.router`'s `{"<kind>": {settings}, "platforms": [names], "reads": [tiers],
+"writes": [tiers]}`) as a simple scheduler and one server on 127.0.0.1 at `worker_port` (the router's port + 10 + the
+entry's index): the worker API, the tiers of this machine the entry reads as the boxes' CAS, and the router's AC
+(fsla_devtools.graph.router: `providers`, `worker_properties`, the contract this module writes the worker from; the
+store chains, fsla_devtools.graph.cache_reach). The box runs NativeLink's worker (`worker_config`), which dials that
+server through the tunnel the front door opens, and keeps the CAS it executes from on its own disk (seeded by the
+prepared image, so the environment's gigabytes do not cross the home link again): a blob it lacks it reads from the
+tiers its entry reads, nearest first, and its outputs it writes to the tiers its entry writes -- never BuildBuddy's,
+which the router fills on demand -- its action results to the router's AC. Which provider's box runs a step is the
+router's at dispatch (fsla_devtools.graph.placement), which starts a box on demand (`start --for-secs`, the step's
+timeout); under a router of boxes alone (no default route) an action of Bazel's host platform stays on this machine
+(fsla_devtools.graph.platforms.rc_lines).
 
 A STEP'S TIME on a box: its own timeout, which the worker enforces (a test's REAPI timeout; a device action's
 `action_timeout_s`, by the entrypoint: `boxes.STEP_TIMEOUT`), and at most the box's lifetime, its start's `minutes`
@@ -125,14 +127,15 @@ def tunnel_ports(provider: dict) -> list[int]:
 
 
 def worker_config(provider: dict, volume: str | None = None) -> dict:
-    """NativeLink's config on the box, from the router's contract: its CAS a filesystem store over the router's copy
-    (the provider's server, through the tunnels) -- with a `volume` (a filesystem that outlives the box), a filesystem
-    store there between the two, evicting nothing itself (its provider bounds it) --, and under THE PRESENCE RULE
-    (`router.direct`) BuildBuddy itself last, read-only, on the providers' key (its place, `router._key`, filled at the
-    worker's start into memory alone: `_worker_up`), what it reads there never copied to the router; its outputs and
-    action results written to the router's copy and AC, the worker on that server's worker API with
+    """NativeLink's config on the box, from the router's contract: its CAS derived from its entry's reach
+    (fsla_devtools.graph.cache_reach.worker_chain: `provider["reach"]`) -- its own disk (the working store) first, its
+    own tiers (a `volume`, a filesystem that outlives the box, evicting nothing itself: its provider bounds it), this
+    machine's tiers it reads through the router's server (the tunnels), BuildBuddy itself last where it reads it
+    (`router.direct`: read-only, on the providers' key, its place `router._key`, filled at the worker's start into
+    memory alone: `_worker_up`), what it reads there never copied to the router; its outputs written to the tiers it
+    writes and its action results to the router's AC, the worker on that server's worker API with
     `router.worker_properties`, each action through `fsla-box-action`."""
-    from fsla_devtools.graph import router
+    from fsla_devtools.graph import cache_reach, router
 
     desk = f"grpc://127.0.0.1:{provider['worker_port']}"
     #: one endpoint a tunnel (`tunnel_ports`): each its own TCP flow, which one ssh connection's channels share
@@ -141,27 +144,25 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     names = [p["name"] for p in provider["platforms"]]
     #: a step's longest run on the box: the box's lifetime (its start's cap), each step's own timeout enforced within it
     lifetime = boxes.filled(boxes.schemas()[provider["kind"]], provider["settings"])["minutes"] * 60
-    slow: dict = {"ref_store": {"name": "ROUTER_CAS"}}
     direct = provider.get("buildbuddy")
-    if direct:
-        slow = {"fast_slow": {"fast": {"ref_store": {"name": "ROUTER_CAS"}}, "fast_direction": "update",
-                              "slow": {"ref_store": {"name": "BUILDBUDDY_CAS"}}, "slow_direction": "read_only"}}
+    own = {"disk": {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
+                                   "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}}}
     if volume:
-        slow = {"fast_slow": {"fast": {"filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
-                                                      "eviction_policy": {"max_bytes": 0}}},
-                              "slow": slow}}
+        own["volume"] = {"filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
+                                        "eviction_policy": {"max_bytes": 0}}}
+    missing = [n for n in provider["reach"]["reads"] if n in cache_reach.OWN[provider["kind"]] and n not in own]
+    if missing:
+        raise SystemExit(f"the {provider['kind']} entry reads {missing}, which its boxes do not have")
+    bb_cas = {"grpc": {"instance_name": "", "endpoints": [router._endpoint(direct["endpoint"])], "store_type": "cas",
+                       "connections_per_endpoint": TUNNEL_CONNECTIONS,
+                       "headers": {router.HEADER: router._key(direct["key_file"])}}} if direct else None
+    box_cas = cache_reach.worker_chain(provider["kind"], provider["reach"], own, {"ref_store": {"name": "ROUTER_CAS"}},
+                                       bb_cas)
     return {
         "stores": [
             {"name": "ROUTER_CAS", "grpc": {**grpc, "store_type": "cas"}},
             {"name": "ROUTER_AC", "grpc": {**grpc, "store_type": "ac"}},
-            *([{"name": "BUILDBUDDY_CAS", "grpc": {
-                "instance_name": "", "endpoints": [router._endpoint(direct["endpoint"])], "store_type": "cas",
-                "connections_per_endpoint": TUNNEL_CONNECTIONS,
-                "headers": {router.HEADER: router._key(direct["key_file"])}}}] if direct else []),
-            {"name": "BOX_CAS", "fast_slow": {
-                "fast": {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
-                                        "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}},
-                "slow": slow}},
+            {"name": "BOX_CAS", **box_cas},
         ],
         "workers": [{"local": {
             "name": "-".join(names) + "-",
@@ -702,7 +703,7 @@ def _log_egress(kind: str, settings: dict, state: dict, provider: object) -> Non
     from fsla_devtools.graph import router
 
     box = state["box"]
-    if state.get("state") != "running" or not box.get("address") or not router.direct(router.settings()):
+    if state.get("state") != "running" or not box.get("address") or not router.direct(router.settings(), kind):
         return
     count = buildbuddy_egress(settings, box["address"], provider)
     if count is None:
