@@ -56,6 +56,7 @@ before `bazel` exists, installs the pinned bazelisk and links `bazel` to it.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -259,14 +260,63 @@ def workspace_rc(workspace: Path) -> Path | None:
         + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
 
 
-def _wait(argv: list[str]) -> int:
-    """Run Bazel's client to its end: an interrupt reaches it too (one process group), and it stops its server's work."""
-    proc = subprocess.Popen(argv)
+#: how much of Bazel's stderr the front door keeps to read for the refusals it explains
+SCAN_BYTES = 1 << 20
+
+
+def _pump(fd: int, out, keep: bytearray) -> None:
+    """Pass what Bazel writes on `fd` through to `out` as it comes, keeping the last `SCAN_BYTES` of it."""
     while True:
         try:
-            return proc.wait()
+            chunk = os.read(fd, 65536)
+        except InterruptedError:
+            continue
+        except OSError:  #: a pty's master reads EIO once its slave is closed
+            return
         except KeyboardInterrupt:
             continue
+        if not chunk:
+            return
+        out.write(chunk)
+        out.flush()
+        keep += chunk
+        del keep[:-SCAN_BYTES]
+
+
+def _wait(argv: list[str], err=None) -> int:
+    """Run Bazel's client to its end: an interrupt reaches it too (one process group), and it stops its server's work.
+    Its stderr passes through as it is written (a terminal gets a pseudo-terminal, so Bazel's progress is what it was)
+    and, where it ends in a refusal of a device test no platform serves, the hint after it
+    (`fsla_devtools.graph.platforms.unserved_hint`). `err` is where stderr goes, a binary stream (default the real one)."""
+    import fcntl
+    import termios
+
+    out = err if err is not None else sys.stderr.buffer
+    keep = bytearray()
+    tty = err is None and sys.stderr.isatty()
+    if tty:
+        master, slave = os.openpty()
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, fcntl.ioctl(sys.stderr.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        proc = subprocess.Popen(argv, stderr=slave)
+        os.close(slave)
+        _pump(master, out, keep)
+        os.close(master)
+    else:
+        proc = subprocess.Popen(argv, stderr=subprocess.PIPE)
+        _pump(proc.stderr.fileno(), out, keep)
+    while True:
+        try:
+            code = proc.wait()
+            break
+        except KeyboardInterrupt:
+            continue
+    if code:
+        hint = platforms.unserved_hint(keep.decode(errors="replace"))
+        if hint:
+            out.write(f"{hint}\n".encode())
+            out.flush()
+    return code
 
 
 def building(head: list[str], command: str, rest: list[str]) -> int:

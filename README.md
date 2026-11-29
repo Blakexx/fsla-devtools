@@ -885,6 +885,9 @@ one of the registered GPU platforms satisfies (each non-empty subset of a platfo
 its needs in `NEEDS`' order joined by `+`: `sm_86+gpu_exclusive`), and every device test is `target_compatible_with`
 its own: a suite (`//:lane`) or a pattern skips a test none serves (`SKIPPED`), and a run that names it is refused by
 Bazel: `Target //tests:unit_cuda is incompatible ... didn't satisfy constraint @@fsla_devtools+//platforms:no_platform_serves_sm_90a`.
+The front door adds to that refusal (it reads the build's stderr, passing it through) what to do: this machine's platforms, the
+`host.gpu_platforms` and router executors keys that add one, and `bazel --gpu start` for a configured provider
+(`fsla_devtools.graph.platforms.unserved_hint`).
 The table below says which key adds a platform; a provider's is registered only while its box is up
 (`bazel --gpu start`). Unset -- no front door, or a build by its own pins -- the machine serves none.
 

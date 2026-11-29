@@ -188,6 +188,47 @@ def served(platforms: list[dict]) -> list[str]:
     return sorted(out)
 
 
+#: Bazel's refusal of a test that no registered platform serves: the constraint it names holds the test's need set
+UNSERVED = re.compile(r"no_platform_serves_([A-Za-z0-9_+]+)")
+
+
+def _offer(p: dict) -> str:
+    return f"{p['name']} ({'+'.join(([p['arch']] if p['arch'] else []) + list(p['grants'])) or 'no architecture, no grants'})"
+
+
+def unserved_hint(output: str) -> str | None:
+    """THE HINT FOR AN UNSERVED NEED: where Bazel's output refuses a directly requested device test as incompatible with
+    `//platforms:no_platform_serves_<needs>` (the bare message says nothing of what to do), the longer message the front
+    door prints after it -- this machine's platforms, the config keys that add one (`host.gpu_platforms`, the router's
+    executors) and `bazel --gpu start` for a provider's box -- or None where the output holds no such refusal. Reads
+    the dev config's platforms and executors only, never a credential."""
+    from fsla_devtools.graph import router
+
+    found = UNSERVED.findall(output)
+    if not found or "incompatible" not in output:
+        return None
+    needs = sorted(dict.fromkeys(found))
+    own = local(devices.configured())
+    offered = ([own] if own["arch"] or own["grants"] else []) + remote()
+    named = [e["name"] for e in config.machine("host.gpu_platforms") or []]
+    executors = []
+    if router.mode() == "router":
+        executors = [f"{router.kind_of(e)} -> {', '.join(e['platforms']) or 'none'}"
+                     for e in router.settings()["executors"]]
+    return "\n".join([
+        f"front door: no platform on this machine serves {', '.join(needs)}, so a test that needs it is refused when "
+        "named (a suite skips it).",
+        "  this machine's platforms: " + (", ".join(_offer(p) for p in offered) or "none (host.devices names no device and "
+                                          "no remote platform is registered)"),
+        "  host.gpu_platforms names: " + (", ".join(named) or "none") + (
+            "; they register only while Bazel has an executor (host.remote_executor, or the router's)"
+            if named and not router.executor() else ""),
+        "  router executors (host.router.executors): " + ("; ".join(executors) or "none"),
+        "  A platform that has the needs is added by a host.gpu_platforms entry (README.md#gpu-routing), served by an "
+        "executor key of the router; a provider's registers only while its box is up: `bazel --gpu start` (the "
+        "configured provider's), then run again."])
+
+
 def _platform(p: dict) -> str:
     values = ([f'"{MODULE}:{p["arch"]}"'] if p["arch"] else []) + [f'"{MODULE}:{g}"' for g in p["grants"]] + [
         f'"{MODULE}:backend_{p["backend"]}"']

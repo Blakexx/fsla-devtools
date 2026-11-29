@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from fsla_devtools import config
 from fsla_devtools.disk import contents, downloads, floor, worktrees
@@ -375,6 +376,25 @@ class Sweep(Machine):
             gone = worktrees.sweep(self.a, occupied=lambda p: False, expunge=keep, now=None)
         self.assertEqual(gone, [fine])
         self.assertIn(f"landed worktree {stuck} left", out.getvalue())
+
+    def test_a_worktree_another_process_removes_during_the_sweep_is_gone_not_an_error(self):
+        gone_by_then, fine = self.made("vanishing"), self.made("fine")
+        self.land(gone_by_then)
+        self.land(fine)
+        real = worktrees._fetch
+
+        def fetch_then_vanish(repository, now):
+            real(repository, now)
+            shutil.rmtree(gone_by_then)  # the listing named it; another process removes it before the state is read
+
+        with mock.patch.object(worktrees, "_fetch", fetch_then_vanish):
+            gone, _ = self.sweep()
+        self.assertEqual(gone, [fine])
+
+    def test_a_state_read_of_a_vanished_checkout_is_none(self):
+        tree = self.made("vanishing")
+        shutil.rmtree(tree)
+        self.assertIsNone(worktrees._state(tree, self.a, "0" * 40, "vanishing", False, ["refs/heads/master"]))
 
 
 class Floor(Machine):

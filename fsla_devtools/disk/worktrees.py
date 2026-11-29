@@ -118,16 +118,23 @@ def default_branches(repository: Path) -> list[str]:
     return [ref for ref in refs if _git(repository, "rev-parse", "--verify", "-q", ref).returncode == 0]
 
 
-def _state(path: Path, repository: Path, head: str, branch: str | None, locked: bool, defaults: list[str]) -> Worktree:
+def _state(path: Path, repository: Path, head: str, branch: str | None, locked: bool,
+           defaults: list[str]) -> Worktree | None:
+    """The worktree's state, or None where it is gone: another process (an agent's `--worktree remove`, a sweep) may take
+    the checkout away between the listing and the read, and a worktree that vanished is no longer there to count."""
     #: read only: no index refresh written, so the census never touches what it measures
     status = _git(path, "--no-optional-locks", "status", "--porcelain")
     merged = [ref for ref in defaults if _git(path, "merge-base", "--is-ancestor", head, ref).returncode == 0]
     gitdir = Path(_out(path, "rev-parse", "--absolute-git-dir") or path)
     index = gitdir / "index"
+    try:
+        touched = (index if index.exists() else gitdir).stat().st_mtime
+    except FileNotFoundError:
+        return None
     return Worktree(path=path, repository=repository, head=head, branch=branch, locked=locked,
                     clean=status.returncode == 0 and not status.stdout.strip(), merged=bool(merged),
                     default=(merged or defaults or [""])[0].rsplit("/", 1)[-1],
-                    touched=(index if index.exists() else gitdir).stat().st_mtime)
+                    touched=touched)
 
 
 def linked(repository: Path) -> list[Worktree]:
@@ -145,7 +152,9 @@ def linked(repository: Path) -> list[Worktree]:
         if "prunable" in entry or "bare" in entry or not path.is_dir():
             continue
         branch = entry.get("branch", "").removeprefix("refs/heads/") or None
-        trees.append(_state(path, repository, entry.get("HEAD", ""), branch, "locked" in entry, defaults))
+        tree = _state(path, repository, entry.get("HEAD", ""), branch, "locked" in entry, defaults)
+        if tree is not None:
+            trees.append(tree)
     return trees
 
 
@@ -289,6 +298,8 @@ def sweep(workspace: Path, *, now: float | None = None, occupied: Callable[[Path
         remote_refs = [r for r in default_branches(repository) if r.startswith("refs/remotes/")]
         for tree in candidates:
             tree = linked_state(tree, remote_refs)
+            if tree is None:  #: removed by another process since the listing
+                continue
             if tree.path.resolve() == workspace.resolve() or not landed(tree, remote_refs) or occupied(tree.path):
                 continue
             with host.file_lock("worktrees", label=f"worktree sweep {tree.path}"):
@@ -300,8 +311,8 @@ def sweep(workspace: Path, *, now: float | None = None, occupied: Callable[[Path
     return removed
 
 
-def linked_state(tree: Worktree, remote_refs: list[str]) -> Worktree:
-    """`tree` read again: the sweep's decision reads its state after the fetch."""
+def linked_state(tree: Worktree, remote_refs: list[str]) -> Worktree | None:
+    """`tree` read again: the sweep's decision reads its state after the fetch; None where it has gone since."""
     return _state(tree.path, tree.repository, _out(tree.path, "rev-parse", "HEAD") or tree.head, tree.branch, tree.locked,
                   remote_refs)
 

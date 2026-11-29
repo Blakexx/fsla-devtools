@@ -205,3 +205,51 @@ class FrontDoorPlatforms(_Config):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnservedHint(_Config):
+    """A directly requested device test no platform serves is refused by Bazel with a bare constraint name; the front door
+    adds what to do about it."""
+
+    BAZEL = ("ERROR: Target //tests:unit_cuda is incompatible and cannot be built, but was explicitly requested.\n"
+             "  //tests:unit_cuda   <-- target platform (@@platforms//host:host) didn't satisfy constraint "
+             "@@fsla_devtools+//platforms:no_platform_serves_sm_90a\n")
+
+    def test_it_names_the_machine_s_platforms_the_keys_that_add_one_and_the_gpu_start(self):
+        self.host(devices=[CARD], gpu_platforms=[H100])
+        with mock.patch.object(devices, "configured", return_value=[CARD]):
+            text = platforms.unserved_hint(self.BAZEL)
+        self.assertIn("serves sm_90a", text)
+        self.assertIn("local (sm_86+gpu_exclusive)", text)
+        self.assertIn("host.gpu_platforms names: h100_shared", text)
+        self.assertIn("only while Bazel has an executor", text)
+        self.assertIn("router executors (host.router.executors): none", text)
+        self.assertIn("bazel --gpu start", text)
+
+    def test_a_machine_with_no_device_says_it_has_no_platform(self):
+        with mock.patch.object(devices, "configured", return_value=[]):
+            text = platforms.unserved_hint(self.BAZEL)
+        self.assertIn("this machine's platforms: none", text)
+        self.assertIn("host.gpu_platforms names: none", text)
+
+    def test_other_output_has_no_hint(self):
+        self.assertIsNone(platforms.unserved_hint("ERROR: no such target //x:y\n"))
+        self.assertIsNone(platforms.unserved_hint("no_platform_serves_sm_90a mentioned in a log, nothing refused"))
+
+    def test_the_front_door_prints_it_after_a_failed_run_that_ends_so_and_passes_stderr_through(self):
+        import io
+        import sys
+
+        script = f"import sys; sys.stderr.write({self.BAZEL!r}); sys.exit(1)"
+        out = io.BytesIO()
+        with mock.patch.object(devices, "configured", return_value=[]):
+            code = front_door._wait([sys.executable, "-c", script], err=out)
+        text = out.getvalue().decode()
+        self.assertEqual(code, 1)
+        self.assertTrue(text.startswith(self.BAZEL))
+        self.assertIn("bazel --gpu start", text.split(self.BAZEL, 1)[1])
+        #: a run that succeeds, or fails otherwise, prints nothing more
+        for script, want in (("import sys; sys.stderr.write('fine\\n')", 0), ("import sys; sys.exit(3)", 3)):
+            out = io.BytesIO()
+            self.assertEqual(front_door._wait([sys.executable, "-c", script], err=out), want)
+            self.assertNotIn(b"front door:", out.getvalue())
