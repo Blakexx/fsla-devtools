@@ -471,12 +471,21 @@ class Configs(_Box):
                                         f"{gpu.RECIPE_MARK}\n"))
         self.assertNotEqual(gpu.recipe_digest_of(set()), gpu.recipe_digest_of({"gpu_clock_lock", "gpu_counters"}))
 
-    def test_the_action_container_gets_its_user_namespaces_from_two_profiles_and_nothing_unconfined(self):
+    def test_the_action_container_gets_its_user_namespaces_from_two_profiles_and_no_capability(self):
         script = gpu.prepare_script(set())
-        self.assertIn("--security-opt seccomp=/etc/fsla-box/seccomp.json --security-opt apparmor=fsla-box-action", script)
         self.assertIn("cat > /etc/fsla-box/seccomp.json", script)
         self.assertIn("apparmor_parser -r /etc/apparmor.d/fsla-box-action", script)
-        for word in ("seccomp=unconfined", "apparmor=unconfined", "systempaths", "--privileged", "--cap-add"):
+        # the host's options: on AppArmor, both profiles and docker's masks in the profile; without it, seccomp alone
+        with_aa = ("echo '--security-opt seccomp=/etc/fsla-box/seccomp.json --security-opt apparmor=fsla-box-action "
+                   "--security-opt systempaths=unconfined' > /etc/fsla-box/security-opts")
+        without = "echo '--security-opt seccomp=/etc/fsla-box/seccomp.json' > /etc/fsla-box/security-opts"
+        self.assertIn(with_aa, script)
+        self.assertIn(without, script)
+        self.assertLess(script.index("apparmor_parser -r"), script.index(with_aa))
+        self.assertLess(script.index(with_aa), script.index("else\n  " + without))
+        # the action's docker run reads them
+        self.assertIn("--ulimit memlock=-1 $(cat /etc/fsla-box/security-opts) ", script)
+        for word in ("seccomp=unconfined", "apparmor=unconfined", "--privileged", "--cap-add"):
             self.assertNotIn(word, script)
 
 
@@ -516,6 +525,36 @@ class SandboxProfiles(unittest.TestCase):
         old = box_sandbox.apparmor_profile(False)
         self.assertNotIn("abi <abi/4.0>", old)
         self.assertNotIn("userns", old)
+        self.assertIn("deny @{PROC}/keys rwklx,", old)
+
+    def test_docker_s_masks_are_denials_in_the_profile_wherever_systempaths_lifts_them(self):
+        """`systempaths=unconfined` (so the kernel mounts a fresh proc in linux-sandbox's user namespace) unmounts
+        docker's masked and read-only paths; the AppArmor profile closes each instead, and is named with it."""
+        text = box_sandbox.apparmor_profile()
+        self.assertEqual(text.count("{"), text.count("}"))
+        for path in box_sandbox.MASKED_PATHS:
+            glob = path.replace("/proc/", "@{PROC}/", 1)
+            rule = f"  deny {glob[:-1]}{{,/**}} rwklx,\n" if path.endswith("/") else f"  deny {glob} rwklx,\n"
+            self.assertIn(rule, text)
+        for path in box_sandbox.READONLY_PATHS:
+            glob = path.replace("/proc/", "@{PROC}/", 1)
+            rule = f"  deny {glob[:-1]}{{,/**}} wklx,\n" if path.endswith("/") else f"  deny {glob} wklx,\n"
+            self.assertIn(rule, text)
+        # docker's lists (moby daemon/pkg/oci/defaults.go): every masked and read-only path it sets
+        docker_masked = {"/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys",
+                         "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list",
+                         "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"}
+        self.assertLessEqual(docker_masked, {p.rstrip("/") for p in box_sandbox.MASKED_PATHS})
+        self.assertIn("/sys/devices/system/cpu/cpu[0-9]*/thermal_throttle/", box_sandbox.MASKED_PATHS)
+        self.assertEqual({p.rstrip("/") for p in box_sandbox.READONLY_PATHS},
+                         {"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"})
+        # the rules sit inside the profile's block, before its close
+        self.assertLess(text.index("deny @{PROC}/sys{,/**} wklx,"), text.rindex("}\n"))
+        # systempaths=unconfined only with the profile that holds the masks; never a capability
+        self.assertEqual(box_sandbox.security_opts(), ["--security-opt", "seccomp=/etc/fsla-box/seccomp.json",
+                                                       "--security-opt", "apparmor=fsla-box-action",
+                                                       "--security-opt", "systempaths=unconfined"])
+        self.assertEqual(box_sandbox.security_opts(False), ["--security-opt", "seccomp=/etc/fsla-box/seccomp.json"])
 
 
 class IdleGuard(unittest.TestCase):

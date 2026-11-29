@@ -330,6 +330,7 @@ def prepare_script(grants: set[str]) -> str:
         "/usr/local/bin/nativelink --version\n"
         "step profiles\n"
         + heredoc(box_sandbox.BOX_SECCOMP, box_sandbox.seccomp_text())
+        #: docker's masks move into the AppArmor profile only where it is loaded; a host without AppArmor keeps them
         + "if [ -d /sys/module/apparmor ]; then\n"
         "  if [ -e /etc/apparmor.d/abi/4.0 ]; then\n"
         + heredoc(box_sandbox.BOX_APPARMOR, box_sandbox.apparmor_profile(True))
@@ -337,12 +338,16 @@ def prepare_script(grants: set[str]) -> str:
         + heredoc(box_sandbox.BOX_APPARMOR, box_sandbox.apparmor_profile(False))
         + "  fi\n"
         f"  apparmor_parser -r {box_sandbox.BOX_APPARMOR}\n"
+        f"  echo '{' '.join(box_sandbox.security_opts(True))}' > {box_sandbox.BOX_OPTS}\n"
+        "else\n"
+        f"  echo '{' '.join(box_sandbox.security_opts(False))}' > {box_sandbox.BOX_OPTS}\n"
         "fi\n"
+        f"cat {box_sandbox.BOX_OPTS}\n"
         "step units\n"
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
             "@STEP@", boxes.STEP_TIMEOUT + boxes.step_run(_DOCKER)).replace(
             "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
-            "@SECURITY@", " ".join(box_sandbox.security_opts())), "0755")
+            "@SECURITY@", f"$(cat {box_sandbox.BOX_OPTS})"), "0755")
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))
         + heredoc("/usr/local/bin/fsla-box-idle", boxes.idle_guard(BOX_ROOT, "systemctl poweroff"), "0755")
         + heredoc("/etc/systemd/system/fsla-box-idle.service", _IDLE_UNIT)

@@ -1,23 +1,34 @@
 """THE BOX'S SANDBOX PROFILES (fsla_devtools.graph.gpu's action container): Bazel's linux-sandbox, run inside an
 action's container on a box, needs user namespaces: `clone` with CLONE_NEWUSER (then NEWNS, NEWPID, NEWNET, NEWIPC,
 NEWUTS; never `unshare`, which the desk's proof found it does not call) and, inside the new namespace, `mount`,
-`pivot_root`, `umount2` and the hostname calls (each one the proof shows the hermetic sandbox fails without). Docker's default
-seccomp profile allows those only to a container holding CAP_SYS_ADMIN, and on a host with AppArmor 4
-(`kernel.apparmor_restrict_unprivileged_userns=1`, Ubuntu 24.04's default) docker's AppArmor profile denies the user
-namespace and `mount` outright. The two profiles here give the action container exactly that and nothing else, so the
-container stays unprivileged (no capability added, no CAP_SYS_ADMIN), never `seccomp=unconfined`, `apparmor=unconfined`
-or `systempaths=unconfined`, and the host's sysctl stays at its default:
+`pivot_root`, `umount2` and the hostname calls (each one the proof shows the hermetic sandbox fails without), and a
+FRESH proc (and, with its own network namespace, sysfs) mounted in it -- Bazel's own check that registers the strategy
+mounts one. Docker's default seccomp profile allows those calls only to a container holding CAP_SYS_ADMIN; on a host
+with AppArmor 4 (`kernel.apparmor_restrict_unprivileged_userns=1`, Ubuntu 24.04's default) docker's AppArmor profile
+denies the user namespace and `mount` outright; and the kernel mounts a proc or sysfs in a user namespace only while
+one already in the container is fully visible (fs/namespace.c `mount_too_revealing`), which docker's masked paths
+(/proc/kcore, /proc/keys, /sys/firmware, ..., mounted over and locked in the new namespace) prevent: `mount /proc`
+fails EPERM on Ubuntu 24.04's kernels whatever the profiles allow (T129, a 6.8 VM with AppArmor 4; T117 on the box's
+6.11). The container stays unprivileged (no capability added, no CAP_SYS_ADMIN, never `seccomp=unconfined` or
+`apparmor=unconfined`) and the host's sysctl stays at its default:
 
 - the SECCOMP profile is docker's default (`box_seccomp_default.json`, moby/profiles seccomp/default.json at
   `DEFAULT_SECCOMP_COMMIT`, verbatim) with `USERNS_SYSCALLS` allowed unconditionally, taken out of the default's
   CAP_SYS_ADMIN group, which keeps every other syscall in it (`setns`, `fsopen`, `bpf`, `perf_event_open`, ...) denied;
 - the APPARMOR profile `APPARMOR_NAME` is docker's own template (the same denials of /proc and /sys writes, kcore, the
   firmware and the security filesystem) with `deny mount` replaced by `mount, pivot_root, umount` and `userns,` added:
-  the sysctl's restriction is lifted for this container's profile alone, never for the host.
+  the sysctl's restriction is lifted for this container's profile alone, never for the host;
+- docker's MASKS move into that profile: `systempaths=unconfined` drops the mounts over `MASKED_PATHS` and
+  `READONLY_PATHS` (docker's own lists, at `DOCKER_PATHS_VERSION`), so proc is visible to the kernel's check, and the
+  profile denies every masked path (read, write, link, lock, exec) and every write under a read-only one, in the
+  container and in every sandbox in it (AppArmor confines by path, whatever the mount). So the action sees what it saw
+  under docker's masks; only the mechanism changes. A host without AppArmor keeps docker's masks
+  (`security_opts(apparmor=False)`): there linux-sandbox registers only on a kernel that allows the proc mount.
 
-`bazel --gpu prepare` installs both (`gpu.prepare_script`) and the action's `docker run` names them (`security_opts`).
-`prove` is the desk's proof: the pinned image under docker, Bazel's linux-sandbox running a trivial action with the
-profiles and failing without them (`python -m fsla_devtools.graph.box_sandbox prove BAZEL`).
+`bazel --gpu prepare` installs both and writes the host's options (`gpu.prepare_script`, `BOX_OPTS`), which the
+action's `docker run` reads. `prove` is the desk's proof: the pinned image under docker, Bazel's linux-sandbox running a
+trivial action with the profiles and failing without them (`python -m fsla_devtools.graph.box_sandbox prove BAZEL`;
+WSL has no AppArmor; T129 proved the AppArmor half on an Ubuntu 24.04 VM, kernel 6.8, AppArmor 4, the sysctl at 1).
 """
 from __future__ import annotations
 
@@ -34,6 +45,18 @@ DEFAULT_SECCOMP_COMMIT = "9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae"
 APPARMOR_NAME = "fsla-box-action"
 BOX_SECCOMP = "/etc/fsla-box/seccomp.json"
 BOX_APPARMOR = f"/etc/apparmor.d/{APPARMOR_NAME}"
+#: the action container's docker options on this host, written by the recipe (`security_opts`), read by the action
+BOX_OPTS = "/etc/fsla-box/security-opts"
+
+#: docker's masked and read-only paths (moby daemon/pkg/oci/defaults.go, DefaultLinuxSpec), which
+#: `systempaths=unconfined` leaves unmounted and the AppArmor profile denies instead; a trailing "/" is a directory
+DOCKER_PATHS_VERSION = "docker-v29.0.0"
+MASKED_PATHS = ("/proc/acpi/", "/proc/asound/", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats",
+                "/proc/sched_debug", "/proc/scsi/", "/proc/timer_list", "/proc/timer_stats",
+                "/sys/devices/virtual/powercap/", "/sys/firmware/",
+                # moby masks each CPU's that exists; AppArmor's glob is every CPU's
+                "/sys/devices/system/cpu/cpu[0-9]*/thermal_throttle/")
+READONLY_PATHS = ("/proc/bus/", "/proc/fs/", "/proc/irq/", "/proc/sys/", "/proc/sysrq-trigger")
 
 #: what Bazel's linux-sandbox calls that docker's default allows only with CAP_SYS_ADMIN, or not at all (pivot_root)
 USERNS_SYSCALLS = ("clone", "mount", "pivot_root", "sethostname", "setdomainname", "umount2")
@@ -54,10 +77,21 @@ def seccomp_text() -> str:
     return json.dumps(seccomp_profile(), indent=1) + "\n"
 
 
+def _rule(path: str, perms: str) -> str:
+    """An AppArmor deny of `path` (a trailing "/": the directory and everything under it)."""
+    glob = path.replace("/proc/", "@{PROC}/", 1)
+    return f"  deny {glob[:-1]}{{,/**}} {perms},\n" if glob.endswith("/") else f"  deny {glob} {perms},\n"
+
+
+def mask_rules() -> str:
+    """Docker's masks as AppArmor denials: a masked path is closed whole, a read-only one to every write."""
+    return "".join([_rule(p, "rwklx") for p in MASKED_PATHS] + [_rule(p, "wklx") for p in READONLY_PATHS])
+
+
 def apparmor_profile(abi4: bool = True) -> str:
-    """Docker's default AppArmor profile (moby's template) with the namespace and its mounts allowed. `abi4`: the
-    host's AppArmor has the 4.0 policy ABI (the `userns` rule and the sysctl that needs it); a host without it has
-    neither, and the profile only allows the mounts."""
+    """Docker's default AppArmor profile (moby's template) with the namespace and its mounts allowed and docker's masks
+    as denials (`mask_rules`). `abi4`: the host's AppArmor has the 4.0 policy ABI (the `userns` rule and the sysctl that
+    needs it); a host without it has neither, and the profile only allows the mounts."""
     text = f"""abi <abi/4.0>,
 #include <tunables/global>
 # THE BOX'S ACTION CONTAINER (fsla_devtools.graph.box_sandbox): docker-default plus user namespaces and the mounts in them
@@ -87,14 +121,19 @@ profile {APPARMOR_NAME} flags=(attach_disconnected,mediate_deleted) {{
   deny /sys/devices/virtual/powercap/** rwklx,
   deny /sys/kernel/security/** rwklx,
   ptrace (trace,read,tracedby,readby) peer={APPARMOR_NAME},
-}}
+  # docker's masked and read-only paths, which systempaths=unconfined does not mount (box_sandbox.MASKED_PATHS)
+{mask_rules()}}}
 """
     return text if abi4 else text.replace("abi <abi/4.0>,\n", "").replace("  userns,\n", "")
 
 
-def security_opts() -> list[str]:
-    """The action container's docker options: the two profiles, no capability."""
-    return ["--security-opt", f"seccomp={BOX_SECCOMP}", "--security-opt", f"apparmor={APPARMOR_NAME}"]
+def security_opts(apparmor: bool = True) -> list[str]:
+    """The action container's docker options: the two profiles, no capability, and docker's masks in the AppArmor
+    profile rather than mounted (`systempaths=unconfined`, only with it). `apparmor`: the host has AppArmor; one without
+    keeps docker's masks and gets the seccomp profile alone."""
+    opts = ["--security-opt", f"seccomp={BOX_SECCOMP}"]
+    return opts + ["--security-opt", f"apparmor={APPARMOR_NAME}", "--security-opt", "systempaths=unconfined"] \
+        if apparmor else opts
 
 
 # -- the desk's proof --------------------------------------------------------------------------------------------------

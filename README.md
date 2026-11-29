@@ -1290,11 +1290,16 @@ start reads and records, so the router places a step that locks the clock there 
 boot: a box an earlier recipe prepared has its boot guard (`fsla-box-clock.service`) and its sudoers rule for the clock
 (`/etc/sudoers.d/fsla-box-clock`) removed and its clock reset. No action gets another
 privilege: an action's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
-profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=`, `apparmor=` or `systempaths=unconfined`: a seccomp
+profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=` or `apparmor=unconfined`: a seccomp
 profile (`/etc/fsla-box/seccomp.json`: docker's default, moby/profiles `box_seccomp_default.json`, with exactly `clone`,
 `mount`, `pivot_root`, `sethostname`, `setdomainname` and `umount2` allowed, each one the hermetic sandbox fails
 without) and, on a host with AppArmor, a profile `fsla-box-action` (docker's own with `userns,` and the mounts allowed)
-that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alone, the host's sysctl left at 1.
+that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alone, the host's sysctl left at 1. The
+sandbox also mounts a fresh proc, which the kernel allows in a user namespace only while the container's proc is fully
+visible, so docker's masks over /proc and /sys move into that profile: `systempaths=unconfined` drops the masking mounts
+and `fsla-box-action` denies every masked path and every write under a read-only one (docker's own lists), in the
+container and in each sandbox in it. The recipe writes the host's options (`/etc/fsla-box/security-opts`; a host
+without AppArmor keeps docker's masks) and the action's `docker run` reads them.
 `python -m fsla_devtools.graph.box_sandbox prove BAZEL` is the desk's proof under docker (needs no AppArmor, which
 WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
 worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
