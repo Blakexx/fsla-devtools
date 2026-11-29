@@ -5,11 +5,14 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 
 _STUB_TEST = """\
 #!/bin/bash
-# a workspace's bazel/bazel is a copy of the stub of the fsla-devtools commit it pins (fsla_devtools' stub_test)
+# a workspace's bazel/bazel is a copy of the stub of the fsla-devtools commit it pins (fsla_devtools' stub_test); the
+# hermetic sandbox has no cmp or diff (the shell layer is coreutils), so both files are read whole by cat, a trailing
+# newline kept by the `x`
 set -euo pipefail
-if ! cmp -s {own} {canonical}; then
-    echo "{label}: the workspace's front door stub differs from the one in the fsla-devtools commit its MODULE.bazel pins -- copy it: cp <fsla-devtools checkout>/bazel/bazel {stub} (the stub is every repository's one file; change it in fsla-devtools, then move each pin)" >&2
-    diff {own} {canonical} >&2 || true
+own="$(cat {own}; echo x)"
+canonical="$(cat {canonical}; echo x)"
+if [ "$own" != "$canonical" ]; then
+    echo "{label}: the workspace's front door stub ({stub}, ${{#own}} characters) differs from the one in the fsla-devtools commit its MODULE.bazel pins (${{#canonical}}) -- copy it: cp <fsla-devtools checkout>/bazel/bazel {stub} (the stub is every repository's one file; change it in fsla-devtools, then move each pin)" >&2
     exit 1
 fi
 """
