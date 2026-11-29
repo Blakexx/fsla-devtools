@@ -460,7 +460,7 @@ class Lifecycle(_Modal):
 
     def test_start_sets_the_sandbox_up_and_destroy_ends_its_session_and_books_it(self):
         self.assertEqual(gpu.start(15), 0)
-        self.assertTrue((self.root / "cache" / "gpu" / "modal.json").is_file())
+        self.assertTrue((self.root / "cache" / "router" / "gpu" / "modal.json").is_file())
         #: a sandbox's cold start is its own kind, labelled with whether the Volume held the cache
         start = gpu.read_state("modal")["start"]
         self.assertEqual((start["kind"], start["volume_warm"]), ("sandbox", True))
@@ -568,17 +568,15 @@ class Providers(_Modal):
         gpu.write_state({**state, "agent": {"ok": True, "offers": ["gpu_lock"]}}, "nebius")
         self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], ["h100"])
 
-    def test_the_single_state_of_before_is_read_as_its_kind_s(self):
+    def test_the_single_state_of_before_is_an_older_record_of_its_kind_s_alone(self):
         self.host([{"nebius": self.nebius(), "platforms": ["h100"]},
                    {"modal": self.settings(), "platforms": ["modal_h100"]}], [BOX, SHARED])
         legacy = self.root / "cache" / "gpu" / gpu.LEGACY
         legacy.parent.mkdir(parents=True)
         legacy.write_text(json.dumps({"kind": "nebius", "state": "running", "box": {"id": "vm-1"}}))
-        self.assertEqual(gpu.read_state("nebius")["box"]["id"], "vm-1")
-        self.assertIsNone(gpu.read_state("modal"))
-        gpu.write_state({**gpu.read_state("nebius"), "state": "stopped"}, "nebius")
-        self.assertFalse(legacy.exists())
-        self.assertEqual(gpu.read_state("nebius")["state"], "stopped")
+        self.assertIsNone(gpu.read_state("nebius"))
+        self.assertEqual(gpu.legacy_record("nebius"), legacy)
+        self.assertIsNone(gpu.legacy_record("modal"))
 
 
 if __name__ == "__main__":

@@ -898,6 +898,41 @@ class Executors(Machine):
         done = subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_the_desk_runs_an_action_as_root_in_its_container_and_hands_its_directory_back(self):
+        """As on a box and on BuildBuddy (T52): no `--user`; the container's last step gives the action's directory back
+        to this user, and an action a timeout or a signal ended is handed back by one more container. Run with a docker
+        that execs the command it would contain: the action runs in its directory and its exit code is the step's."""
+        self.config_for(self.everyone())
+        fake = self.root / "bin" / "docker"
+        fake.parent.mkdir()
+        fake.write_text(f"#!/bin/bash\nwhile [ \"$1\" != {router.box_image()!r} ]; do shift; done; shift\n"
+                        f"echo \"$*\" >> {self.root / 'docker.log'}\nexec \"$@\"\n")
+        fake.chmod(0o755)
+        with mock.patch("shutil.which", return_value=str(fake)):
+            text = router.desk_action(router.settings())
+        self.assertNotIn("--user", text)
+        self.assertIn("chown -R", text)
+        self.assertIn('if [ "$rc" -ge 124 ]', text)
+        script = self.root / "action.sh"
+        script.write_text(text)
+        script.chmod(0o755)
+        action = router.desk_dir() / "work" / "op-1" / "work"
+        action.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
+        done = subprocess.run([str(script), "bash", "-c", "echo hi > out; exit 3"], cwd=action, env=env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertEqual((action / "out").read_text(), "hi\n")
+        contained = (self.root / "docker.log").read_text()
+        self.assertIn(f"fsla-desk-action {os.getuid()}:{os.getgid()} {router.desk_dir() / 'work' / 'op-1'} bash -c",
+                      contained)
+        outside = subprocess.run([str(script), "true"], cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(outside.returncode, 125)
+        self.assertIn("is outside", outside.stderr)
+        card = router.desk_gpu_action(router.settings(), {**CARD, "index": 0, "device": CARD, "slots": 2})
+        self.assertNotIn("--user", card)
+        self.assertIn("fsla-desk-action", card)
+
     def desked(self, devices: list[dict], gpu_platforms: list[dict] | None = None) -> dict:
         self.host(gpu_platforms=[H100, POOL] if gpu_platforms is None else gpu_platforms, remote="router",
                   router=self.everyone(), devices=devices,

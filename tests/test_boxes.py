@@ -828,6 +828,25 @@ class Lifecycle(_Box):
         self.registered.return_value = True
         self._arm_minder.return_value = 4343
 
+    def test_a_box_is_its_router_s_and_one_an_older_devtools_recorded_refuses_a_start(self):
+        """A BOX IS ITS ROUTER'S (T52): its state in the router's state directory, so a router of another build cache
+        (a session's private one, whose `gpu/` may link to the machine's) never sees it; a state where an older devtools
+        kept it refuses a start of its kind, never adopted, never lost."""
+        self.assertEqual(gpu.state_path("nebius"), router.state_dir() / "gpu" / "nebius.json")
+        self.assertEqual(gpu.state_path("nebius").parent.parent, self.root / "cache" / "router")
+        legacy = gpu.legacy_path("nebius")
+        self.assertEqual(legacy, self.root / "cache" / "gpu" / "nebius.json")
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text(json.dumps({"kind": "nebius", "state": "running", "box": {"id": "vm-old"}}))
+        self.assertIsNone(gpu.read_state("nebius"))
+        with self.assertRaises(SystemExit) as refused:
+            gpu.start(30)
+        self.assertIn("where an older fsla-devtools kept", str(refused.exception))
+        self.assertEqual(self.fake.calls, [])
+        legacy.unlink()
+        self.assertEqual(gpu.start(30), 0)
+        self.assertTrue(gpu.state_path("nebius").is_file())
+
     def test_start_stop_resume_destroy_books_the_session(self):
         self.assertEqual(gpu.start(30), 0)
         state = gpu.read_state()

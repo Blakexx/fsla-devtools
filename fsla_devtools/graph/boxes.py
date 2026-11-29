@@ -333,13 +333,13 @@ def end_line(end: float, end_file: str = END_FILE) -> str:
     return f"mkdir -p {Path(end_file).parent} && echo {int(end)} > {end_file}"
 
 
-def step_run(command: str, lock: str = "") -> str:
+def step_run(command: str, lock: str = "", after: str = "") -> str:
     """The entrypoint's last lines: `command` under the step's own timeout (`STEP_TIMEOUT`) inside the locks it holds
-    (`lock`, a command prefix: its wait is no part of the step's time), a timeout reported to the worker as one, the
-    command's exit code the action's."""
+    (`lock`, a command prefix: its wait is no part of the step's time), a timeout reported to the worker as one, then
+    `after` (lines reading `$rc`), the command's exit code the action's."""
     return (f"rc=0\n{lock}\"${{step_timeout[@]}}\" {command} || rc=$?\n"
             "if [ \"$rc\" = 124 ] && [ ${#step_timeout[@]} -gt 0 ] && [ -n \"${FSLA_SIDE_CHANNEL:-}\" ]; then\n"
-            "  echo '{\"failure\": \"timeout\"}' > \"$FSLA_SIDE_CHANNEL\"\nfi\nexit \"$rc\"\n")
+            f"  echo '{{\"failure\": \"timeout\"}}' > \"$FSLA_SIDE_CHANNEL\"\nfi\n{after}exit \"$rc\"\n")
 
 
 #: THE WORKER'S COMMANDS on a box whose image runs it as a systemd unit (a provider's `worker` replaces them)

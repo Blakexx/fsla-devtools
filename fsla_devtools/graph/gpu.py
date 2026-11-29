@@ -434,25 +434,49 @@ def _kind(kind: str | None) -> str:
 
 
 def state_path(kind: str | None = None) -> Path:
-    """A provider's box's state (`gpu/<kind>.json`)."""
+    """A provider's box's state (`gpu/<kind>.json` in THE ROUTER'S state directory, `router.state_dir()`), its tunnel's,
+    minder's and transfer's logs beside it.
+
+    A BOX IS ITS ROUTER'S (T52, 2026-11-29): a router places steps on the boxes its state names, so two routers on
+    one machine -- the machine's and a session's private one on a dev config of its own -- must never see each other's
+    boxes, or one places a step on (and pays for, extends, stops) a box the other started. The router's state
+    directory is already what makes a router one (its file lock, `state.json`, the placer's socket, the desk's work),
+    so the box's state lives there too: a router of another dev config, another build cache or another port has its
+    own, and a shared build cache's folders (a session that links its `gpu/` to the machine's) share no box. It is
+    kept by the router, never refused by it: a private router may start boxes while the machine's runs."""
+    from fsla_devtools.graph import router
+
+    return router.state_dir() / "gpu" / f"{_kind(kind)}.json"
+
+
+def legacy_path(kind: str | None = None) -> Path:
+    """Where a box's state was before it was its router's (`host.build_cache`'s `gpu/<kind>.json`): read by no router,
+    so a box recorded there is one an older devtools started, and a start refuses while it is (`start`)."""
     return Path(config.machine("host.build_cache")) / "gpu" / f"{_kind(kind)}.json"
 
 
-#: the state of the one box a machine had before a provider entry held one each: read as its kind's until rewritten
+#: the state of the one box a machine had before a provider entry held one each, in the older place (`legacy_record`)
 LEGACY = "state.json"
 
 
-def read_state(kind: str | None = None) -> dict | None:
-    path = state_path(kind)
+def legacy_record(kind: str | None = None) -> Path | None:
+    """A box's state an older devtools wrote (`legacy_path`, or the single `LEGACY` state of its kind beside it), or None:
+    no router adopts it (a shared build cache's `gpu/` may hold another router's box), so a start refuses while it is."""
+    path = legacy_path(kind)
+    if path.is_file():
+        return path
     try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        pass
-    try:
-        legacy = json.loads(path.with_name(LEGACY).read_text())
+        single = json.loads(path.with_name(LEGACY).read_text())
     except (OSError, ValueError):
         return None
-    return legacy if legacy.get("kind") == _kind(kind) else None
+    return path.with_name(LEGACY) if single.get("kind") == _kind(kind) else None
+
+
+def read_state(kind: str | None = None) -> dict | None:
+    try:
+        return json.loads(state_path(kind).read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def write_state(state: dict | None, kind: str | None = None) -> None:
@@ -464,12 +488,6 @@ def write_state(state: dict | None, kind: str | None = None) -> None:
         tmp = path.with_name(f".{path.name}.{os.getpid()}")
         tmp.write_text(json.dumps(state, indent=1) + "\n")
         tmp.replace(path)
-    legacy = path.with_name(LEGACY)
-    try:
-        if json.loads(legacy.read_text()).get("kind") == _kind(kind):
-            legacy.unlink()
-    except (OSError, ValueError):
-        pass
 
 
 def _alive(pid: int | None) -> bool:
@@ -973,6 +991,11 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
     worst = worst_minutes(provider, settings, book, minutes, for_secs)
     with host.file_lock(LOCK, label="gpu start"):
         state = read_state(kind)
+        older = legacy_record(kind) if state is None else None
+        if older:
+            raise SystemExit(f"gpu: a {kind} box is recorded at {older}, where an older fsla-devtools kept "
+                             "a box's state (no router reads it now): end that box from the session that started it, "
+                             f"then remove the file; this router's boxes are at {state_path(kind).parent}")
         #: a start is cold when its provider makes or resumes the box (`warm` runs then)
         cold_now = False
         if up(state):

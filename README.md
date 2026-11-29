@@ -1090,8 +1090,10 @@ at 0): where `host.router.desk` names `"platforms": ["host"]`, the router runs N
 API on `127.0.0.1:<port + 9>`, its working store under `router/desk/` before Bazel's CAS (the desk's reach, read by the
 presence rule as the desk's), its results in the router's AC, at most `slots` actions at once. Each action runs through
 its entrypoint (`router/desk/action.sh`, `router.desk_action`, written at each start) as a box runs one: in the pinned
-devbox_base under docker -- its directory at the same path, its own environment, no network, this user's uid, the box's
-seccomp profile -- under its own timeout, holding this machine's quiet lock shared as every build step does, so a
+devbox_base under docker -- its directory at the same path, its own environment, no network, root in the container as on
+a box and on BuildBuddy (the container is the isolation; `router.AS_ROOT`: an action behaves the same on every executor,
+and the container hands the action's directory back to this user, who uploads and removes it), the box's seccomp
+profile -- under its own timeout, holding this machine's quiet lock shared as every build step does, so a
 measurement here (the lock exclusive) has the desk to itself. Bazel's linux-sandbox runs inside such an action on WSL
 (seccomp alone, no AppArmor: docker's /proc masks stay and do not stop the sandbox's own proc mount; T115's lab, a CPU
 test running Bazel 9.3.1's linux-sandbox with `-R`, `-N -H`, a fresh /proc and a tmpfs, all on the desk executor).
@@ -1579,9 +1581,13 @@ task that started it (`--task T<n>`, else `FSLA_TASK`; a start with neither is r
 (`owner`) and the box's name (`fsla-box-<task>-<time>`), so the coordinator's box watch finds a box no running task
 owns; a start on demand is owned by the command's task (the front door hands the router its `FSLA_TASK` as the
 `x-fsla-task` header), and a step whose box must start with no task owning it is not placed there. The provider's watchdog deletes the box
-at the cap, and the box holds its own `shutdown -h` at the same cap. The state (`host.build_cache`'s `gpu/<kind>.json`;
-the single `gpu/state.json` of before is read as its kind's) names each provider's box, so a second start takes the
-same box, never a second one; a box its own guard stopped is resumed.
+at the cap, and the box holds its own `shutdown -h` at the same cap. The state (`gpu/<kind>.json` in the router's state
+directory, `gpu.state_path`) names each provider's box, so
+a second start takes the same box, never a second one; a box its own guard stopped is resumed. A BOX IS ITS ROUTER'S
+(T52): the router's state directory is what makes a router one (its lock, its state, its placer, its desk), so a session's
+private router (a dev config and build cache of its own) and the machine's never see each other's boxes, and neither
+refuses the other's starts; a box recorded where an older devtools kept the state (`host.build_cache`'s `gpu/`,
+`gpu.legacy_path`) refuses a start of its kind until that box is ended and its file removed.
 
 ## Tests and the gate
 

@@ -994,12 +994,30 @@ GPU_MODE_ENV = {"FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"}, "FSLA_GPU_S
 QUIET = platforms.QUIET
 
 
+#: THE DESK RUNS AN ACTION AS ROOT IN ITS CONTAINER, AS A BOX AND BUILDBUDDY DO (T52, 2026-11-29: the container is the
+#: isolation -- no network, the box's seccomp profile, only the action's directory mounted): so an action behaves the
+#: same on every executor (a test that rewrites a copy of a read-only input: the paper's vale lint failed here as uid
+#: 1000, "Permission denied", and passed on BuildBuddy). NativeLink's worker here is this user, who must upload and
+#: remove what the action wrote: the container hands the action's directory back (`chown -R` to this user) as its
+#: last step, whatever the action's exit code, and an action the step's timeout or a signal ended (its container gone
+#: before that step) is handed back by one more container (`_GIVE_BACK`). `$1` the owner, `$2` the action's directory
+AS_ROOT = ("bash -c 'o=$1; r=$2; shift 2; rc=0; \"$@\" || rc=$?; chown -R \"$o\" \"$r\" 2>/dev/null || true; exit $rc' "
+           "fsla-desk-action \"$(id -u):$(id -g)\" \"$action_root\" \"$@\"")
+#: the action's directory: the worker's work directory's entry the action's working directory is in
+_ACTION_ROOT = ('work={work}; rel="${{PWD#"$work"/}}"; action_root="$work/${{rel%%/*}}"\n'
+                'case "$PWD" in "$work"/*) ;; *) echo "desk executor: $PWD is outside $work" >&2; exit 125 ;; esac\n')
+_GIVE_BACK = ('if [ "$rc" -ge 124 ] && [ -n "$(find "$action_root" ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then\n'
+              '  {docker} run --rm --network none -v {work}:{work} {image} chown -R "$(id -u):$(id -g)" "$action_root" '
+              '|| true\nfi\n')
+
+
 def desk_action(router: dict) -> str:
     """THE DESK EXECUTOR'S ENTRYPOINT (bash; `desk_dir()/action.sh`, written at each start): the action's command in the
     pinned devbox_base under docker as a box runs it -- its directory at the same path, its environment (NativeLink
-    clears the worker's), no network, this user's uid, the box's seccomp profile -- under the step's own timeout
-    (`boxes.STEP_TIMEOUT`), holding this machine's quiet lock shared as every build step does, so a measurement here
-    (the lock exclusive) has the desk to itself, and inside the build's limit (`host.build_limit`) as a build is."""
+    clears the worker's), no network, root in the container (`AS_ROOT`), the box's seccomp profile -- under the step's
+    own timeout (`boxes.STEP_TIMEOUT`), holding this machine's quiet lock shared as every build step does, so a
+    measurement here (the lock exclusive) has the desk to itself, and inside the build's limit (`host.build_limit`) as
+    a build is."""
     import shlex
     import shutil
 
@@ -1009,10 +1027,10 @@ def desk_action(router: dict) -> str:
     docker = shutil.which("docker") or "/usr/bin/docker"
     lock = [sys.executable, "-m", "fsla_devtools.locks.host", "--label", "desk executor"]
     work = str(desk_dir() / "work")
-    run = (f"{shlex.quote(docker)} run --rm --init --network none --user \"$(id -u):$(id -g)\" "
+    run = (f"{shlex.quote(docker)} run --rm --init --network none "
            f"--security-opt seccomp={shlex.quote(str(desk_dir() / 'seccomp.json'))} "
            f"-v {shlex.quote(work)}:{shlex.quote(work)} -w \"$PWD\" \"${{env_args[@]}}\" "
-           f"{shlex.quote(box_image())} \"$@\"")
+           f"{shlex.quote(box_image())} {AS_ROOT}")
     return ("#!/bin/bash\n"
             "# THE DESK EXECUTOR'S ACTION (fsla_devtools.graph.router.desk_action): the pinned devbox_base under docker, "
             "the quiet lock held\nset -euo pipefail\nenv_args=()\n"
@@ -1026,18 +1044,21 @@ def desk_action(router: dict) -> str:
             #: the build's slice (`host.build_limit`) is the user's systemd manager's, found by its runtime directory,
             #: which NativeLink's cleared environment does not hold
             "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n"
-            + box_kinds.step_run(run, f"{shlex.join(lock)} -- "))
+            + _ACTION_ROOT.format(work=shlex.quote(work))
+            + box_kinds.step_run(run, f"{shlex.join(lock)} -- ", after=_GIVE_BACK.format(docker=shlex.quote(docker),
+                                 work=shlex.quote(work), image=shlex.quote(box_image()))))
 
 
 def desk_gpu_action(router: dict, card: dict) -> str:
     """A DESK CARD'S ENTRYPOINT (bash; `desk_dir()/gpu<index>.sh`, written at each start): the action's command in the
-    pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, this user's uid, the box's
-    seccomp profile) with this card alone -- docker's `--gpus device=<uuid>` and `CUDA_VISIBLE_DEVICES=<uuid>`, so no
-    step lands on another card -- and the host agent's directory at its own path (its socket: the clock lock a step takes
-    itself); under the host agent's GPU lock OF THIS CARD (`--card <uuid>`: the agent's lock is one a card, so a step on
-    one card waits on no other card's), exclusive where the step asks the card to itself (`GPU_MODE_ENV`) and shared
-    else, and the quiet lock shared after it either way (`fsla_devtools.locks.gpu --step`): a measurement here (the GPU
-    lock and the quiet lock exclusive) has the card and the desk to itself, and a step here waits for it."""
+    pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, root in the container
+    (`AS_ROOT`), the box's seccomp profile) with this card alone -- docker's `--gpus device=<uuid>` and
+    `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on another card -- and the host agent's directory at its own path
+    (its socket: the clock lock a step takes itself); under the host agent's GPU lock OF THIS CARD (`--card <uuid>`: the
+    agent's lock is one a card, so a step on one card waits on no other card's), exclusive where the step asks the card
+    to itself (`GPU_MODE_ENV`) and shared else, and the quiet lock shared after it either way (`fsla_devtools.locks.gpu
+    --step`): a measurement here (the GPU lock and the quiet lock exclusive) has the card and the desk to itself, and a
+    step here waits for it."""
     import shlex
     import shutil
 
@@ -1050,9 +1071,9 @@ def desk_gpu_action(router: dict, card: dict) -> str:
     work, agent_dir = str(desk_dir() / "work"), str(config.machine("host.agent_dir"))
     uuid = shlex.quote(card["uuid"])
     run = (f"{shlex.quote(docker)} run --rm --init --gpus '\"device={card['uuid']}\"' --ipc=host --network none "
-           f"--user \"$(id -u):$(id -g)\" --security-opt seccomp={shlex.quote(str(desk_dir() / 'seccomp.json'))} "
+           f"--security-opt seccomp={shlex.quote(str(desk_dir() / 'seccomp.json'))} "
            f"-v {shlex.quote(work)}:{shlex.quote(work)} -v {shlex.quote(agent_dir)}:{shlex.quote(agent_dir)}:ro "
-           f"-w \"$PWD\" \"${{env_args[@]}}\" {shlex.quote(box_image())} \"$@\"")
+           f"-w \"$PWD\" \"${{env_args[@]}}\" {shlex.quote(box_image())} {AS_ROOT}")
     return ("#!/bin/bash\n"
             f"# A DESK CARD'S ACTION (fsla_devtools.graph.router.desk_gpu_action): card {card['index']}, "
             f"{card['device']['name']} {card['uuid']}, under the host agent's GPU lock\nset -euo pipefail\n"
@@ -1066,7 +1087,9 @@ def desk_gpu_action(router: dict, card: dict) -> str:
               f"[ \"${{FSLA_GPU_SLOTS:-0}}\" -ge {card['slots']} ] 2>/dev/null; then mode=--exclusive; fi\n"
             + f"export PYTHONPATH={shlex.quote(str(front_door.CHECKOUT))} "
               f"{config.POINTER}={shlex.quote(str(config.directory()))}\n"
-            + box_kinds.step_run(run, f"{shlex.join(lock)} \"$mode\" -- "))
+            + _ACTION_ROOT.format(work=shlex.quote(work))
+            + box_kinds.step_run(run, f"{shlex.join(lock)} \"$mode\" -- ", after=_GIVE_BACK.format(
+                docker=shlex.quote(docker), work=shlex.quote(work), image=shlex.quote(box_image()))))
 
 
 def write_desk(router: dict) -> None:
