@@ -16,8 +16,14 @@ door, each socket one port:
 - `expose`: a port the worker serves in the container that the machine reaches (its own store, its health), `{inside:
   outside}`: `run` listens on `expose-<inside>.sock` and carries each connection to the container's 127.0.0.1:<inside>;
   `host` listens on the machine's 127.0.0.1:<outside> and carries it to that socket.
-A provider whose machine is the container (Modal's sandbox, its network cut by Modal but for its loopback and the
-tunnels) has no relays: `run` with no RELAYS starts NativeLink alone.
+- `remote`: BUILDBUDDY ITSELF, the presence rule's last tier a provider's worker reads directly (the providers'
+  read-only key; Blake's ruled order: its own store, the router's copy, then BuildBuddy as the last resort), `{port:
+  "host:port"}`: `run` listens on 127.0.0.1:<port> and carries each connection to `remote-<port>.sock`, which `host`
+  carries to the named host and port -- only one `ALLOWED_REMOTES` names (an allowlist of one), any other refused at
+  the start. The container still has no network: its BuildBuddy host name is its own loopback (the container's
+  `hosts`, fsla_devtools.graph.gpu.BUILDBUDDY_HOSTS), and TLS runs end to end through the relay to BuildBuddy itself.
+A provider whose machine is the container (Modal's sandbox, its network cut by Modal but for its loopback, the tunnels
+and BuildBuddy's addresses) has no relays: `run` with no RELAYS starts NativeLink alone.
 
 THE HOST AGENT'S SOCKET INSIDE AN ACTION'S SANDBOX (RELAYS' `agent`, `{"listen", "target"}`): linux-sandbox's user
 namespace maps the container's root alone, so a socket the machine's user owns (the desk's agent, the user's) refuses an
@@ -40,6 +46,8 @@ import sys
 import threading
 from pathlib import Path
 
+#: THE ONE REMOTE A RELAY CARRIES TO (`remote`): BuildBuddy's cache endpoint
+ALLOWED_REMOTES = ("remote.buildbuddy.io:443",)
 #: one copy's buffer, and how many connections a listener holds waiting
 CHUNK = 256 * 1024
 BACKLOG = 128
@@ -78,8 +86,8 @@ def _carry(client: socket.socket, connect) -> None:
     upstream.close()
 
 
-def _tcp(port: int):
-    return lambda: socket.create_connection(("127.0.0.1", port))
+def _tcp(port: int, host: str = "127.0.0.1"):
+    return lambda: socket.create_connection((host, port))
 
 
 def _unix(path: str):
@@ -121,8 +129,12 @@ def _serve(listener: socket.socket, connect) -> None:
 
 
 def relays(spec: dict, side: str) -> list[socket.socket]:
-    """Every relay of `spec` (`{"sock", "dial": [port], "expose": {inside: outside}}`) on `side` ("run": the
-    container's, "host": the machine's), listening; each connection carried on a thread of its own."""
+    """Every relay of `spec` (`{"sock", "dial": [port], "expose": {inside: outside}, "remote": {port: "host:port"}}`) on
+    `side` ("run": the container's, "host": the machine's), listening; each connection carried on a thread of its own.
+    A remote no `ALLOWED_REMOTES` names is refused."""
+    refused = sorted(t for t in spec.get("remote", {}).values() if t not in ALLOWED_REMOTES)
+    if refused:
+        raise SystemExit(f"fsla-worker: a relay carries to {list(ALLOWED_REMOTES)} alone, not {refused}")
     #: the sockets by their names in their folder, the process's own directory: a socket's path is at most 107 bytes,
     #: and a machine's folder may be deeper
     os.chdir(spec["sock"])
@@ -139,6 +151,13 @@ def relays(spec: dict, side: str) -> list[socket.socket]:
             out.append((_listen_unix(path), _tcp(int(inside))))
         else:
             out.append((_listen_tcp(int(outside)), _unix(path)))
+    for port, target in spec.get("remote", {}).items():
+        path = f"remote-{port}.sock"
+        if side == "run":
+            out.append((_listen_tcp(int(port)), _unix(path)))
+        else:
+            name, _, at = target.rpartition(":")
+            out.append((_listen_unix(path), _tcp(int(at), name)))
     if side == "run" and spec.get("agent"):
         #: the door to the host agent (the module docstring), by its folder's own name
         door = spec["agent"]

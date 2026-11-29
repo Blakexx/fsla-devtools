@@ -27,7 +27,8 @@ class Spec:
     """A worker's container: `name`, `image`, `command`, `mounts` [(source, target, read_only)], `gpu` (None, "all" or
     a card's uuid), `cpus`, `memory_gb`, `pids`, `env`, `seccomp` (a profile's path on the machine), `opts_file` (a
     file on the machine holding more security options, read when the container starts: a box's AppArmor options,
-    fsla_devtools.graph.box_sandbox.BOX_OPTS), `ipc_host` (CUDA's IPC, a GPU worker's)."""
+    fsla_devtools.graph.box_sandbox.BOX_OPTS), `ipc_host` (CUDA's IPC, a GPU worker's), `hosts` ({name: address}: the
+    container's own host names, its network still none -- a name its relays carry, at its loopback)."""
     name: str
     image: str
     command: list[str]
@@ -40,6 +41,7 @@ class Spec:
     seccomp: str | None = None
     opts_file: str | None = None
     ipc_host: bool = False
+    hosts: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 class Docker:
@@ -68,6 +70,8 @@ class Docker:
             out += ["-v", f"{source}:{target}" + (":ro" if ro else "")]
         for k, v in spec.env.items():
             out += ["--env", f"{k}={v}"]
+        for name, address in sorted(spec.hosts.items()):
+            out += ["--add-host", f"{name}:{address}"]
         return out
 
     def run_argv(self, spec: Spec, detach: bool = True) -> list[str]:

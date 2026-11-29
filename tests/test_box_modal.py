@@ -272,7 +272,7 @@ class FakeModule(unittest.TestCase):
         self.assertIn("--no-upgrade openssh-server", made["commands"][0])
         self.assertIn(spec["nativelink"]["sha256"], made["commands"][1])
         #: the key is an argument of the box's command, never a part of its text
-        self.assertEqual(made["args"][-1], "ssh-ed25519 AAAA")
+        self.assertEqual(made["args"][-2:], ("ssh-ed25519 AAAA", ""))
         self.assertNotIn("AAAA", made["args"][2])
         #: a sandbox of cores alone asks for no GPU
         with mock.patch.dict(sys.modules, {"modal": fake}):
@@ -292,6 +292,8 @@ class FakeModule(unittest.TestCase):
         self.assertEqual(made["kw"]["secrets"], [("secret", {box_modal.KEY_ENV: "dummy-providers-key-888"})])
         self.assertEqual(made["kw"]["outbound_cidr_allowlist"], ["127.0.0.1/32", "192.0.2.10/32"])
         self.assertNotIn("dummy-providers-key", json.dumps(made["args"]))
+        #: A0: the sandbox names BuildBuddy at its addresses itself, no resolver asked
+        self.assertEqual(made["args"][-1], "192.0.2.10 bb.example\n")
 
 
 class SandboxAgent(unittest.TestCase):
@@ -608,11 +610,15 @@ class Boot(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             boot = box_modal_sdk.BOOT.replace("/root/.ssh", f"{tmp}/ssh").replace("/run/sshd", f"{tmp}/sshd").replace(
                 "/run/fsla-box", f"{tmp}/box").replace("ssh-keygen -A", "true").replace(
-                "/usr/sbin/sshd -D", "sleep 0.3; true")
-            done = subprocess.run(["bash", "-c", boot, "boot", "ssh-ed25519 AAAA"], capture_output=True, text=True,
-                                  timeout=30)
+                "/usr/sbin/sshd -D", "sleep 0.3; true").replace("/etc/hosts", f"{tmp}/hosts")
+            named = box_modal_sdk.hosts("grpcs://remote.buildbuddy.io", {"192.0.2.10", "192.0.2.9"})
+            done = subprocess.run(["bash", "-c", boot, "boot", "ssh-ed25519 AAAA", named], capture_output=True,
+                                  text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue((Path(tmp) / "box" / "sshd.pid").read_text().strip().isdigit())
+            #: A0: BuildBuddy by its name at its addresses, no resolver asked
+            self.assertEqual((Path(tmp) / "hosts").read_text(),
+                             "192.0.2.10 remote.buildbuddy.io\n192.0.2.9 remote.buildbuddy.io\n")
 
 
 class BillingReport(unittest.TestCase):

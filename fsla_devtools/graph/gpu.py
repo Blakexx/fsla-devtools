@@ -217,6 +217,12 @@ LAYER_DIR = "/var/lib/fsla-box-layer"
 WORKER_ETC = "/etc/fsla-box/worker-etc"
 SOCK = f"{BOX_ROOT}/sock"
 HOST_RELAYS = "/etc/fsla-box/host-relays.json"
+#: BUILDBUDDY THROUGH THE BOX'S RELAY (A0, GPU session 4: under `--network none` the container resolved no BuildBuddy, so
+#: an input held there alone was MISSING): its endpoint's name is the container's loopback, where its relay listens
+#: (`BUILDBUDDY_PORT`) and carries each connection to the box's own `remote` relay, which connects to BuildBuddy itself
+#: (fsla_devtools.graph.worker_program.ALLOWED_REMOTES, an allowlist of one); TLS end to end
+BUILDBUDDY_HOST, BUILDBUDDY_PORT = "remote.buildbuddy.io", 443
+BUILDBUDDY_HOSTS = {BUILDBUDDY_HOST: "127.0.0.1"}
 
 
 def worker_spec(image: str = "@IMAGE@"):
@@ -232,7 +238,7 @@ def worker_spec(image: str = "@IMAGE@"):
                  f"{worker.ETC}/relays.json"],
         mounts=[(BOX_ROOT, BOX_ROOT, False), (boxes.MARKS, boxes.MARKS, False), ("/etc/fsla-box", "/etc/fsla-box", True),
                 (WORKER_ETC, worker.ETC, True), (agent, agent, True)],
-        gpu="all", pids=None, opts_file=box_sandbox.BOX_OPTS, ipc_host=True)
+        gpu="all", pids=None, opts_file=box_sandbox.BOX_OPTS, ipc_host=True, hosts=dict(BUILDBUDDY_HOSTS))
 
 
 def worker_files(provider: dict) -> dict[str, str]:
@@ -244,10 +250,27 @@ def worker_files(provider: dict) -> dict[str, str]:
                 default=1)
     dial = tunnel_ports(provider)
     expose = {BOX_OWN: BOX_OWN, BOX_HEALTH: BOX_HEALTH}
+    remote = buildbuddy_remote(provider)
     return {f"{WORKER_ETC}/action.env": worker.action_env(f"{BOX_ROOT}/work", provider.get("sandbox", []),
                                                           server_dir(), "all", slots, marks=True),
-            f"{WORKER_ETC}/relays.json": worker.relays(SOCK, dial, expose, server_dir()),
-            HOST_RELAYS: worker.relays(SOCK, dial, expose)}
+            f"{WORKER_ETC}/relays.json": worker.relays(SOCK, dial, expose, server_dir(), remote),
+            HOST_RELAYS: worker.relays(SOCK, dial, expose, remote=remote)}
+
+
+def buildbuddy_remote(provider: dict) -> dict[int, str] | None:
+    """The box worker's relay to BuildBuddy itself where its entry reads it directly (`provider["buildbuddy"]`:
+    `router.direct`), {port: "host:port"}; None else. An endpoint other than `BUILDBUDDY_HOST` is refused: the
+    container's host name for it and the relay's allowlist name that one."""
+    from urllib.parse import urlsplit
+
+    direct = provider.get("buildbuddy")
+    if not direct:
+        return None
+    url = urlsplit(direct["endpoint"])
+    if (url.hostname, url.port or BUILDBUDDY_PORT) != (BUILDBUDDY_HOST, BUILDBUDDY_PORT):
+        raise SystemExit(f"the {provider['kind']} entry reads BuildBuddy at {direct['endpoint']}: a box's worker reaches "
+                         f"grpcs://{BUILDBUDDY_HOST} alone, through its relay (its container has no network)")
+    return {BUILDBUDDY_PORT: f"{BUILDBUDDY_HOST}:{BUILDBUDDY_PORT}"}
 
 
 #: THE BOX-SIDE IDLE GUARD's unit: from every boot, whatever this machine does (`boxes.IDLE_GUARD`)

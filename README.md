@@ -1404,7 +1404,10 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 
 **The box's worker** is [the one worker](#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
 image, every GPU, the box's root, marks and settings mounted, the box's security options; its relays to the tunnels,
-`fsla-box-relay.service`, and the tunnels' ports on the box's loopback its only way out; its entrypoint's settings,
+`fsla-box-relay.service`, and the tunnels' ports on the box's loopback its only way out -- and, where its entry reads
+BuildBuddy directly (the presence rule's last tier), its `remote` relay to `remote.buildbuddy.io:443` alone, the
+container's own name for that host its loopback (`gpu.BUILDBUDDY_HOSTS`), TLS end to end; a Modal sandbox names
+BuildBuddy at its addresses in its own hosts file, no resolver asked; its entrypoint's settings,
 `gpu.worker_files`, written at each start: its provider's `sandbox`, every GPU, its slots). Its NativeLink config
 (`gpu.worker_config`) is written from the router's contract (`router.providers`,
 `router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its

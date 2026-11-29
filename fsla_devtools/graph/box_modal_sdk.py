@@ -33,8 +33,10 @@ import sys
 SSH_PORT = 22
 #: the box's own command: root's key, the host keys, sshd; the sandbox lives while it does (`fsla-box-end` stops it)
 #: the set-up runs before sshd is backgrounded, so its pid file's directory exists when the pid is written (the idle
-#: end kills sshd by it)
+#: end kills sshd by it); its second argument, lines for /etc/hosts: BuildBuddy's addresses by its name (`hosts`), so the
+#: sandbox's worker reaches the one host its allowlist lets out with no resolver to ask
 BOOT = ("mkdir -p /root/.ssh /run/sshd /run/fsla-box && printf '%s\\n' \"$1\" > /root/.ssh/authorized_keys && "
+        "printf '%s' \"${2:-}\" >> /etc/hosts && "
         "chmod 600 /root/.ssh/authorized_keys && ssh-keygen -A >/dev/null || exit 1; "
         "/usr/sbin/sshd -D -e -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=yes -o ClientAliveInterval=30 "
         "& echo $! > /run/fsla-box/sshd.pid; wait")
@@ -68,19 +70,30 @@ def addresses(endpoint: str) -> set[str]:
     return {i[4][0] for i in socket.getaddrinfo(url.hostname, url.port or 443, socket.AF_INET, socket.SOCK_STREAM)}
 
 
+def hosts(endpoint: str, found: set[str]) -> str:
+    """/etc/hosts lines naming the endpoint's host by each of its addresses (A0, GPU session 4: a worker that reads
+    BuildBuddy directly asks no resolver, which the sandbox's allowlist would not let out)."""
+    from urllib.parse import urlsplit
+
+    name = urlsplit(endpoint).hostname
+    return "".join(f"{ip} {name}\n" for ip in sorted(found))
+
+
 def create(a: dict) -> dict:
     import modal
 
     app = modal.App.lookup(a["app"], create_if_missing=True)
     volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
-    allowed, secrets = ["127.0.0.1/32"], []
+    allowed, secrets, named = ["127.0.0.1/32"], [], ""
     if a.get("buildbuddy"):
         bb = a["buildbuddy"]
         with open(bb["key_file"]) as f:
             secrets.append(modal.Secret.from_dict({bb["env"]: f.read().strip()}))
-        allowed += sorted({f"{ip}/32" for ip in addresses(bb["endpoint"])})
+        found = addresses(bb["endpoint"])
+        allowed += sorted({f"{ip}/32" for ip in found})
+        named = hosts(bb["endpoint"], found)
     sb = modal.Sandbox.create(
-        "bash", "-c", BOOT, "boot", a["pubkey"], app=app, name=a["name"], image=image(a["image"]), gpu=a["gpu"] or None,
+        "bash", "-c", BOOT, "boot", a["pubkey"], named, app=app, name=a["name"], image=image(a["image"]), gpu=a["gpu"] or None,
         cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume},
         unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=allowed, secrets=secrets)
     del secrets

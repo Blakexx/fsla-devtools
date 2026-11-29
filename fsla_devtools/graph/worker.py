@@ -263,9 +263,12 @@ def invalid_sandbox(value: object) -> str | None:
     return None
 
 
-def relays(sock: str, dial: list[int], expose: dict[int, int], agent_dir: str | None = None) -> str:
+def relays(sock: str, dial: list[int], expose: dict[int, int], agent_dir: str | None = None,
+           remote: dict[int, str] | None = None) -> str:
     """A worker's relays (fsla_devtools.graph.worker_program): its socket folder, the ports it dials, the ports it
-    serves {inside: outside}, and in the container its door to the host agent's socket in `agent_dir` (`AGENT_DOOR`)."""
+    serves {inside: outside}, BuildBuddy itself where it reads it directly (`remote`, {port: "host:port"}), and in the
+    container its door to the host agent's socket in `agent_dir` (`AGENT_DOOR`)."""
     door = {"agent": {"listen": f"{AGENT_DOOR}/{_socket()}", "target": f"{agent_dir}/{_socket()}"}} if agent_dir else {}
-    return json.dumps({"sock": sock, "dial": sorted(dial), "expose": {str(k): v for k, v in expose.items()}, **door},
-                      indent=1, sort_keys=True) + "\n"
+    far = {"remote": {str(k): v for k, v in remote.items()}} if remote else {}
+    return json.dumps({"sock": sock, "dial": sorted(dial), "expose": {str(k): v for k, v in expose.items()}, **door,
+                       **far}, indent=1, sort_keys=True) + "\n"

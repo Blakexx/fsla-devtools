@@ -184,6 +184,50 @@ class Relays(unittest.TestCase):
         d.sendall(b"pong")
         self.assertEqual(d.recv(100), b"PONG")
 
+    def test_buildbuddy_is_reached_through_the_remote_relay_alone(self):
+        """A0 (GPU session 4): the box's container has no network, so BuildBuddy, its last tier, is a relay to the one
+        remote the allowlist names; any other is refused at the start. Here a local server stands in for it."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        with self.assertRaisesRegex(SystemExit, "remote.buildbuddy.io:443"):
+            worker_program.relays({"sock": str(root), "remote": {"443": "example.com:443"}}, "host")
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        target = s.getsockname()[1]
+
+        def serve():
+            c, _ = s.accept()
+            c.sendall(c.recv(100)[::-1])
+            c.close()
+        threading.Thread(target=serve, daemon=True).start()
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            inside = free.getsockname()[1]
+        allowed = f"127.0.0.1:{target}"
+        saved = worker_program.ALLOWED_REMOTES
+        worker_program.ALLOWED_REMOTES = (allowed,)
+        self.addCleanup(setattr, worker_program, "ALLOWED_REMOTES", saved)
+        spec = {"sock": str(root), "remote": {str(inside): allowed}}
+        worker_program.relays(spec, "host")
+        worker_program.relays(spec, "run")
+        with socket.create_connection(("127.0.0.1", inside)) as c:
+            c.sendall(b"abc")
+            self.assertEqual(c.recv(100), b"cba")
+        #: the box's relays name it where its entry reads BuildBuddy directly, and its container names it at loopback
+        from fsla_devtools.graph import container, gpu
+
+        box = {"kind": "nebius", "buildbuddy": {"endpoint": "grpcs://remote.buildbuddy.io", "key_file": "/k"}}
+        self.assertEqual(gpu.buildbuddy_remote(box), {443: "remote.buildbuddy.io:443"})
+        self.assertIsNone(gpu.buildbuddy_remote({"kind": "nebius"}))
+        with self.assertRaisesRegex(SystemExit, "reaches grpcs://remote.buildbuddy.io alone"):
+            gpu.buildbuddy_remote({**box, "buildbuddy": {"endpoint": "grpcs://other.example:443", "key_file": "/k"}})
+        self.assertEqual(gpu.worker_spec().hosts, {"remote.buildbuddy.io": "127.0.0.1"})
+        self.assertIn("--add-host remote.buildbuddy.io:127.0.0.1",
+                      " ".join(container.Docker("docker")._options(gpu.worker_spec())))
+
     def write(self, root: Path, name: str, spec: dict) -> Path:
         path = root / name
         path.write_text(json.dumps(spec))
