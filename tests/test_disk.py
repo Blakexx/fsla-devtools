@@ -16,7 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from fsla_devtools import config
-from fsla_devtools.disk import downloads, floor, worktrees
+from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import front_door
 
 GIB = 1024**3
@@ -335,6 +335,114 @@ class Downloads(unittest.TestCase):
         self.write_host({"downloads_max_age_days": None})
         downloads.trim_if_due(self.NOW)
         self.assertTrue(entry.exists())
+
+
+class Contents(unittest.TestCase):
+    """The contents cap: least recently used first to under the cap, never an entry a live server's output base links
+    to, nothing when under."""
+
+    NOW = 1_700_000_000.0
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        self.contents = self.root / "cache" / "bazel" / "repository" / "contents"
+        self.contents.mkdir(parents=True)
+        self.outputs = self.root / "outputs"
+        self.outputs.mkdir()
+        (self.root / "config").mkdir()
+        self._saved = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = str(self.root / "config")
+        self.write_host({})
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop(config.POINTER, None)
+        else:
+            os.environ[config.POINTER] = self._saved
+        config.reload()
+        self._tmp.cleanup()
+
+    def write_host(self, keys: dict) -> None:
+        (self.root / "config" / "host.json").write_text(json.dumps(
+            {"build_cache": str(self.root / "cache"), "bazel_output_roots": [str(self.outputs)], **keys}))
+        config.reload()
+
+    def entry(self, name: str, days_ago: float, blocks: int = 1) -> Path:
+        path = self.contents / f"h{name}" / f"u{name}"
+        path.mkdir(parents=True)
+        (path / "f").write_bytes(b"x" * (blocks * 1024 * 1024))
+        recorded = path.with_name(path.name + ".recorded_inputs")
+        recorded.write_text("in")
+        when = self.NOW - days_ago * 86400
+        os.utime(recorded, (when, when))
+        return path
+
+    def base(self, name: str, links: list[Path], pid: int | None) -> Path:
+        base = self.outputs / name
+        (base / "external").mkdir(parents=True)
+        for i, target in enumerate(links):
+            (base / "external" / f"r{i}").symlink_to(target)
+        if pid is not None:
+            (base / "server").mkdir()
+            (base / "server" / "server.pid.txt").write_text(str(pid))
+        return base
+
+    def test_the_least_recently_used_go_first_until_under_the_cap(self):
+        old, mid, new = self.entry("a", 9), self.entry("b", 5), self.entry("c", 1)
+        each = contents.entries(self.contents)[0][2]
+        self.assertEqual([e.name for _w, e, _s in contents.entries(self.contents)], ["ua", "ub", "uc"])
+        count, freed, left = contents.trim(self.contents, (each * 1.5) / GIB, [])
+        self.assertEqual((count, freed), (2, 2 * each))
+        self.assertFalse(old.exists() or mid.exists() or old.parent.exists())
+        self.assertTrue(new.exists())
+        self.assertTrue(each <= left < each + 65536, "what is left is the entry's bytes and a few directories")
+
+    def test_an_entry_a_live_servers_output_base_links_to_stays_and_a_dead_ones_does_not(self):
+        old, mid, new = self.entry("a", 9), self.entry("b", 5), self.entry("c", 1)
+        self.base("live", [old], os.getpid())
+        self.base("dead", [mid], 2**22 + 12345)
+        live = contents.live_bases([self.outputs])
+        self.assertEqual([b.name for b in live], ["live"])
+        count, _freed, _left = contents.trim(self.contents, 0, live)
+        self.assertEqual(count, 2)
+        self.assertTrue(old.exists())
+        self.assertFalse(mid.exists() or new.exists())
+
+    def test_the_size_is_what_du_counts_with_a_hardlink_once_and_symlinks_and_directories_in(self):
+        a, b = self.entry("a", 2), self.entry("b", 1, blocks=3)
+        (a / "sub").mkdir()
+        os.link(a / "f", a / "sub" / "hard1")
+        os.link(a / "f", b / "hard2")
+        (a / "link").symlink_to(b)
+        listed, rest = contents.measure(self.contents)
+        total = rest + sum(size for _w, _e, size in listed)
+        du = int(subprocess.run(["du", "-s", "--block-size=1", str(self.contents)], capture_output=True, text=True,
+                                check=True).stdout.split()[0])
+        self.assertEqual(total, du)
+        sizes = {e.name: s for _w, e, s in listed}
+        self.assertLess(sizes["ub"], 3 * 1024 * 1024 + 65536, "the file hardlinked into ub is counted in ua only")
+        self.assertGreater(sizes["ua"], 1024 * 1024)
+
+    def test_a_cache_under_the_cap_is_left_alone(self):
+        entry = self.entry("a", 99)
+        self.assertEqual(contents.trim(self.contents, 1, [])[:2], (0, 0))
+        self.assertTrue(entry.exists())
+
+    def test_the_front_door_caps_once_an_hour_says_so_and_a_null_cap_trims_nothing(self):
+        old = self.entry("a", 9)
+        self.write_host({"repo_contents_max_gb": None})
+        contents.trim_if_due(self.NOW)
+        self.assertTrue(old.exists())
+        self.write_host({"repo_contents_max_gb": 0})
+        err = io.StringIO()
+        with redirect_stderr(err):
+            contents.trim_if_due(self.NOW)
+        self.assertFalse(old.exists())
+        self.assertIn("contents cap: 1 least recently used", err.getvalue())
+        later = self.entry("b", 1)
+        contents.trim_if_due(self.NOW + 60)
+        self.assertTrue(later.exists(), "a cap within the hour is not due")
 
 
 class PathsKind(unittest.TestCase):

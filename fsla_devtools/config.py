@@ -67,6 +67,9 @@ MACHINE: dict[str, dict[str, Key]] = {
         "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
                                           "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
                                           "(each move of a module's pin extracts its toolkits again); null: never"),
+        "repo_contents_max_gb": Key("int?", 20, "the bound of the repository cache's `contents/` in GiB: the front door "
+                                    "deletes the least recently used extracted repositories no live Bazel server's "
+                                    "output base links to until it is under, before a build; null: none"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),

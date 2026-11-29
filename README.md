@@ -19,7 +19,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
-| `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads |
+| `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
 environment extension, generic rules and measurement rules ([below](#the-starlark-layout)), in the standard layout.
@@ -650,6 +650,15 @@ Null `host.downloads_max_age_days` trims nothing.
 idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
 28 GB without it). Null leaves either unbounded.
+
+**The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
+(`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's
+time is all it reads when none is due), under a lock a second trimmer does not wait for, and prints one line of what it
+deleted. An entry is `contents/<hash>/<uuid>` with its `<uuid>.recorded_inputs`, whose modification time (Bazel touches
+it on each use) is its last use. An entry a live server's output base links to is never deleted: the trim reads each
+output base's `external/` symlinks (under `host.bazel_output_roots`) for each whose `server/server.pid.txt` names a
+running process. A deleted entry is extracted again when a fetch needs it. Null `host.repo_contents_max_gb` trims
+nothing.
 
 ## Tests and the gate
 

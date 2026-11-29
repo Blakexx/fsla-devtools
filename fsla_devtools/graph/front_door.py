@@ -21,7 +21,7 @@ It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refu
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
 the cap, the census, a removal that takes the output base with it), which starts no Bazel build; and every Bazel
 command first trims the repository cache's downloads unused for `host.downloads_max_age_days`, at most once a day
-(`disk.downloads`).
+(`disk.downloads`); a build first caps the repo contents cache at `host.repo_contents_max_gb` (`disk.contents`).
 
 It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
 [PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
@@ -39,7 +39,7 @@ import tempfile
 from pathlib import Path
 
 from fsla_devtools import config
-from fsla_devtools.disk import downloads, floor, worktrees
+from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, devices
 from fsla_devtools.locks import host
 
@@ -244,6 +244,7 @@ def main(argv: list[str], workspace: Path) -> int:
                          "outside the quiet lock, and the graph has no coverage target")
     if command in floor.FLOORED:
         floor.hold(command)
+        contents.trim_if_due()
     dev_config_link(workspace)
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
