@@ -452,10 +452,24 @@ class Configs(_Box):
         from fsla_devtools.graph import worker as one
 
         self.assertIn(f"echo {one.image_tag()} > {gpu.WORKER_IMAGE_FILE}", script)
-        for part in ("docker run --rm --name fsla-worker --init --read-only", "--network none", "--gpus all",
-                     f"$(cat {gpu.WORKER_IMAGE_FILE})", "$(cat /etc/fsla-box/security-opts)",
+        for part in ("docker run --rm --name fsla-worker --init --read-only", "--network none",
+                     "--device nvidia.com/gpu=all", f"$(cat {gpu.WORKER_IMAGE_FILE})",
+                     "$(cat /etc/fsla-box/security-opts)",
                      "/opt/fsla-worker/bin/fsla-worker run --nativelink /opt/fsla-worker/bin/nativelink"):
             self.assertIn(part, wunit)
+        #: GPU session 4: the NVIDIA runtime's hook mounts a populated tmpfs over /proc/driver/nvidia, and linux-sandbox's
+        #: proc mount is refused under it -- the box's GPUs come through CDI, its spec written before each start, and the
+        #: prepare checks the sandbox in the worker's own container shape, failing with the proc mounts where it cannot
+        self.assertNotIn("--gpus", wunit)
+        self.assertIn("ExecStartPre=/bin/bash -c 'nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null'",
+                      wunit)
+        check = script[script.index("step sandbox-check"):script.index("step units")]
+        for part in ("docker run --rm --name fsla-sandbox-check", "--device nvidia.com/gpu=all",
+                     "$(cat /etc/fsla-box/security-opts)", f"$(cat {gpu.WORKER_IMAGE_FILE})",
+                     "/opt/fsla-worker/bin/linux-sandbox -h /tmp/r -W /tmp/r/w", "-N -H -R -- /bin/true",
+                     "grep ' /proc' /proc/self/mountinfo"):
+            self.assertIn(part.replace("'", "'\"'\"'") if "grep" in part else part, check)
+        self.assertLess(script.index("step gpu-cdi"), script.index("step sandbox-check"))
         self.assertIn(one.layer_shell(gpu.LAYER_DIR), script)
         self.assertIn("ExecStart=/usr/bin/python3 -I /var/lib/fsla-box-layer/bin/fsla-worker host "
                       "/etc/fsla-box/host-relays.json", script)

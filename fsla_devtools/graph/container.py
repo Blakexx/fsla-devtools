@@ -28,7 +28,11 @@ class Spec:
     a card's uuid), `cpus`, `memory_gb`, `pids`, `env`, `seccomp` (a profile's path on the machine), `opts_file` (a
     file on the machine holding more security options, read when the container starts: a box's AppArmor options,
     fsla_devtools.graph.box_sandbox.BOX_OPTS), `ipc_host` (CUDA's IPC, a GPU worker's), `hosts` ({name: address}: the
-    container's own host names, its network still none -- a name its relays carry, at its loopback)."""
+    container's own host names, its network still none -- a name its relays carry, at its loopback), `cdi` (the GPU
+    through the Container Device Interface, `--device nvidia.com/gpu=...`, never the NVIDIA runtime's hook: on Linux
+    the hook mounts a populated tmpfs over /proc/driver/nvidia, and a proc mount in a user namespace -- every
+    linux-sandbox's -- is refused while a populated mount covers part of the container's proc: GPU session 4, `"mount
+    proc": Operation not permitted` on the box; the CDI spec mounts the device nodes and libraries alone)."""
     name: str
     image: str
     command: list[str]
@@ -42,6 +46,7 @@ class Spec:
     opts_file: str | None = None
     ipc_host: bool = False
     hosts: dict[str, str] = dataclasses.field(default_factory=dict)
+    cdi: bool = False
 
 
 class Docker:
@@ -54,7 +59,9 @@ class Docker:
     def _options(self, spec: Spec) -> list[str]:
         out = ["--name", spec.name, "--init", "--read-only", "--tmpfs", "/tmp:exec", "--tmpfs", "/run",
                "--network", "none"]
-        if spec.gpu:
+        if spec.gpu and spec.cdi:
+            out += ["--device", f"nvidia.com/gpu={spec.gpu}"]
+        elif spec.gpu:
             out += ["--gpus", "all" if spec.gpu == "all" else f'"device={spec.gpu}"']
         if spec.ipc_host:
             out += ["--ipc=host"]
@@ -154,6 +161,11 @@ class Docker:
             "  nvidia-ctk runtime configure --runtime=docker >/dev/null && systemctl restart docker\n"
             "fi\n"
             "docker --version\n")
+
+    def cdi_shell(self) -> str:
+        """The machine's CDI spec of its GPUs written (`Spec.cdi`), from its driver as it is now: at a box's prepare
+        and before each start of its worker."""
+        return "nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null"
 
     def unit_after(self) -> str:
         """What a box's worker unit starts after."""

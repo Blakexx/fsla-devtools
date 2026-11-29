@@ -238,7 +238,26 @@ def worker_spec(image: str = "@IMAGE@"):
                  f"{worker.ETC}/relays.json"],
         mounts=[(BOX_ROOT, BOX_ROOT, False), (boxes.MARKS, boxes.MARKS, False), ("/etc/fsla-box", "/etc/fsla-box", True),
                 (WORKER_ETC, worker.ETC, True), (agent, agent, True)],
-        gpu="all", pids=None, opts_file=box_sandbox.BOX_OPTS, ipc_host=True, hosts=dict(BUILDBUDDY_HOSTS))
+        gpu="all", pids=None, opts_file=box_sandbox.BOX_OPTS, ipc_host=True, hosts=dict(BUILDBUDDY_HOSTS), cdi=True)
+
+
+#: THE SANDBOX'S CHECK in the worker's own container shape (the recipe's `sandbox-check` step): Bazel's linux-sandbox
+#: running a trivial command with the entrypoint's features (`worker.ACTION`: its own mount, pid, user and network
+#: namespaces, a fresh proc), refused at the prepare with the container's proc mounts where it cannot -- never first
+#: found by an action (GPU session 4)
+SANDBOX_CHECK = ("mkdir -p /tmp/r/w && @LS@ -h /tmp/r -W /tmp/r/w -M /bin -m /bin -M /usr -m /usr -M /lib -m /lib "
+                 "-M /lib64 -m /lib64 -N -H -R -- /bin/true || { echo 'the sandbox check failed; the proc mounts:'; "
+                 "grep ' /proc' /proc/self/mountinfo; exit 1; }")
+
+
+def sandbox_check_spec(image: str = "@IMAGE@"):
+    """The worker container's spec (`worker_spec`) running the sandbox's check (`SANDBOX_CHECK`) once."""
+    import dataclasses
+
+    from fsla_devtools.graph import worker
+
+    return dataclasses.replace(worker_spec(image), name="fsla-sandbox-check", command=[
+        "/bin/sh", "-c", SANDBOX_CHECK.replace("@LS@", f"{worker.LAYER}/bin/linux-sandbox")])
 
 
 def worker_files(provider: dict) -> dict[str, str]:
@@ -293,6 +312,7 @@ ConditionPathExists=@CONFIG@
 
 [Service]
 ExecStartPre=-@STOP@
+ExecStartPre=@CDI@
 ExecStart=/bin/bash -c 'exec @RUN@'
 ExecStop=@STOP@
 Restart=always
@@ -434,11 +454,17 @@ def prepare_script(grants: set[str]) -> str:
         f"  echo '{' '.join(box_sandbox.security_opts(False))}' > {box_sandbox.BOX_OPTS}\n"
         "fi\n"
         f"cat {box_sandbox.BOX_OPTS}\n"
+        "step gpu-cdi\n"
+        f"{runtime.cdi_shell()}\n"
+        "step sandbox-check\n"
+        + runtime.run_shell(sandbox_check_spec()).replace("'@IMAGE@'", "@IMAGE@").replace(
+            "@IMAGE@", f"$(cat {WORKER_IMAGE_FILE})") + "\n"
         "step units\n"
         + heredoc(boxes.DEADLINE_BIN, boxes.deadline_script(), "0755")
         + "rm -f /usr/local/bin/fsla-box-action /etc/fsla-box/action-image\n"
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG).replace(
             "@AFTER@", runtime.unit_after()).replace("@STOP@", runtime.stop_shell(WORKER_CONTAINER)).replace(
+            "@CDI@", f"/bin/bash -c '{runtime.cdi_shell()}'").replace(
             "@RUN@", runtime.run_shell(worker_spec()).replace("'@IMAGE@'", "@IMAGE@").replace(
                 "@IMAGE@", f"$(cat {WORKER_IMAGE_FILE})")))
         + heredoc("/etc/systemd/system/fsla-box-relay.service", _RELAY_UNIT.replace("@RELAYS@", HOST_RELAYS).replace(
