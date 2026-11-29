@@ -15,17 +15,17 @@ checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the machine's 
 the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `host.build_limit`): every
 command's server is told the machine's budget (`--local_resources`, in the machine's rc file), and under "machine" the
 server runs in its scope of the machine's slice (started there, or restarted into it), while under "server" a command is
-refused while another server on the machine is building. A command's build phase holds the quiet lock shared
-(`fsla_devtools.locks.host`), so no build runs beside a measurement; its test or run phase holds none, so a test or a
+refused while another server on the machine is building. A command's build phase holds the quiet lock shared (the host
+agent's, `fsla_devtools.locks.host`), so no build runs beside a measurement; its test or run phase holds none, so a test or a
 measurement takes its own locks as it does outside the graph -- a GPU test under a held quiet lock is the deadlock the
 lock order (the GPU first) exists to prevent.
 
 It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
 depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
 platforms (`host.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
-device test routed by its needs runs on the first platform that has them and a machine with none skips it; and, on a
-machine with a device, what its hermetic sandbox mounts of the host (the driver, the host agent's directory: each a
-declared `host:` mount, `platforms.sandbox_lines`), where a test on this machine's platform runs and nowhere else.
+device test routed by its needs runs on the first platform that has them and a machine with none skips it; and what its
+hermetic sandbox mounts of the host (the host agent's directory, and on a machine with a device the driver: each a
+declared `host:` mount, `platforms.sandbox_lines`).
 
 It makes THE SHELL LAYER (`fsla_devtools.shell_layer`) before a build, test or run: every set the workspace's
 `.bazelrc` mounts into its hermetic sandbox -- the pinned dev box base's shell, coreutils and the libraries they load, at
@@ -44,7 +44,8 @@ is the command's `--remote_cache` and, where it forwards to an executor, its `--
 status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
 (`fsla_devtools.graph.credentials`), whose `--credential_helper` lines the machine rc writes.
 
-It runs THE HOST AGENT on a machine with a device (`fsla_devtools.agent`): started on demand where none answers, a
+It runs THE HOST AGENT on every machine that builds, CI included (`fsla_devtools.agent`; Blake, 2026-11-29: one agent
+serves every lock): started on demand where none answers, as the user where no sudoers rule offers its root copy, a
 connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
 commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
@@ -426,11 +427,10 @@ def main(argv: list[str], workspace: Path) -> int:
         #: THE SHELL LAYER before the build: every one the workspace's rc mounts into its sandbox exists at its fixed path
         shell_layer.ensure_named(workspace / ".bazelrc", shell_store(), _cache() / "repository")
     dev_config_link(workspace)
-    if devices.configured():
-        #: THE HOST AGENT before the rc: this machine's platform's clock grant is its offer, its sandbox mounts its
-        #: directory, and the connection kept through the command (inherited by the Bazel it execs) keeps it from idling
-        #: out under a build whose device tests will ask it for the GPU
-        agent.keep()
+    #: THE HOST AGENT before the rc, on every machine: the build phase's quiet lock is its, this machine's platform's
+    #: clock grant is its offer, its sandbox mounts its directory, and the connection kept through the command (inherited
+    #: by the Bazel it execs) keeps it from idling out under a build whose tests will ask it for their locks
+    agent.keep()
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
         #: by its own workspace's front door before this command starts its server

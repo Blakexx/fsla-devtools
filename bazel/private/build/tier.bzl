@@ -189,8 +189,9 @@ def _device_test(name, needs, tags, **kwargs):
 
 def pytest_tier(name, needs = [], tags = [], **kwargs):
     """A test tier as one target. A CPU tier runs in the hermetic sandbox, here or on a remote executor (it opts out of
-    neither), and sees no device: it takes the quiet lock itself (`host.lock_dir`, which this machine's sandbox mounts)
-    and reads the machine's dev config, an input (`//platforms:dev_config`). A device tier declares its `needs`
+    neither), and sees no device: it takes the quiet lock itself from the host agent (its directory, `host.agent_dir`,
+    this machine's sandbox mounts; an executor has none, where it holds nothing) and reads the machine's dev config, an
+    input (`//platforms:dev_config`). A device tier declares its `needs`
     (`["sm_90a"]`, gpu.bzl's `NEEDS`): it takes the GPU (`GPU`), and runs on the first of the machine's execution platforms that satisfies its needs, this machine's own first, its
     backend saying how -- here in the hermetic sandbox, taking the GPU lock itself from the host agent (its directory,
     `host.agent_dir`, the sandbox mounts); on an executor's platform, whose resources hold the device, none; a machine

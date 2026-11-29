@@ -62,12 +62,12 @@ MACHINE: dict[str, dict[str, Key]] = {
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
                            "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
                            "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
-        #: THE ONE LOCK PATH: the machine's file locks in one directory of their own, the same path on every machine --
-        #: a container's launcher mounts its host's there, so the two serialize on one set of files with no detection
-        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's file locks live (the quiet lock, the named file "
-                        "locks): one path on every machine, a container's mounted from its host"),
-        #: THE HOST AGENT (fsla_devtools.agent, Blake 2026-11-29): the GPU lock and the clock lock are its, over the one
-        #: socket in this directory, the one host input a sandboxed device test reaches besides the driver and devices
+        #: THE MACHINE'S TOOLS' FILE LOCKS (fsla_devtools.locks.host.file_lock): one named lock a shared file of the
+        #: machine (the router's state, a box's, the worktree census, a Bazel server's start), never a sandboxed action's
+        "lock_dir": Key("path", "/tmp/fsla-locks", "where the machine's own tools' named file locks live (no sandbox "
+                        "mounts it: every lock a test takes is the host agent's)"),
+        #: THE HOST AGENT (fsla_devtools.agent, Blake 2026-11-29: one agent serves every lock): the GPU lock, the quiet
+        #: lock and the clock lock are its, over the one socket in this directory, a sandboxed action's one lock input
         "agent_dir": Key("path", "/var/tmp/fsla-agent", "the host agent's directory, its socket inside: one path on every "
                          "machine, mounted at itself into this machine's sandbox and a box's actions; as root the agent "
                          "serves the default alone"),

@@ -24,7 +24,9 @@ host agent's directory the hermetic sandbox mounts at its own path (fsla_devtool
 **THE HOST AGENT HOLDS IT** (Blake, 2026-11-29; `fsla_devtools.agent`, README.md#the-host-agent): the lock is a
 request to the machine's one agent over its socket (`host.agent_dir`), held for as long as the holder's connection is
 open, so a holder that dies releases it with its connection, and a sandboxed device test reaches it through the one
-mount of the agent's directory, never a lock directory. A binary with no `gpu_lock()` of its own runs under
+mount of the agent's directory, never a lock directory. A shared holder, a step that is not the quiet one, also holds
+the quiet lock shared, after the GPU on the same connection (`fsla_devtools.locks.host`: the quiet step exclusive, every
+other step shared). A binary with no `gpu_lock()` of its own runs under
 `python -m fsla_devtools.locks.gpu [--shared] -- <command...>`, never a raw `flock`.
 
 **TWO MODES (LOCKS brief, 2026-08-29).** Blake: "allow some controlled level of parallelism" -- MEASURED work needs the
@@ -48,10 +50,8 @@ import contextlib
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 from .. import agent
-from ..config import machine
 from . import host
 
 #: Set to this process's pid on acquire, cleared on release. Presence alone (not an
@@ -64,7 +64,8 @@ HELD_MARKER = "FSLA_GPU_LOCK_HELD"
 @contextlib.contextmanager
 def gpu_lock(*, mode: str = "exclusive"):
     """GPU access, held for the `with` block's duration: the host agent's GPU lock in `mode` (the module docstring),
-    held by this block's own connection to it.
+    held by this block's own connection to it -- shared, with the quiet lock shared after it on the same connection
+    (a step that is not the quiet one: `fsla_devtools.locks.host`), unless the process already holds that.
 
     Reentrant: if `FSLA_GPU_LOCK_HELD` is already set (this process or an ancestor already holds a `gpu_lock()`, in
     EITHER mode, or the platform holds the device: `platform`), this is a no-op context -- it asks the agent nothing.
@@ -77,35 +78,18 @@ def gpu_lock(*, mode: str = "exclusive"):
     with agent.session() as conn:
         host.trace(f"waiting for the GPU lock {mode} ...")
         conn.call("gpu_lock", mode=mode)
-        with _before_the_agent(mode):
-            host.trace(f"holding the GPU lock {mode}")
-            os.environ[HELD_MARKER] = str(os.getpid())
-            if mode == "shared":
-                host.lower_priority("gpu_lock")
-            try:
+        host.trace(f"holding the GPU lock {mode}")
+        os.environ[HELD_MARKER] = str(os.getpid())
+        quiet = (host.held_on(conn, "shared", "gpu_lock shared")
+                 if mode == "shared" and host.QUIET_MARKER not in os.environ else contextlib.nullcontext())
+        if mode == "shared":
+            host.lower_priority("gpu_lock")
+        try:
+            with quiet:
                 yield
-            finally:
-                os.environ.pop(HELD_MARKER, None)
-                host.trace("released the GPU lock")
-
-
-#: THE GPU LOCK BEFORE THE AGENT, in the lock directory: `fsla_gpu.lock.rw`, held shared by a correctness run and
-#: exclusive by a measurement of every checkout whose fsla-devtools predates the host agent
-LEGACY = "fsla_gpu.lock"
-
-
-@contextlib.contextmanager
-def _before_the_agent(mode: str):
-    """THE MIGRATION'S GUARD: while a checkout on this machine still runs an fsla-devtools before the host agent (the
-    machine's one devtools checkout overrides every repository's pin until T49), a holder on the machine also holds the
-    file lock those take, in its mode, after the agent's -- so a measurement of either kind never runs beside a test of
-    the other. A sandboxed holder sees no lock directory and takes the agent's alone. Removed once no pin predates it."""
-    where = Path(machine("host.lock_dir"))
-    if not where.is_dir() or not os.access(where, os.W_OK):
-        yield
-        return
-    with host.rw_lock(str(where / LEGACY), exclusive=mode == "exclusive"):
-        yield
+        finally:
+            os.environ.pop(HELD_MARKER, None)
+            host.trace("released the GPU lock")
 
 
 def _main(argv: list[str]) -> int:

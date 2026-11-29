@@ -109,9 +109,10 @@ LOCAL_RESOLVED = f"@@+local_repository+{REPO}//:{LOCAL}"
 LOCAL_STRATEGIES = "linux-sandbox"
 #: the backend toolchain of this machine's platform, written into `@host_platforms` beside it
 LOCAL_TOOLCHAIN = f"@{REPO}//:local_toolchain"
-#: THE DEV CONFIG A DEVICE TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks), an input of
-#: the test as `@host_platforms//:local_config/host.json`, so a test is keyed on them and reads no other
-LOCK_KEYS = ("lock_dir", "agent_dir", "nice", "locks_trace")
+#: THE DEV CONFIG A TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks: every lock the host
+#: agent's, so its directory and no lock directory), an input of the test as `@host_platforms//:local_config/host.json`,
+#: so a test is keyed on them and reads no other
+LOCK_KEYS = ("agent_dir", "nice", "locks_trace")
 #: THE DRIVER ON LINUX: its user-space libraries are the files of the loader's directory named for its version
 #: (`libcuda.so.<driver>`, `libnvidia-<part>.so.<driver>`) and the links that name them (`libcuda.so.1`), each mounted
 #: at its name in `DRIVER_DIR`, which a device test names as its `LD_LIBRARY_PATH`; its device nodes are `/dev/nvidia*`.
@@ -437,27 +438,24 @@ def results_identity(host: Path = Path("/")) -> str | None:
 
 
 def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
-    """THE LOCAL SANDBOX's rc lines: the lock directory (`host.lock_dir`, made here so the mount's source exists), writable,
-    where a CPU tier's shards take the quiet lock; the store's records where the dev config names a store
-    (`results_mount`, its placeholder made here), writable, which the store step alone is routed to write; where
-    `found` names a device, also the driver's mounts (a library's
-    placeholder made here) and the host agent's directory (`host.agent_dir`, which the agent makes: the front door starts
-    it first), where a device test takes the GPU lock and the clock lock; each one a `mounts` entry (`mounts`, by default
-    `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. The
-    agent's directory is added as no writable path: a test connects to its socket (Bazel 9.3.1 mounts a pair writable;
-    as root the directory is root's, which a test cannot write). The mounts are no part of an action's key (the workspace
-    rc's mount set is, `front_door.sandbox_key`): a device test here is keyed on the platform's devices and driver
-    (`gpu_devices`), and an action that opens no device does not move with the machine's driver."""
+    """THE LOCAL SANDBOX's rc lines: the host agent's directory (`host.agent_dir`, which the agent makes: the front door
+    starts it first), where every test takes the machine's locks -- a CPU tier's shard the quiet lock, a device test the
+    GPU lock and the clock lock; the store's records where the dev config names a store (`results_mount`, its
+    placeholder made here), writable, which the store step alone is routed to write; where `found` names a device, also
+    the driver's mounts (a library's placeholder made here); each one a `mounts` entry (`mounts`, by default
+    `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. No lock
+    directory is mounted, and the agent's directory is added as no writable path: a test connects to its socket (Bazel
+    9.3.1 mounts a pair writable; as root the directory is root's, which a test cannot write). The mounts are no part of
+    an action's key (the workspace rc's mount set is, `front_door.sandbox_key`): a device test here is keyed on the
+    platform's devices and driver (`gpu_devices`), and an action that opens no device does not move with the machine's
+    driver."""
     from fsla_devtools import shell_layer
 
     allow = json.loads(shell_layer.ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
     strategies = [f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
     pairs = driver_mounts(found, host)[0]
-    locks = config.machine("host.lock_dir")
-    pairs.append((locks, locks))
-    agent_dir = config.machine("host.agent_dir") if found else None
-    if agent_dir:
-        pairs.append((agent_dir, agent_dir))
+    agent_dir = config.machine("host.agent_dir")
+    pairs.append((agent_dir, agent_dir))
     results = results_mount(host)
     if results:
         pairs.append(results)
@@ -465,10 +463,9 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     if undeclared:
         raise SystemExit(f"the local sandbox would mount {undeclared}, which no `mounts` entry of fsla-devtools' "
                          "bazel/hermetic.json names (`host:<source>[:<target>]`) with why")
-    if agent_dir and not Path(agent_dir).is_dir():
-        raise SystemExit(f"host.agent_dir {agent_dir} is absent, so a device test here could reach no host agent: "
-                         "`bazel --agent start` (the front door starts it before a command on a machine with a device)")
-    Path(locks).mkdir(parents=True, exist_ok=True)
+    if not Path(agent_dir).is_dir():
+        raise SystemExit(f"host.agent_dir {agent_dir} is absent, so a test here could reach no host agent: `bazel "
+                         "--agent start` (the front door starts it before every command)")
     for _, target in pairs:
         placeholder = host / target.lstrip("/")
         if target.startswith(DRIVER_DIR + "/") and not placeholder.exists():
@@ -478,7 +475,6 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     if results:
         (host / RESULTS_RECORDS.lstrip("/")).mkdir(parents=True, exist_ok=True)
     return ([f"build --sandbox_add_mount_pair={s}:{t}" for s, t in pairs]
-            + [f"build --sandbox_writable_path={locks}"]
             + ([f"build --sandbox_writable_path={RESULTS_RECORDS}"] if results else []) + strategies)
 
 

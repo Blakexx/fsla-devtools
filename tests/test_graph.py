@@ -19,7 +19,18 @@ class FrontDoor(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
         (root / "config").mkdir()
-        (root / "config" / "host.json").write_text(f'{{"build_cache": "{root / "cache"}"}}')
+        #: the host agent's directory, the test's own, which the sandbox mounts: the real allowlist and an entry for it
+        (root / "agent").mkdir()
+        (root / "config" / "host.json").write_text(json.dumps({"build_cache": str(root / "cache"),
+                                                               "agent_dir": str(root / "agent")}))
+        from fsla_devtools import shell_layer
+
+        allow = json.loads(shell_layer.ALLOWLIST.read_text())
+        allow["mounts"][f"host:{root}/agent"] = "test"
+        (root / "hermetic.json").write_text(json.dumps(allow))
+        patch = mock.patch.object(shell_layer, "ALLOWLIST", root / "hermetic.json")
+        patch.start()
+        self.addCleanup(patch.stop)
         self._saved = os.environ.get(config.POINTER)
         os.environ[config.POINTER] = str(root / "config")
         config.reload()

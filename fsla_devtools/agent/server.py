@@ -4,20 +4,24 @@ fixed list of operations over a unix socket, the one host input a sandboxed acti
 devices. A new privileged operation is a new listed function here, never a general shell.
 
 THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
-- `hello`: the agent's protocol, whether it runs as root, and what it offers (`gpu_lock`, and `lock_clock` where its
-  clock backend can lock this machine's clock);
+- `hello`: the agent's protocol, whether it runs as root, and what it offers (`gpu_lock`, `quiet_lock`, and
+  `lock_clock` where its clock backend can lock this machine's clock);
 - `gpu_lock {mode}` / `gpu_unlock`: THE GPU LOCK, `exclusive` (a measurement: the device to itself) or `shared` (a
   correctness run: up to `--gpu-slots` at once); a pending exclusive request holds back every new shared one, so a stream
   of correctness runs never starves a measurement; requests of one mode are granted in their order;
+- `quiet_lock {mode}` / `quiet_unlock`: THE QUIET LOCK (Blake, 2026-11-29: one agent serves every lock), the host's "no
+  build beside a measurement": `shared` by every other step (a build phase, a CPU tier's shard), any number at once,
+  `exclusive` by the quiet step (a measurement, after the GPU lock), a pending exclusive request holding back every new
+  shared one as the GPU lock's does;
 - `lock_clock {mhz}` / `unlock_clock`: THE SM CLOCK, at the requested level or, for `mhz` null, the card's default (the
   machine config's `clock.levels`, handed to the agent as `--level`), counted by its holders: the first locks, a second
   at the same level joins, one at another level is refused while the clock is held, and the last one out resets it;
 - `status`: the holds; `retire`: the agent exits now where nothing is held (`bazel --agent stop`).
 
-EVERY HOLD IS A CONNECTION'S. A holder that dies closes its connection: its GPU hold is released and its clock hold
-dropped -- and where it was the last, the clock is reset at once, so no step runs on a clock a dead holder left locked.
-An agent that itself died holding the clock leaves its marker (`CLOCK_MARK`), and the next agent resets the clock before
-it serves.
+EVERY HOLD IS A CONNECTION'S. A holder that dies closes its connection: its GPU and quiet holds are released and its
+clock hold dropped -- and where it was the last, the clock is reset at once, so no step runs on a clock a dead holder
+left locked. An agent that itself died holding the clock leaves its marker (`CLOCK_MARK`), and the next agent resets the
+clock before it serves.
 
 THE CLOCK BACKENDS, a fixed list chosen at start (`--clock`): `nvidia-smi` (Linux, as root: `nvidia-smi -lgc M,M`,
 `nvidia-smi -rgc`); `windows-task` (WSL, where the driver refuses a lock from Linux: the elevated scheduled tasks
@@ -228,16 +232,46 @@ def card() -> str | None:
 # -- the agent -------------------------------------------------------------------------------------------------------
 
 
-class Agent:
-    def __init__(self, where: Path, clock, levels: dict[str, int], card_name: str | None, slots: int, root: bool):
-        self.where, self.clock, self.levels, self.card, self.slots, self.root = where, clock, levels, card_name, slots, root
-        #: the GPU lock's state and its waiters; the clock's, apart, so a slow lock command holds back no GPU request
-        self.cond = threading.Condition()
-        self.clock_mutex = threading.Lock()
-        #: the GPU lock: its exclusive holder, its shared holders, the exclusive and shared requests waiting in order
+class ReadersWriter:
+    """One lock a connection holds `exclusive` or `shared` (up to `slots` shared holders at once; None: any number): a
+    pending exclusive request holds back every new shared one, and requests of one mode are granted in their order. Its
+    state is the agent's one condition's, which every change notifies."""
+
+    def __init__(self, name: str, slots: int | None):
+        self.name, self.slots = name, slots
         self.exclusive: int | None = None
         self.shared: set[int] = set()
         self.queue: list[tuple[int, str]] = []
+
+    def grantable(self, cid: int, mode: str) -> bool:
+        if self.exclusive is not None:
+            return False
+        first_exclusive = next((c for c, m in self.queue if m == "exclusive"), None)
+        if mode == "exclusive":
+            return first_exclusive == cid and not self.shared
+        return first_exclusive is None and (self.slots is None or len(self.shared) < self.slots)
+
+    def held(self) -> bool:
+        return self.exclusive is not None or bool(self.shared)
+
+    def release(self, cid: int) -> None:
+        if self.exclusive == cid:
+            self.exclusive = None
+        self.shared.discard(cid)
+
+    def status(self) -> dict:
+        return {"exclusive": self.exclusive is not None, "shared": len(self.shared), "waiting": len(self.queue)}
+
+
+class Agent:
+    def __init__(self, where: Path, clock, levels: dict[str, int], card_name: str | None, slots: int, root: bool):
+        self.where, self.clock, self.levels, self.card, self.slots, self.root = where, clock, levels, card_name, slots, root
+        #: the GPU and quiet locks' state and their waiters; the clock's, apart, so a slow lock command holds back no
+        #: request of either
+        self.cond = threading.Condition()
+        self.clock_mutex = threading.Lock()
+        #: the GPU lock, shared by up to `slots`; the quiet lock, shared by any number
+        self.locks = {"gpu": ReadersWriter("the GPU lock", slots), "quiet": ReadersWriter("the quiet lock", None)}
         #: the clock: its level while held, and its holders
         self.level: int | None = None
         self.clock_holders: set[int] = set()
@@ -246,7 +280,7 @@ class Agent:
         self.retired = False
 
     def offers(self) -> list[str]:
-        return ["gpu_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
+        return ["gpu_lock", "quiet_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
 
     def default(self) -> int | None:
         return self.levels.get(self.card) if self.card else None
@@ -261,43 +295,36 @@ class Agent:
         with self.clock_mutex:
             clock = {"mhz": self.level, "holders": len(self.clock_holders)}
         with self.cond:
-            return {"gpu": {"exclusive": self.exclusive is not None, "shared": len(self.shared),
-                            "waiting": len(self.queue)}, "clock": clock, "connections": self.connections}
+            return {**{name: lock.status() for name, lock in self.locks.items()}, "clock": clock,
+                    "connections": self.connections}
 
-    # the GPU lock
-    def _grantable(self, cid: int, mode: str) -> bool:
-        if self.exclusive is not None:
-            return False
-        first_exclusive = next((c for c, m in self.queue if m == "exclusive"), None)
-        if mode == "exclusive":
-            return first_exclusive == cid and not self.shared
-        return first_exclusive is None and len(self.shared) < self.slots
-
-    def gpu_lock(self, cid: int, mode: str, gone) -> None:
+    # the GPU lock and the quiet lock
+    def lock(self, name: str, cid: int, mode: str, gone) -> None:
+        """`cid` holds the lock `name` in `mode` once it is granted; a waiter whose connection closed (`gone`) leaves
+        the queue."""
         if mode not in MODES:
             raise Refused(f"mode is one of {list(MODES)}, not {mode!r}")
+        lock = self.locks[name]
         with self.cond:
-            if cid == self.exclusive or cid in self.shared:
-                raise Refused("this connection holds the GPU lock already")
-            self.queue.append((cid, mode))
+            if cid == lock.exclusive or cid in lock.shared:
+                raise Refused(f"this connection holds {lock.name} already")
+            lock.queue.append((cid, mode))
             try:
-                while not self._grantable(cid, mode):
+                while not lock.grantable(cid, mode):
                     self.cond.wait(0.5)
                     if gone():
                         raise ConnectionResetError
             finally:
-                self.queue.remove((cid, mode))
+                lock.queue.remove((cid, mode))
                 self.cond.notify_all()
             if mode == "exclusive":
-                self.exclusive = cid
+                lock.exclusive = cid
             else:
-                self.shared.add(cid)
+                lock.shared.add(cid)
 
-    def gpu_unlock(self, cid: int) -> None:
+    def unlock(self, name: str, cid: int) -> None:
         with self.cond:
-            if self.exclusive == cid:
-                self.exclusive = None
-            self.shared.discard(cid)
+            self.locks[name].release(cid)
             self.cond.notify_all()
 
     # the clock
@@ -348,7 +375,8 @@ class Agent:
 
     def close(self, cid: int) -> None:
         """A connection's end: its holds released; a clock it held last, reset."""
-        self.gpu_unlock(cid)
+        for name in self.locks:
+            self.unlock(name, cid)
         with contextlib.suppress(Refused):
             self.unlock_clock(cid, "its last holder's connection closed holding it")
 
@@ -373,11 +401,11 @@ class Agent:
                         reply = {"ok": True, **self.hello()}
                     elif op == "status":
                         reply = {"ok": True, **self.status()}
-                    elif op == "gpu_lock":
-                        self.gpu_lock(cid, req.get("mode", "exclusive"), gone)
+                    elif op in ("gpu_lock", "quiet_lock"):
+                        self.lock(op.removesuffix("_lock"), cid, req.get("mode", "exclusive"), gone)
                         reply = {"ok": True}
-                    elif op == "gpu_unlock":
-                        self.gpu_unlock(cid)
+                    elif op in ("gpu_unlock", "quiet_unlock"):
+                        self.unlock(op.removesuffix("_unlock"), cid)
                         reply = {"ok": True}
                     elif op == "lock_clock":
                         reply = {"ok": True, "mhz": self.lock_clock(cid, req.get("mhz"))}
@@ -386,13 +414,13 @@ class Agent:
                         reply = {"ok": True}
                     elif op == "retire":
                         with self.cond, self.clock_mutex:
-                            busy = bool(self.exclusive is not None or self.shared or self.clock_holders)
+                            busy = any(lock.held() for lock in self.locks.values()) or bool(self.clock_holders)
                             self.retired = not busy
                         reply = {"ok": not busy, **({"error": "the agent holds locks: it retires when idle"} if busy
                                                     else {})}
                     else:
                         raise Refused(f"no operation {op!r}: the agent offers hello, status, gpu_lock, gpu_unlock, "
-                                      "lock_clock, unlock_clock, retire")
+                                      "quiet_lock, quiet_unlock, lock_clock, unlock_clock, retire")
                 except Refused as no:
                     reply = {"ok": False, "error": str(no)}
                 except (ValueError, AttributeError):
@@ -457,12 +485,8 @@ def serve(a: argparse.Namespace) -> int:
         levels[name] = int(mhz)
     #: a service stopped (SIGTERM) ends as an idle agent does: a clock still held is reset on the way out
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    clock = backend(a.clock, root, sudo)
-    agent = Agent(where, clock, levels, a.card if a.card is not None and not sudo else card(), a.gpu_slots, root)
-    if (where / CLOCK_MARK).exists() and not isinstance(clock, NoClock):
-        #: an agent died holding the clock: reset it before anything is served
-        with contextlib.suppress(Refused):
-            agent._reset("an earlier agent ended holding it")
+    #: THE SOCKET FIRST, before the clock backend's probe (WSL's takes ~2 s): a client that connects meanwhile waits in
+    #: the backlog for its hello, so an agent replacing another leaves no gap in which nothing answers
     path = where / SOCKET
     with contextlib.suppress(FileNotFoundError):
         path.unlink()
@@ -475,6 +499,12 @@ def serve(a: argparse.Namespace) -> int:
     if root:
         os.chown(path, owner, -1)
     listener.listen(64)
+    clock = backend(a.clock, root, sudo)
+    agent = Agent(where, clock, levels, a.card if a.card is not None and not sudo else card(), a.gpu_slots, root)
+    if (where / CLOCK_MARK).exists() and not isinstance(clock, NoClock):
+        #: an agent died holding the clock: reset it before anything is served
+        with contextlib.suppress(Refused):
+            agent._reset("an earlier agent ended holding it")
     print(f"host agent: pid {os.getpid()} at {path}, {'root' if root else 'unprivileged'}, offers "
           f"{agent.offers()} (clock: {clock.name}, card {agent.card}, default {agent.default()} MHz)",
           file=sys.stderr, flush=True)

@@ -1,14 +1,17 @@
-"""THE HOST AGENT'S CLIENT (the agent is `fsla_devtools.agent.server`, README.md#the-host-agent): the GPU lock and the
-clock lock (`fsla_devtools.locks.gpu`, `fsla_devtools.locks.clock`) are requests to the machine's one agent over its
-socket (`host.agent_dir`), the one host input a sandboxed device test reaches besides the driver and the devices.
+"""THE HOST AGENT'S CLIENT (the agent is `fsla_devtools.agent.server`, README.md#the-host-agent): every lock of the
+machine -- the GPU lock, the quiet lock and the clock lock (`fsla_devtools.locks.gpu`, `fsla_devtools.locks.host`,
+`fsla_devtools.locks.clock`; Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its
+socket (`host.agent_dir`), the one lock input a sandboxed action reaches.
 
-ON A DESK the front door starts the agent on demand (`ensure`) before a command on a machine with a device and holds a
-connection for the command's whole run, so the agent never idles out under a build whose tests will need it; with no
+ON EVERY MACHINE THAT BUILDS (a desk, CI) the front door starts the agent on demand (`ensure`) before a command and holds
+a connection for the command's whole run, so the agent never idles out under a build whose tests will need it; with no
 connection for `host.agent_idle_secs` it exits. It starts as root through one sudoers rule naming only its installed copy
 (`INSTALLED`, a root-owned copy of `server.py`: `bazel --agent rule` prints the rule and the install), and where that
-rule is not installed, as the user from this checkout -- the GPU lock alike, and the clock lock only where its backend
-needs no root (WSL's scheduled tasks). ON A BOX it is a system service of the prepared image (fsla_devtools.graph.gpu).
-A platform grants `gpu_clock_lock` exactly when its machine's agent offers `lock_clock` (fsla_devtools.graph.platforms).
+rule is not installed (CI, where no privileged operation is offered), as the user from this checkout -- the GPU and
+quiet locks alike, and the clock lock only where its backend needs no root (WSL's scheduled tasks). An agent an older
+checkout started that lacks a lock this one takes (`NEEDED`) is replaced once nothing is held of it. ON A BOX it is a
+system service of the prepared image (fsla_devtools.graph.gpu). A platform grants `gpu_clock_lock` exactly when its
+machine's agent offers `lock_clock` (fsla_devtools.graph.platforms).
 
 `bazel --agent status|start|stop|rule`: the agent's state, a start, a retirement where nothing is held, and the sudoers
 rule with its install; `checks()` is the machine check's row.
@@ -35,6 +38,8 @@ INSTALLED = Path("/usr/local/sbin/fsla-host-agent")
 SUDOERS = Path("/etc/sudoers.d/fsla-host-agent")
 #: how long a start waits for the agent's socket to answer (its clock backend's probe runs first: WSL's takes ~2 s)
 START_SECS = 20
+#: the locks this checkout takes of every agent: one an older checkout started that offers fewer is replaced (`ensure`)
+NEEDED = ("gpu_lock", "quiet_lock")
 
 
 class Absent(Exception):
@@ -186,12 +191,60 @@ def start() -> str:
     return how
 
 
-def ensure() -> Connection:
-    """A connection to the machine's agent, started where none answers: the front door's, held for its command."""
+def lacking(conn: Connection) -> list[str]:
+    """The locks of `NEEDED` the agent at `conn` does not offer (an agent an older checkout started)."""
+    return [op for op in NEEDED if op not in conn.offers()]
+
+
+def _replace(conn: Connection) -> None:
+    """An older agent retired (`lacking`), once nothing is held of it -- waiting, saying so once, while something is --
+    and gone: its directory's agent lock free, so the start that follows is the one that serves."""
+    said = False
+    while True:
+        reply = conn.request("retire")
+        if reply.get("ok"):
+            break
+        if not said:
+            print(f"host agent: the running agent (pid {conn.hello.get('pid')}) offers no {', '.join(lacking(conn))}; "
+                  "it is replaced once nothing is held of it, waiting ...", file=sys.stderr, flush=True)
+            said = True
+        time.sleep(1.0)
+    conn.close()
+    deadline = time.monotonic() + START_SECS
+    while not _unserved():
+        if time.monotonic() > deadline:
+            raise SystemExit(f"host agent: the retired agent at {directory()} did not exit in {START_SECS} s")
+        time.sleep(0.05)
+
+
+def _unserved() -> bool:
+    """Whether no agent holds the directory's agent lock (`server.LOCK`), which an agent holds until it exits."""
+    import fcntl
+
     try:
-        return connect()
+        fd = os.open(directory() / server.LOCK, os.O_RDONLY)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def ensure() -> Connection:
+    """A connection to the machine's agent, started where none answers or where the one that answers is older than this
+    checkout (`lacking`): the front door's, held for its command."""
+    try:
+        conn = connect()
     except Absent:
-        pass
+        conn = None
+    if conn is not None:
+        if not lacking(conn):
+            return conn
+        _replace(conn)
     how = start()
     deadline = time.monotonic() + START_SECS
     while True:
@@ -204,6 +257,11 @@ def ensure() -> Connection:
                                  f"{START_SECS} s ({no}); its log is {Path(config.machine('host.scratch'))}/"
                                  "fsla-host-agent.log") from None
             time.sleep(0.1)
+    if lacking(conn):
+        conn.close()
+        raise SystemExit(f"host agent: started {how}, it offers no {', '.join(lacking(conn))}: "
+                         + (f"its installed copy {INSTALLED} is older than this checkout (`bazel --agent rule` names "
+                            "the install)" if conn.hello.get("root") else "it is older than this checkout"))
     return conn
 
 
@@ -242,17 +300,16 @@ def describe(hello: dict) -> str:
     lock = ("lock_clock" in hello.get("offers", [])
             and f"lock_clock ({clock.get('backend')}, {clock.get('card')}, default {clock.get('default_mhz')} MHz"
             + (f", fixed at {clock['fixed_mhz']} MHz" if clock.get("fixed_mhz") else "") + ")")
+    quiet = ", quiet_lock" if "quiet_lock" in hello.get("offers", []) else ""
     return (f"pid {hello.get('pid')}, {'root' if hello.get('root') else 'unprivileged'}, offers gpu_lock "
-            f"({hello.get('gpu_slots')} shared)" + (f", {lock}" if lock else f"; no clock lock ({clock.get('why_none')})"))
+            f"({hello.get('gpu_slots')} shared){quiet}"
+            + (f", {lock}" if lock else f"; no clock lock ({clock.get('why_none')})"))
 
 
 def checks() -> list[tuple[bool, str, str]]:
-    """The machine check's row (`(ok, what, fix)`): on a machine with a device, the agent answers (started here where
-    none does) and what it offers; its installed copy current; the clock lock offered where a card's level is set."""
-    from fsla_devtools.graph import devices
-
-    if not devices.configured():
-        return [(True, "host agent: none (host.devices names no device)", "")]
+    """The machine check's row (`(ok, what, fix)`), on every machine: the agent answers (started here where none does,
+    or replaced where an older one does) and what it offers; its installed copy current; the clock lock offered where a
+    card's level is set."""
     try:
         conn = ensure()
     except SystemExit as no:
@@ -317,5 +374,5 @@ def main(argv: list[str]) -> int:
     raise SystemExit("usage: bazel --agent status|start|stop|rule")
 
 
-__all__ = ["INSTALLED", "Absent", "Connection", "checks", "connect", "ensure", "install_text", "keep", "main", "offers",
-           "rule", "session", "start", "stop"]
+__all__ = ["INSTALLED", "NEEDED", "Absent", "Connection", "checks", "connect", "ensure", "install_text", "keep",
+           "lacking", "main", "offers", "rule", "session", "start", "stop"]

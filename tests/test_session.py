@@ -30,7 +30,7 @@ from pathlib import Path
 
 import fake_agent
 
-from fsla_devtools import config
+from fsla_devtools import agent, config
 from fsla_devtools.cells import draw_digest
 from fsla_devtools.timing import session
 
@@ -69,7 +69,7 @@ class SessionCase(unittest.TestCase):
         #: the machine's host agent, unprivileged, with no clock backend (a test locking the clock starts its own)
         self.short = fake_agent.short_dir(self)
         self.agent = fake_agent.Agent(self, self.short, clock="none")
-        self.config({"agent_dir": str(self.agent.dir), "lock_dir": str(self.tmp / "locks"),
+        self.config({"agent_dir": str(self.agent.dir),
                      "scratch": str(self.tmp / "scratch")})
         self.saved = {k: os.environ.get(k) for k in (config.POINTER, "FAKE_CLOCK_GHZ")}
         os.environ[config.POINTER] = str(self.tmp / "config")
@@ -167,7 +167,6 @@ class Session(SessionCase):
         built = doc["members"][0]["built"]
         self.assertTrue(built["gpu"] and built["host"])
         self.assertEqual(built["nice"], os.nice(0))
-        self.assertTrue((self.tmp / "locks" / "fsla_quiet.rw").is_file())
 
     def test_two_stopwatches_fail_the_session(self):
         with self.assertRaisesRegex(session.Refused, "one stopwatch"):
@@ -264,10 +263,16 @@ class DeviceAction(SessionCase):
         self.assertIn("already stored", stored.stdout)
 
     def test_machine_locks_takes_the_gpu_and_quiet_locks_unless_the_platform_holds_the_device(self):
+        conn = agent.connect(self.agent.dir / "agent.sock")
+        self.addCleanup(conn.close)
+        held = {"exclusive": True, "shared": 0, "waiting": 0}
+        free = {"exclusive": False, "shared": 0, "waiting": 0}
         with session.machine_locks("probe", held=True):
-            self.assertFalse((self.tmp / "locks").exists())
+            status = conn.call("status")
+            self.assertEqual((status["gpu"], status["quiet"]), (free, free))
         with session.machine_locks("probe", held=False):
-            self.assertTrue((self.tmp / "locks" / "fsla_quiet.rw").is_file())
+            status = conn.call("status")
+            self.assertEqual((status["gpu"], status["quiet"]), (held, held))
 
 
 if __name__ == "__main__":

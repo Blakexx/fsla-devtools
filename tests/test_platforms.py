@@ -216,8 +216,8 @@ class Platforms(_Config):
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), locks_trace=True)
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), moved)
         #: a machine that serves nothing sets no flag: its default serves nothing
-        self.host(lock_dir=str(self.root / "locks"))
-        lines = platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/locks": "test"})
+        self.host()
+        lines = platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/agent": "test"})
         self.assertFalse([line for line in lines if "served" in line])
         #: every machine's CPU tiers read its config as an input: the flag names its file in the injected repository
         self.assertIn("common --@fsla_devtools//platforms:dev_config=@host_platforms//:local_config/host.json", lines)
@@ -233,9 +233,10 @@ class Platforms(_Config):
         #: the config is the locks' keys alone
         self.host(lock_dir=str(self.root / "locks"))
         self.assertEqual(sorted(json.loads(platforms.local_config())), sorted(platforms.LOCK_KEYS))
-        #: the GPU and clock locks are the agent's: a test reads its directory, and the lock directory for the quiet lock
+        #: every lock is the agent's: a test reads its directory, and no lock directory
         self.assertIn("agent_dir", platforms.LOCK_KEYS)
         self.assertNotIn("gpu_lock", platforms.LOCK_KEYS)
+        self.assertNotIn("lock_dir", platforms.LOCK_KEYS)
 
     def test_under_wsl_the_sandbox_mounts_the_driver_s_libraries_its_store_and_dxg_each_at_itself(self):
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
@@ -245,11 +246,12 @@ class Platforms(_Config):
         self.assertEqual(library, "/usr/lib/wsl/lib")
         lines = platforms.sandbox_lines([CARD], mounts, host)
         self.assertIn(f"build --sandbox_add_mount_pair={host}/dev/dxg:/dev/dxg", lines)
-        #: the host agent's directory, its socket the one host input beside the driver and the device; nothing writable
+        #: the host agent's directory, its socket the one host input beside the driver and the device; nothing writable,
+        #: no lock directory
         agent_dir = self.root / "agent"
         self.assertIn(f"build --sandbox_add_mount_pair={agent_dir}:{agent_dir}", lines)
-        self.assertEqual([line for line in lines if "sandbox_writable_path" in line],
-                         [f"build --sandbox_writable_path={self.root / 'locks'}"])
+        self.assertEqual([line for line in lines if "sandbox_writable_path" in line], [])
+        self.assertFalse([line for line in lines if str(self.root / "locks") in line])
         self.assertEqual(lines[-1], f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox")
         #: no agent directory (no agent ever started): refused, never a sandbox whose GPU lock cannot be taken
         agent_dir.rmdir()
@@ -309,30 +311,36 @@ class Platforms(_Config):
         with self.assertRaises(SystemExit):
             platforms.driver_mounts([{**CARD, "driver": "620.1"}], host)
 
-    def test_the_real_allowlist_names_the_desk_s_wsl_driver_the_default_agent_directory_and_the_lock_directory(self):
+    def test_the_real_allowlist_names_the_desk_s_wsl_driver_and_the_default_agent_directory_and_no_lock_directory(self):
         allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
         for path in ("/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia-uvm",
-                     config.MACHINE["host"]["agent_dir"].default, config.MACHINE["host"]["lock_dir"].default):
+                     config.MACHINE["host"]["agent_dir"].default):
             self.assertTrue(platforms.declared((path, path), allow), path)
+        locks = config.MACHINE["host"]["lock_dir"].default
+        self.assertFalse(platforms.declared((locks, locks), allow))
         self.assertFalse(platforms.declared(("/usr/lib/wsl", "/usr/lib/wsl"), allow))
         self.assertFalse(platforms.declared(("/srv", "/srv"), allow))
 
-    def test_a_machine_with_no_device_mounts_the_lock_directory_alone_and_keeps_its_platform_in_the_sandbox(self):
+    def test_a_machine_with_no_device_mounts_the_agent_s_directory_alone_and_keeps_its_platform_in_the_sandbox(self):
         self.assertEqual(platforms.driver_mounts([]), ([], None))
-        self.host(lock_dir=str(self.root / "locks"))
-        locks = self.root / "locks"
-        #: a CPU tier's shards take the quiet lock there; no driver, no device node
-        self.assertEqual(platforms.sandbox_lines([], {f"host:{locks}": "test"}),
-                         [f"build --sandbox_add_mount_pair={locks}:{locks}", f"build --sandbox_writable_path={locks}",
+        agent_dir = self.root / "agent"
+        agent_dir.mkdir()
+        #: a CPU tier's shards take the quiet lock through its socket; no driver, no device node, nothing writable
+        self.assertEqual(platforms.sandbox_lines([], {f"host:{agent_dir}": "test"}),
+                         [f"build --sandbox_add_mount_pair={agent_dir}:{agent_dir}",
                           f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
         with self.assertRaises(SystemExit):
             platforms.sandbox_lines([], {})
+        #: no agent ever started here: refused, never a sandbox whose quiet lock cannot be taken
+        agent_dir.rmdir()
+        with self.assertRaisesRegex(SystemExit, "bazel --agent start"):
+            platforms.sandbox_lines([], {f"host:{agent_dir}": "test"})
 
     def test_the_store_s_records_are_mounted_writable_at_the_fixed_path_and_route_the_store_step_here_alone(self):
-        self.host(lock_dir=str(self.root / "locks"))
-        locks, host = self.root / "locks", self.root / "machine"
+        agent_dir, host = self.root / "agent", self.root / "machine"
+        agent_dir.mkdir()
         store = self.root / "fsla-results"
-        mounts = {f"host:{locks}": "test", f"host:*/records:{platforms.RESULTS_RECORDS}": "test"}
+        mounts = {f"host:{agent_dir}": "test", f"host:*/records:{platforms.RESULTS_RECORDS}": "test"}
         #: no store named, or a checkout without records/: nothing of it is mounted, no platform carries the constraint
         self.assertIsNone(platforms.results_mount(host))
         (self.root / "store.json").write_text(json.dumps({"root": str(store)}))
@@ -385,6 +393,19 @@ class Platforms(_Config):
 
 
 class FrontDoorPlatforms(_Config):
+    def setUp(self):
+        super().setUp()
+        #: the real allowlist, and the test's agent directory beside its entries: the sandbox mounts it
+        from fsla_devtools import shell_layer
+
+        allow = json.loads(shell_layer.ALLOWLIST.read_text())
+        allow["mounts"][f"host:{self.root}/agent"] = "test"
+        (self.root / "agent").mkdir()
+        (self.root / "hermetic.json").write_text(json.dumps(allow))
+        patch = mock.patch.object(shell_layer, "ALLOWLIST", self.root / "hermetic.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def _workspace(self, module: str) -> Path:
         workspace = self.root / "workspace"
         workspace.mkdir(exist_ok=True)

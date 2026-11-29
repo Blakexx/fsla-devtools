@@ -2,11 +2,11 @@
 agent of this checkout, run as the test's user, whose clock backend is the stub (each lock and unlock a line in a file,
 never the driver), its holders small child processes that hold a lock and wait to be told to release.
 
-- hello names the protocol, root or not, and the offers: `lock_clock` only where a clock backend can run; an
-  operation off the list is refused, and the stub backend is never sudo's.
+- hello names the protocol, root or not, and the offers: the GPU and quiet locks always, `lock_clock` only where a
+  clock backend can run; an operation off the list is refused, and the stub backend is never sudo's.
 - The GPU lock: shared holders share a fixed pool; an exclusive request waits for every shared holder and holds back a
-  shared one queued behind it; a holder that dies releases the lock with its connection; during the migration a holder
-  also holds the lock directory's file lock a checkout before the agent takes.
+  shared one queued behind it; a holder that dies releases the lock with its connection. The quiet lock, the same
+  queue with no pool: tests/test_locks.py; the two are apart, a holder of one holding back no request of the other.
 - A shared holder lowers its priority, so a child it starts runs at nice 10, unless `host.nice` is false; an
   exclusive holder (a measurement) never does; the command form runs a command its children see under the lock.
 - The clock lock: the first holder locks at the card's default (`--level`), a second joins at that level and one at
@@ -123,15 +123,15 @@ class Protocol(AgentCase):
         self.agent()
         conn = self.connect()
         self.assertEqual((conn.hello["protocol"], conn.hello["root"], conn.offers()),
-                         (server.PROTOCOL, ROOT, ["gpu_lock", "lock_clock"]))
+                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "lock_clock"]))
         self.assertEqual(conn.hello["clock"]["default_mhz"], 1500)
         reply = conn.request("shell", command="id")
         self.assertFalse(reply["ok"])
         self.assertIn("no operation 'shell'", reply["error"])
 
-    def test_an_agent_with_no_clock_backend_offers_the_gpu_lock_alone(self):
+    def test_an_agent_with_no_clock_backend_offers_the_gpu_and_quiet_locks_alone(self):
         self.agent(clock="none")
-        self.assertEqual(self.connect().offers(), ["gpu_lock"])
+        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock"])
 
     def test_the_stub_backend_is_never_sudos_and_under_sudo_the_agent_serves_its_own_directory_alone(self):
         with self.assertRaisesRegex(SystemExit, "never sudo's"):
@@ -221,22 +221,36 @@ class GpuLock(AgentCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.strip().isdigit(), done.stdout)
 
-    def test_a_holder_before_the_agent_and_one_through_it_exclude_each_other_during_the_migration(self):
-        """A checkout whose fsla-devtools predates the agent holds the lock directory's file lock; a holder through the
-        agent holds it too, after the agent's."""
+    def test_a_device_test_holds_the_quiet_lock_shared_beside_a_cpu_tier_and_a_quiet_step_waits_for_both(self):
+        """Every step but the quiet one holds it shared: a shared GPU holder takes it after the GPU."""
         self.agent()
-        locks = self.root / "locks"
-        locks.mkdir()
-        env = self.env({"lock_dir": str(locks)})
-        legacy = self.spawn("import sys\nfrom fsla_devtools.locks import host\n"
-                            f"with host.rw_lock({str(locks / 'fsla_gpu.lock')!r}, exclusive=True):\n"
-                            "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
-        self.assertEqual(self.line(legacy, TIMEOUT_S), "ACQUIRED\n")
-        new = self.spawn(HOLD_GPU_LOCK, env, "shared")
-        self.assertIsNone(self.line(new, 1.0), "a holder through the agent ran beside a measurement before it")
-        self.release(legacy)
-        self.assertEqual(self.line(new, TIMEOUT_S), "ACQUIRED\n")
-        self.release(new)
+        env = self.env()
+        device = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        self.assertEqual(self.line(device, TIMEOUT_S), "ACQUIRED\n")
+        cpu = self.spawn("import sys\nfrom fsla_devtools.locks import host\nwith host.quiet():\n"
+                         "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
+        self.assertEqual(self.line(cpu, TIMEOUT_S), "ACQUIRED\n")
+        quiet_step = self.spawn("import sys\nfrom fsla_devtools.locks import host\nwith host.quiet(exclusive=True):\n"
+                                "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
+        self.assertIsNone(self.line(quiet_step, 1.0))
+        status = self.connect().call("status")
+        self.assertEqual((status["gpu"]["shared"], status["quiet"]), (1, {"exclusive": False, "shared": 2, "waiting": 1}))
+        self.release(device)
+        self.assertIsNone(self.line(quiet_step, 0.5), "the quiet step ran beside a CPU tier")
+        self.release(cpu)
+        self.assertEqual(self.line(quiet_step, TIMEOUT_S), "ACQUIRED\n")
+        self.assertEqual(self.connect().call("status")["quiet"], {"exclusive": True, "shared": 0, "waiting": 0})
+        self.release(quiet_step)
+
+    def test_the_gpu_lock_and_the_quiet_lock_are_apart(self):
+        """A measurement holds the GPU exclusive and waits for the quiet lock; a build's quiet hold waits on no GPU."""
+        self.agent()
+        gpu, quiet = self.connect(), self.connect()
+        gpu.call("gpu_lock", mode="exclusive")
+        quiet.call("quiet_lock", mode="shared")
+        status = self.connect().call("status")
+        self.assertEqual((status["gpu"]["exclusive"], status["quiet"]["shared"]), (True, 1))
+        self.assertIn("holds the quiet lock already", quiet.request("quiet_lock", mode="shared")["error"])
 
     def test_a_nested_hold_under_an_ancestors_marker_asks_the_agent_nothing(self):
         env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}
@@ -340,11 +354,13 @@ class RuleAndCheck(AgentCase):
                                "for ok, what, fix in agent.checks(): print(ok, what)\n"], env=env, capture_output=True,
                               text=True, timeout=60)
         self.assertIn(f"True host agent at {fake.dir / server.SOCKET}: pid {fake.proc.pid}, {WHO}, offers "
-                      "gpu_lock (2 shared), lock_clock (stub, NVIDIA GeForce RTX 3080 Ti, default 1500 MHz)", done.stdout,
-                      done.stderr)
+                      "gpu_lock (2 shared), quiet_lock, lock_clock (stub, NVIDIA GeForce RTX 3080 Ti, default 1500 MHz)",
+                      done.stdout, done.stderr)
+        #: a machine with no device (CI) runs one too: its quiet lock is every build's
         done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
-                               "print(agent.checks())\n"], env=self.env(), capture_output=True, text=True, timeout=60)
-        self.assertIn("none (host.devices names no device)", done.stdout, done.stderr)
+                               "for ok, what, fix in agent.checks(): print(ok, what)\n"], env=self.env(),
+                              capture_output=True, text=True, timeout=60)
+        self.assertIn(f"True host agent at {fake.dir / server.SOCKET}: pid {fake.proc.pid}", done.stdout, done.stderr)
 
 
 class Lifetime(AgentCase):
