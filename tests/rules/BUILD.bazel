@@ -69,6 +69,30 @@ diff_test(
     verdict = ":planted",
 )
 
+#: a side that runs on the device, and the verdict over it: a device action routed by its needs (built where a platform
+#: serves them; `manual`, since this workspace's own platforms hold no hopper)
+diff_side(
+    name = "flat_on_device",
+    bundle = ":bundle",
+    cells = CELLS,
+    device = True,
+    executor = "tests.fake_sides:flat",
+)
+
+diff_verdict(
+    name = "planted_on_device",
+    expect = "different",
+    left = ":flat_on_device",
+    minimum = 2,
+    needs = ["sm_90a"],
+    right = ":sparse",
+    strategy = "bit-identical",
+    tags = ["manual"],
+    threads = 1,
+    timeout_s = 600,
+    venv = VENV,
+)
+
 timing_entry(
     name = "fixed",
     bundle = ":bundle",

@@ -22,5 +22,5 @@ def _host_gpu_impl(rctx):
 host_gpu_repo = repository_rule(
     implementation = _host_gpu_impl,
     doc = "The machine's devices (each one's name, UUID, driver and compute capability) from the dev config, an input " +
-          "of every instrument and diff side on the device: a result is the device's, never replayed for another.",
+          "of every instrument on the device: a result is the device's, never replayed for another.",
 )

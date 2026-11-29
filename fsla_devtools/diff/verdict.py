@@ -8,8 +8,10 @@ by quantity under one rule (`strategies.py`); and a diff's gate over that verdic
 `bazel/defs.bzl`'s `diff_verdict` is an instrument whose tool is this: it runs in the instrument's tree, where both
 sides' runfiles are laid out, starts `fsla_devtools.diff.side` for each side on the side's bundle's interpreter (the
 tensors go to a scratch directory that never outlives the run), then compares. Over host sides it is the rule's action,
-seeing no device; over a side on the device it runs in the run phase of its store target, or in its test, and takes
-the GPU exclusive and the quiet lock exclusive first.
+seeing no device; over a side on the device it is a DEVICE ACTION (`diff_verdict(needs = [...])`, routed by its needs
+like a device test), run only where the platform holds the device (`HELD`, an executor's: it takes none of this
+machine's locks, and the verdict records the devices it ran on), and refused on this machine's own platform, whose build
+holds the quiet lock shared. Its output is a build output like a host verdict's, so the gate and the store read it.
 
 THE CLAIM. `expect` "same" is a gate on an invariant (a refactor that changed no number, a kernel inside its oracle's
 band), "different" the non-vacuity half -- a planted difference that must be seen. A cell either side failed to
@@ -22,7 +24,6 @@ gate or a recorded outcome -- is the gate's (`diff_test`'s `on_difference`), and
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import subprocess
@@ -128,32 +129,28 @@ def message(out: dict) -> str:
 
 
 def verdict(left: Path, right: Path, *, strategy: str, params: dict, expect: str, minimum: int, threads: int,
-            tree: Path = Path(".")) -> dict:
-    """Both sides produced into a scratch directory of this run, then compared; over a side on the device, under the
-    GPU lock and the quiet lock, both exclusive."""
-    devices = any(json.loads(p.read_text()).get("device") for p in (left, right))
-    with contextlib.ExitStack() as held, tempfile.TemporaryDirectory(prefix="diff-") as scratch:
-        if devices:
-            from ..locks import host
-            from ..locks.gpu import gpu_lock
+            tree: Path = Path("."), read_devices=None) -> dict:
+    """Both sides produced into a scratch directory of this run, then compared; over a side on the device only where the
+    platform holds it (`HELD`), the devices it ran on recorded (`read_devices`, `nvidia-smi` by default)."""
+    from ..timing.session import HELD
+    from ..timing.session import devices as smi
 
-            held.enter_context(gpu_lock(mode="exclusive"))
-            held.enter_context(host.quiet(exclusive=True, label="a diff over a side on the device"))
+    devices = any(json.loads(p.read_text()).get("device") for p in (left, right))
+    if devices and os.environ.get(HELD) != "platform":
+        raise SystemExit("DIFF REFUSED: a verdict over a side on the device runs only on a platform that holds the "
+                         "device (an executor's), as a device action; on this machine's own platform the build holds "
+                         "the quiet lock a device measurement takes")
+    with tempfile.TemporaryDirectory(prefix="diff-") as scratch:
         sides = [_side(p, tree, Path(scratch) / name, threads) for p, name in ((left, "left"), (right, "right"))]
-        return compare(*sides, strategy=strategy, params=params, expect=expect, minimum=minimum)
+        out = compare(*sides, strategy=strategy, params=params, expect=expect, minimum=minimum)
+    if devices:
+        out["devices"] = (read_devices or smi)()
+    return out
 
 
 def check(runfiles: Path, spec: dict) -> int:
-    """A diff's gate: the verdict read (or, over a side on the device, run now), its claim judged."""
-    from ..instrument import run
-
-    if spec["output"]:
-        out = json.loads((runfiles / spec["output"]).read_text())
-    else:
-        with tempfile.TemporaryDirectory(prefix="diff-test-") as scratch:
-            files = [(path, str(runfiles / source)) for path, source in spec["files"]]
-            out = run(files, spec["tool"], spec["args"], Path(scratch) / "verdict.json", python=sys.executable,
-                      device=True)
+    """A diff's gate: the verdict read, its claim judged."""
+    out = json.loads((runfiles / spec["output"]).read_text())
     if out["held"]:
         print(f"{spec['verdict']}: held ({out['compared']} cells, {out['quantities']} quantities)")
         return 0

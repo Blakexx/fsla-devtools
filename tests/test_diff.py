@@ -5,10 +5,12 @@ over a verdict (a failure, or a recorded outcome). `python -m unittest tests.tes
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import torch
 
@@ -91,10 +93,10 @@ class Verdict(unittest.TestCase):
             (root / "bundle.json").write_text(json.dumps({"digest": bundle * 8, "environment": "env0"}))
 
     def side(self, name: str, bundle: str, executor: str = "fake_sides:flat", params=None, names=(ANTI, ONEHOT),
-             binds=()) -> Path:
+             binds=(), device: bool = False) -> Path:
         path = self.tree / f"{name}.entry.json"
         path.write_text(json.dumps({
-            "owner": f"//{bundle}:{name}", "kind": "side", "device": False, "executor": executor, "params": params or {},
+            "owner": f"//{bundle}:{name}", "kind": "side", "device": device, "executor": executor, "params": params or {},
             "binds": list(binds), "cells": [f"cells/{c}.json" for c in names],
             "bundle": {"root": bundle, "manifest": f"{bundle}/bundle.json", "venv": "env/venv/.complete"}}))
         return path
@@ -112,6 +114,19 @@ class Verdict(unittest.TestCase):
         self.assertEqual(list(self.tree.rglob("*.pt")), [])
         self.assertNotIn("file", json.dumps(out["cells"]))
         self.assertEqual(out["sides"]["left"]["bundle"], "left" * 8)
+
+    def test_a_verdict_over_a_side_on_the_device_is_refused_where_the_platform_does_not_hold_it(self):
+        with mock.patch.dict(os.environ, {"FSLA_GPU_LOCK_HELD": ""}), self.assertRaises(SystemExit) as refused:
+            self.run_verdict(self.side("a", "left", device=True), self.side("b", "right"))
+        self.assertIn("holds the device", str(refused.exception))
+
+    def test_a_held_device_verdict_takes_no_lock_and_records_the_devices_it_ran_on(self):
+        named = [{"name": "NVIDIA H100", "compute_cap": "9.0"}]
+        with mock.patch.dict(os.environ, {"FSLA_GPU_LOCK_HELD": "platform"}):
+            out = self.run_verdict(self.side("a", "left", device=True), self.side("b", "right"), read_devices=lambda: named)
+        self.assertTrue(out["held"])
+        self.assertEqual(out["devices"], named)
+        self.assertNotIn("devices", self.run_verdict(self.side("a", "left"), self.side("b", "right")))
 
     def test_a_difference_is_a_claim_not_held_and_the_message_names_the_worst_slot(self):
         out = self.run_verdict(self.side("a", "left"), self.side("b", "right", params={"bump": 0.5, "where": 3}))

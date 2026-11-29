@@ -1,8 +1,10 @@
-"""AN INSTRUMENT: a tool's JSON over the files it reads (`instrument`, `fsla_devtools.instrument`) -- an action, or on the
-device what its store or test target runs.
+"""AN INSTRUMENT: a tool's JSON over the files it reads (`instrument`, `fsla_devtools.instrument`) -- an action, a device
+action (`run_instrument`'s `device`: routed by needs, as a device test is), or, over the devices' identity, what its
+store or test target runs.
 """
 
 load(":common.bzl", "VENV_ATTR", "environment", "label_owner", "repository_name")
+load(":device.bzl", "DEVICE")
 
 InstrumentInfo = provider(
     doc = "An instrument: the tool, its arguments and the files it reads, and its output where a build makes it.",
@@ -28,8 +30,10 @@ def tree_path(f):
 def tree_entry(f):
     return [tree_path(f), f.path]
 
-def run_instrument(ctx, tool, args, files, placed, inputs, devices):
-    """An instrument's providers: on the device, what its store target or test runs; else the action that runs it."""
+def run_instrument(ctx, tool, args, files, placed, inputs, devices, device = None):
+    """An instrument's providers: on the device (`devices`, its identity), what its store target or test runs; else the
+    action that runs it -- a DEVICE ACTION where `device` is the platform's backend (`device_backend`): in the `device`
+    exec group, with its environment and config, the tool seeing the device."""
     name = ctx.label.name + ".json"
     #: the environment it runs on: its key is an input of the output
     env = environment(ctx)
@@ -55,15 +59,20 @@ def run_instrument(ctx, tool, args, files, placed, inputs, devices):
     run = ctx.actions.args()
     run.add_all(["-I", "-m", "fsla_devtools.instrument", "--files", files_list, "--tool", tree_path(tool)])
     run.add("--out", output)
+    if device:
+        run.add("--device")
     run.add("--")
     run.add_all(args)
     ctx.actions.run(
         #: the environment's interpreter, its launcher with its runfiles
         executable = env.tool,
         arguments = [run],
-        inputs = depset([files_list, env.key] + [f for _path, f in placed], transitive = [files]),
+        inputs = depset([files_list, env.key] + [f for _path, f in placed] + (device.inputs if device else []),
+                        transitive = [files]),
         outputs = [output],
-        mnemonic = "Instrument",
+        env = device.env if device else None,
+        exec_group = DEVICE if device else None,
+        mnemonic = "DeviceInstrument" if device else "Instrument",
         progress_message = "Running %{label}'s tool",
     )
     return [DefaultInfo(files = depset([output])), InstrumentInfo(tool = tree_path(tool), args = args, files = files,

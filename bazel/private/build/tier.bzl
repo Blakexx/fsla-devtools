@@ -23,7 +23,7 @@ set -euo pipefail
 cp -rL "$TEST_SRCDIR/_main" "$tree"
 rm -f "$tree/$TEST_BINARY"
 cd "$tree"
-{machine}export PATH="$venv/bin:/usr/bin:/bin" PYTHONPATH="$tree" PYTHONDONTWRITEBYTECODE=1
+{machine}export PATH="$venv/bin:/usr/bin:/bin" PYTHONPATH="$tree{pythonpath}" PYTHONDONTWRITEBYTECODE=1
 {toolkit}{repos}{run}"""
 
 #: the graph's copy of a pinned CUDA toolkit, the tree its nvcc runs in, handed to the tests (`FSLA_CUDA_HOME`)
@@ -105,7 +105,10 @@ def _tier_impl(ctx):
         words = list(ctx.attr.tests) + (["-m", ctx.attr.marks] if ctx.attr.marks else [])
         run = _PYTEST_RUN.format(args = " ".join([shell.quote(w) for w in words]))
     repos, repo_files = repo_exports(ctx)
-    carried = [target.files for target in ctx.attr.tools] + repo_files
+    carried = [target.files for target in ctx.attr.tools] + repo_files + [target.files for target in ctx.attr.pythonpath]
+    #: another repository's tree on the import path, after the copy: the repository's runfiles directory and the path in it
+    pythonpath = "".join([":$TEST_SRCDIR/%s/%s" % (target.label.repo_name, path) for target, path in sorted(
+        ctx.attr.pythonpath.items(), key = lambda item: str(item[0].label))])
     toolkit = _TOOLKIT.format(nvcc = ctx.file.nvcc.short_path) if ctx.attr.nvcc else ""
     device = hasattr(ctx.attr, "needs")
     own = []
@@ -115,7 +118,7 @@ def _tier_impl(ctx):
         #: a CPU tier: the machine's own, the flag the front door sets (`//platforms:dev_config`), an input of its pass
         config = config_line((ctx.files._dev_config or [None])[0], own)
     body = _TIER.format(venv = venv_line(env), config = config, machine = "" if device else _NO_DEVICE, toolkit = toolkit,
-                        repos = repos, run = run)
+                        repos = repos, run = run, pythonpath = pythonpath)
     ctx.actions.write(script, body, is_executable = True)
     files = depset(ctx.files.data + ctx.files.toolkit + own, transitive = carried)
     out = [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
@@ -133,6 +136,10 @@ _TIER_ATTRS = {
     "tools": attr.label_keyed_string_dict(allow_files = True, doc = "the command's tools: each label's binary, by its name"),
     "data": attr.label_list(allow_files = True, doc = "what it reads: the tree and what the graph builds for it"),
     "repos": attr.label_keyed_string_dict(allow_files = True, doc = REPOS_DOC),
+    "pythonpath": attr.label_keyed_string_dict(allow_files = True, doc = "other repositories' trees the tests import " +
+                                                                         "from: each label's files, and its repository's " +
+                                                                         "directory joined with the path it names, on " +
+                                                                         "`PYTHONPATH` after the copy of the tree"),
     "venv": VENV_ATTR,
     "_dev_config": attr.label(default = Label("//platforms:dev_config"), allow_files = [".json"],
                               doc = "a CPU tier's dev config, the machine's: the locks' keys of the dev config, which " +
