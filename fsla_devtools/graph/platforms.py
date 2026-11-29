@@ -228,6 +228,8 @@ def rc_lines(root: Path) -> list[str]:
     from fsla_devtools.graph import router
 
     routing = router.settings() if config.machine("host.remote") == "router" else None
+    #: Bazel's host platform's alone: a line for this machine's own (`local`) would keep a remote test here too, since
+    #: Bazel filters a test's strategies by its target's platform, not its test exec group's
     kept = ([f"build --allowed_strategies_by_exec_platform={HOST_RESOLVED}={HOST_STRATEGIES}"]
             if routing and router.provider_platforms(routing) and not router.buildbuddy(routing) else [])
     return [f"common --inject_repository={REPO}={where}",

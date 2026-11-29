@@ -229,8 +229,11 @@ def prepare_script(grants: set[str]) -> str:
         f"if ! /usr/local/bin/nativelink --version 2>/dev/null | grep -qx '{nl['version_string']}'; then\n"
         f"  curl -fsSL -o /tmp/nativelink.tar.gz {nl['release_url']}\n"
         f"  echo '{nl['asset_sha256']}  /tmp/nativelink.tar.gz' | sha256sum -c - >/dev/null\n"
-        f"  tar -xzf /tmp/nativelink.tar.gz -C /tmp && install -m 0755 /tmp/{nl['archive_root']}/{nl['binary_path']} "
-        "/usr/local/bin/nativelink\n"
+        "  rm -rf /tmp/nativelink && mkdir -p /tmp/nativelink && tar -xzf /tmp/nativelink.tar.gz -C /tmp/nativelink\n"
+        "  # a release with no folder of its own unpacks its binary at the top (fsla_devtools.pinned.install)\n"
+        f"  b=/tmp/nativelink/{nl['archive_root']}/{nl['binary_path']}\n"
+        f"  [ -f \"$b\" ] || b=/tmp/nativelink/{nl['binary_path']}\n"
+        "  install -m 0755 \"$b\" /usr/local/bin/nativelink\n"
         "fi\n"
         "/usr/local/bin/nativelink --version\n"
         "step units\n"
@@ -425,6 +428,9 @@ def _commands(provider: object) -> dict:
 
 def _mark(state: dict, phase: str) -> None:
     box = state["box"]
+    #: a phase seen again (a second start's reach) keeps its first time, the later one numbered
+    n = sum(1 for k in box["phases"] if k == phase or k.startswith(phase + " "))
+    phase = phase if not n else f"{phase} {n + 1}"
     box["phases"][phase] = round(time.time() - box["created"], 1)
     print(f"gpu: {phase} at {box['phases'][phase]:.0f} s", file=sys.stderr)
 

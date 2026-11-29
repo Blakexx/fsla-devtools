@@ -171,7 +171,12 @@ class Registration(_Box):
     def test_under_a_router_of_boxes_alone_bazel_s_host_platform_keeps_its_actions_here(self):
         line = (f"build --allowed_strategies_by_exec_platform={platforms.HOST_RESOLVED}="
                 f"{platforms.HOST_STRATEGIES}")
-        self.assertIn(line, platforms.rc_lines(self.root / "platforms"))
+        lines = platforms.rc_lines(self.root / "platforms")
+        self.assertIn(line, lines)
+        #: the repository's canonical name in every workspace (Bazel 9.3.1); and never this machine's own platform,
+        #: which would keep a remote test here (a test's strategies follow its target's platform)
+        self.assertEqual(platforms.HOST_RESOLVED, "@@platforms//host:host")
+        self.assertFalse(any(":local=" in x for x in lines if "allowed_strategies" in x))
         #: beside BuildBuddy, the default route takes them
         key = self.root / "bb.key"
         key.write_text("dummy")
@@ -258,6 +263,8 @@ class Lifecycle(_Box):
         self.assertEqual(gpu.read_state()["state"], "stopped")
         self.assertEqual(gpu.start(30), 0)
         self.assertIn(("resume", "vm-1"), self.fake.calls)
+        #: a second reach keeps the first one's time, the later one numbered
+        self.assertIn("reached 2", gpu.read_state()["box"]["phases"])
         self.assertEqual(gpu.read_state()["box"]["address"], "203.0.113.8")
         with mock.patch.object(gpu, "close_tunnel"):
             self.assertEqual(gpu.destroy(), 0)

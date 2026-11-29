@@ -934,8 +934,11 @@ router, and its outputs and action results it writes there. A provider's platfor
 naming `bazel --gpu start`. Under a router of boxes alone (no BuildBuddy entry, so no default route) the workspace rc
 keeps every action of Bazel's host platform here (`platforms.HOST_RESOLVED`'s
 `--allowed_strategies_by_exec_platform=@@platforms//host:host=linux-sandbox,local`; Bazel's alias of the host platform
-names no resolved platform). This machine's own platform takes no such line: Bazel filters a test's strategies by its
-target's platform, not its `test` exec group's, so one would keep a remote tier here too (seen on Modal, 2026-11-29).
+names no resolved platform, and Bazel 9.3.1 names the module's repository `platforms` in every workspace). This
+machine's own platform takes no such line: Bazel filters a test's strategies by its target's platform, not its `test`
+exec group's, so one would keep a remote tier here too (seen on Modal, 2026-11-29).
+Bazel reads a platform's `resources:<name>` exec property as a request of its own resource manager, also for a
+remote test, so a command runs with `--local_resources=<name>=<capacity>` until the rc declares it.
 
 **The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
 FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
