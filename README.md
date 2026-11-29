@@ -441,12 +441,25 @@ A repository depends on it at a public commit (`bazel_dep` plus a `git_override`
 fsla-devtools it has).
 
 **The front door.** bazelisk runs a repository's `bazel/bazel` (the wrapper its `.bazeliskrc` names) in place of the
-Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door`, found through the machine's fsla-devtools checkout,
-so every Bazel command in a checkout goes through one implementation. It hands Bazel the machine's settings from the
+Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door` FROM THE COMMIT THE REPOSITORY PINS
+([the stub](#the-stub)), so every Bazel command in a checkout goes through one implementation, the one its lock was
+written against. It hands Bazel the machine's settings from the
 dev config (the shared caches and the bundle cache, build without the bytes and the remote executor,
 [below](#remote)), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
-machine's checkout (an rc file of the workspace's own), so a change made here is the one every graph on the machine
-runs, holds the quiet lock shared around each build phase and holds the build's limit ([below](#the-builds-limit)).
+checkout it runs from (an rc file of the workspace's own) -- the pinned commit's, or the dev config's
+`workspace.devtools`, so a change made there is the one the graph runs -- holds the quiet lock shared around each build
+phase and holds the build's limit ([below](#the-builds-limit)).
+
+<a id="the-stub"></a>**The stub.** Every repository's `bazel/bazel` is a copy of this repository's (`bazel/bazel`,
+standard library only, since it runs before any environment exists). It reads the checkout's pin -- its `MODULE.bazel`'s
+`git_override` of `fsla_devtools`, the commit in full and its remote -- and runs the front door from that commit's
+checkout under the machine's build cache (`host.build_cache`'s `devtools/<commit>`): a shallow fetch of the pin's
+remote, made once under a lock beside it, its files read-only, and marked complete only when whole, so a fetch that died
+is made again. A move of this repository's master changes no other repository's graph: a repository runs a new commit
+when its pin moves. THE OVERRIDE is the dev config's `workspace.devtools`, for developing fsla-devtools itself: the
+checkout it names (a worktree of this repository) runs instead, and the front door hands it to the graph as the module.
+In this repository the checkout runs its own front door, whatever the override. `bazel/bazel --tripwire ARGS` runs the
+hooks' content checks (`fsla_devtools.tripwire`) from the same checkout.
 It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
@@ -608,9 +621,9 @@ python3 bazel/bazel --bootstrap             # the pinned bazelisk under host.too
 python3 bazel/bazel --bootstrap --bin-dir   # the directory `bazel`'s link is in, for a PATH that lacks it
 ```
 
-A repository's `bazel/bazel` is a stub of the standard library: it finds this checkout as the front door does
-(the dev config's workspace section's `devtools`, else the `fsla-devtools` checkout beside the repository's,
-a worktree's beside its worktrees folder) and runs the front door, whose `--bootstrap` is `fsla_devtools.pinned`'s.
+A repository's `bazel/bazel` is [the stub](#the-stub): it runs the front door of the commit the repository pins
+(fetched once under the build cache, so a fresh machine needs only git and the checkout), whose `--bootstrap` is
+`fsla_devtools.pinned`'s.
 The bazelisk is `pins/bazelisk_pin.json`'s release, downloaded from its URL or a mirror (asked again after a server
 error or a dropped connection), verified against the pin's digest and installed in its pin's folder under
 `host.tools_dir`; `host.bazel` (`~/.local/bin/bazel`) is linked to it. A link to another pinned release is replaced,
@@ -628,7 +641,8 @@ is compacted. The front door holds three things against it, each read from the d
 starting a Bazel build (`fsla_devtools.disk`).
 
 **The worktree cap.** The machine holds at most `host.worktree_cap` (16) live linked worktrees across its FSLA
-repositories together: `host.repositories`, or by default every git checkout beside fsla-devtools' main checkout whose
+repositories together: `host.repositories`, or by default every git checkout beside the main checkout of the workspace the
+front door runs for (never beside the fsla-devtools it runs, a pinned commit's checkout under the build cache) whose
 `origin` is one of fsla, fsla-devtools, warpline, fsla-results and fsla-bench (a checkout's folder may have any name).
 
 ```bash

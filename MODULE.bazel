@@ -1,7 +1,8 @@
 """fsla-devtools as a Bazel module: the build graph's shared machinery every FSLA repository's graph runs on -- the
 environment extension (bazel/extensions.bzl) and the build rules (bazel/defs.bzl) -- beside the Python package the
 front door and the environment's store builder are (`fsla_devtools.graph`). A workspace depends on it by `bazel_dep`
-at a public commit (`git_override`), and its front door overrides that with the machine's checkout."""
+at a public commit (`git_override`), and its front door runs that commit (bazel/bazel, from its checkout under the build
+cache) and overrides the pin with the checkout it runs from: the pinned commit's, or the dev config's `workspace.devtools`."""
 
 module(name = "fsla_devtools", version = "0.1.0")
 

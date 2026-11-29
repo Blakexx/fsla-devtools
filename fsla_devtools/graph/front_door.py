@@ -6,9 +6,11 @@ It hands Bazel the machine's settings from the dev config (the shared disk and r
 `host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the
 bytes, and the remote executor `host.remote_executor` names with its jobs and platform (`remote`), as an rc file
 read after the workspace's), and, where
-the workspace depends on the `fsla_devtools` module, the machine's fsla-devtools checkout as that module's override (a
-second rc file, the workspace's own), so a change made there is the one the graph runs and nothing names a machine path
--- except in a commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
+the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this front door runs from as that
+module's override (a second rc file, the workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
+from its checkout under the build cache, so the graph runs the module its lock was written against and nothing names a
+machine path, or the dev config's `workspace.devtools`, so a change made there is the one the graph runs -- except in a
+commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
 checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the machine's locks finds it, so no test is keyed by
 the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `host.build_limit`): every
 command's server is told the machine's budget (`--local_resources`, in the machine's rc file), and under "machine" the
@@ -192,7 +194,7 @@ def is_module(workspace: Path) -> bool:
 
 
 #: set by the environment extension's `bundle` tag for a commit it builds: the workspace builds by ITS OWN pins, so no
-#: module is overridden with the machine's checkout (an old commit would build against today's rules)
+#: module is overridden with the checkout this front door runs from (an old commit would build against today's rules)
 OWN_PINS = "FSLA_GRAPH_OWN_PINS"
 
 
@@ -210,7 +212,7 @@ def workspace_rc(workspace: Path) -> Path | None:
         return None
     key = hashlib.sha256(f"{workspace.resolve()}:{own_pins or ''}:{config.directory()}".encode()).hexdigest()[:16]
     return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
-        f"# written by fsla_devtools.graph.front_door for {workspace.name}: the machine's fsla-devtools checkout\n"
+        f"# written by fsla_devtools.graph.front_door for {workspace.name}: the fsla-devtools checkout it ran from\n"
         + (f"build --workspace_status_command={STATUS}\n" if depends else "")
         + ("" if own_pins or not depends else f"common --override_module={MODULE}={CHECKOUT}\n")
         + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
@@ -288,7 +290,7 @@ def main(argv: list[str], workspace: Path) -> int:
     if argv[:1] == ["--worktree"]:
         return worktrees.main(argv[1:], workspace)
     if argv[:1] == ["--bundle"]:
-        floor.hold("build")
+        floor.hold("build", workspace)
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
     real = os.environ.get("BAZEL_REAL")
     if not real:
@@ -301,7 +303,7 @@ def main(argv: list[str], workspace: Path) -> int:
                          "outside the quiet lock, and the graph has no coverage target")
     if command in floor.FLOORED:
         worktrees.sweep(workspace)
-        floor.hold(command)
+        floor.hold(command, workspace)
         contents.trim_if_due()
     dev_config_link(workspace)
     if command not in NO_BUNDLES:

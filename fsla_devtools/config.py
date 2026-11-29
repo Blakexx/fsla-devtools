@@ -60,8 +60,10 @@ MACHINE: dict[str, dict[str, Key]] = {
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
                            "(`bazel/`), the bundles by content and the commits they are built from (`bundles/`), the "
-                           "results index (`results/`), the machine's execution platforms' repository the front door "
-                           "writes (`platforms/`, fsla_devtools.graph.platforms); wipeable"),
+                           "fsla-devtools commits the repositories pin, each checked out once for its front door "
+                           "(`devtools/`, bazel/bazel), the results index (`results/`), the machine's execution "
+                           "platforms' repository the front door writes (`platforms/`, fsla_devtools.graph.platforms); "
+                           "wipeable"),
         #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
@@ -109,8 +111,9 @@ MACHINE: dict[str, dict[str, Key]] = {
                      "directory on PATH"),
         #: THE MACHINE'S DISK (fsla_devtools.disk): a cap on live worktrees, and a free-space floor under every build
         "repositories": Key("paths?", None, "the main checkouts of the machine's FSLA repositories, whose linked "
-                            "worktrees the worktree cap counts together; null: every git checkout beside fsla-devtools' "
-                            "own main checkout whose `origin` is an FSLA repository (fsla_devtools.disk.worktrees.NAMES)"),
+                            "worktrees the worktree cap counts together; null: every git checkout beside the main checkout "
+                            "of the workspace the front door runs for whose `origin` is an FSLA repository "
+                            "(fsla_devtools.disk.worktrees.NAMES)"),
         "worktree_cap": Key("int", 16, "the live linked worktrees the machine holds across `repositories`: creating one "
                             "past it is refused, naming the clean, merged ones to remove"),
         "bazel_output_roots": Key("paths?", None, "the Bazel output user roots the machine's checkouts build under, where "

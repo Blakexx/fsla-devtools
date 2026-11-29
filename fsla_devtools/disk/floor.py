@@ -77,9 +77,11 @@ def refusal(command: str, readings: list[tuple[Path, str, int]], floor_gb: int, 
     return "\n".join(lines)
 
 
-def hold(command: str, free: Callable[[Path], int] = _free, ismount: Callable[[Path], bool] = os.path.ismount) -> None:
+def hold(command: str, workspace: Path | None = None, free: Callable[[Path], int] = _free,
+         ismount: Callable[[Path], bool] = os.path.ismount) -> None:
     """Refuse `command` (SystemExit) while a watched filesystem is under the floor, unless `DISK_FLOOR_OVERRIDE` says
-    why; returns when every one keeps the floor."""
+    why; returns when every one keeps the floor. The refusal names the worktrees of the machine's repositories as the
+    front door's `workspace` places them (fsla_devtools.disk.worktrees.repositories)."""
     floor_gb = config.machine("host.free_floor_gb")
     readings = [(path, label, free(path)) for path, label in watched(ismount)]
     if all(f >= floor_gb * GIB for _p, _l, f in readings):
@@ -89,6 +91,6 @@ def hold(command: str, free: Callable[[Path], int] = _free, ismount: Callable[[P
     if why:
         print(f"free-space floor ({floor_gb} GiB) overridden ({why}): {short}", file=sys.stderr)
         return
-    removable = [t for t in worktrees.census() if t.removable]
+    removable = [t for t in worktrees.census(workspace) if t.removable]
     freed = sum(worktrees.disk_bytes([t.path, *worktrees.output_bases(t.path)]) for t in removable)
     raise SystemExit(refusal(command, readings, floor_gb, removable, freed))

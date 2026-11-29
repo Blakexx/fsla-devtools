@@ -143,6 +143,22 @@ class Cap(Machine):
         (beside / "notes").mkdir()
         self.assertEqual([p.name for p in worktrees.discover(beside)], ["fsla-bench", "fsla-standalone"])
 
+    def test_unnamed_the_repositories_are_found_beside_the_front_door_s_workspace_not_the_devtools_it_runs(self):
+        """A front door runs fsla-devtools from its pinned commit's checkout under the build cache (bazel/bazel), which
+        is beside no repository: the workspace's main checkout -- a linked worktree's too -- places them."""
+        self.host({"repositories": None})
+        beside = self.root / "beside"
+        beside.mkdir()
+        for folder, url in (("fsla-standalone", "https://example.org/owner/fsla.git"),
+                            ("fsla-bench", "https://example.org/owner/fsla-bench.git")):
+            git(self.repo(f"beside/{folder}"), "remote", "add", "origin", url)
+        tree = self.worktree(beside / "fsla-bench", "bench-tree")
+        for workspace in (beside / "fsla-standalone", tree):
+            self.assertEqual([p.name for p in worktrees.repositories(workspace)], ["fsla-bench", "fsla-standalone"])
+            self.assertEqual([t.path for t in worktrees.census(workspace)], [tree])
+        made = worktrees.add(tree, self.root / "worktrees" / "made", "master", branch="made")
+        self.assertEqual({t.path for t in worktrees.census(beside / "fsla-bench")}, {tree, made})
+
 
 class Remove(Machine):
     def setUp(self):

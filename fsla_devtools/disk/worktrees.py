@@ -41,7 +41,8 @@ from fsla_devtools import config
 #: THE FSLA REPOSITORIES, by the name their `origin` ends in: the checkouts the cap counts when `host.repositories` is
 #: null (a checkout's folder may have any name; its remote names the repository)
 NAMES = ("fsla", "fsla-devtools", "warpline", "fsla-results", "fsla-bench")
-#: the fsla-devtools checkout this module runs from, beside whose main checkout the repositories are found
+#: the fsla-devtools checkout this module runs from, beside whose main checkout the repositories are found for a caller
+#: that names no workspace
 CHECKOUT = Path(__file__).resolve().parents[2]
 #: the file Bazel writes in an output base, naming the workspace it belongs to
 MARKER = "DO_NOT_BUILD_HERE"
@@ -79,12 +80,15 @@ def discover(beside: Path) -> list[Path]:
     return found
 
 
-def repositories() -> list[Path]:
-    """The machine's repositories: `host.repositories`, else those beside fsla-devtools' main checkout."""
+def repositories(workspace: Path | None = None) -> list[Path]:
+    """The machine's repositories: `host.repositories`, else those beside the main checkout of `workspace` -- the
+    checkout the front door runs for -- or, for a caller that names none, of the fsla-devtools checkout this module runs
+    from. A repository's front door runs fsla-devtools from its pinned commit's checkout under the build cache
+    (bazel/bazel), which is beside no repository, so the workspace is what places them."""
     configured = config.machine("host.repositories")
     if configured is not None:
         return [Path(p) for p in configured]
-    main = main_checkout(CHECKOUT)
+    main = main_checkout(workspace or CHECKOUT)
     return discover(main.parent) if main else []
 
 
@@ -145,9 +149,9 @@ def linked(repository: Path) -> list[Worktree]:
     return trees
 
 
-def census() -> list[Worktree]:
-    """Every live linked worktree of the machine's repositories, oldest first."""
-    return sorted((t for repository in repositories() for t in linked(repository)), key=lambda t: t.touched)
+def census(workspace: Path | None = None) -> list[Worktree]:
+    """Every live linked worktree of the machine's repositories (`repositories(workspace)`), oldest first."""
+    return sorted((t for repository in repositories(workspace) for t in linked(repository)), key=lambda t: t.touched)
 
 
 def output_roots() -> list[Path]:
@@ -277,7 +281,7 @@ def sweep(workspace: Path, *, now: float | None = None, occupied: Callable[[Path
 
     now = time.time() if now is None else now
     removed = []
-    for repository in repositories():
+    for repository in repositories(workspace):
         candidates = [t for t in linked(repository) if own_commits(t.path)]
         if not candidates:
             continue
@@ -310,12 +314,12 @@ def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> 
     repository = main_checkout(workspace)
     if repository is None:
         raise SystemExit(f"refusing: {workspace} is not a git checkout")
-    known = {p.resolve() for p in repositories()}
+    known = {p.resolve() for p in repositories(workspace)}
     if repository.resolve() not in known:
         raise SystemExit(f"refusing: {repository} is not one of the machine's repositories, whose worktrees the cap "
                          f"counts ({sorted(map(str, known))}); host.repositories names it")
     with host.file_lock("worktrees", label=f"worktree add {path}"):
-        live = census()
+        live = census(workspace)
         cap = config.machine("host.worktree_cap")
         if len(live) >= cap:
             raise SystemExit(cap_refusal(live, cap))
@@ -389,7 +393,7 @@ def main(argv: list[str], workspace: Path) -> int:
     p.add_argument("--force", action="store_true", help="remove a dirty or unmerged worktree, named by its path")
     a = ap.parse_args(argv)
     if a.action == "list":
-        live = census()
+        live = census(workspace)
         for tree in live:
             print(describe(tree))
         print(f"{len(live)} live linked worktrees, cap {config.machine('host.worktree_cap')} (host.worktree_cap); "
