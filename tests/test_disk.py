@@ -210,6 +210,138 @@ class Remove(Machine):
         self.assertIn("1 live linked worktrees, cap 3", out.getvalue())
 
 
+class Sweep(Machine):
+    """The sweep removes a landed worktree and nothing else: a commit of its own, all in `origin`'s default branch, clean,
+    unoccupied -- never a fresh worktree at master (the one another agent removed as "merged")."""
+
+    def setUp(self):
+        super().setUp()
+        self.expunged = []
+        self.origin = self.root / "origin.git"
+        git(self.root, "init", "-q", "--bare", "-b", "master", str(self.origin))
+        git(self.a, "remote", "add", "origin", str(self.origin))
+        git(self.a, "push", "-q", "origin", "master")
+        git(self.a, "fetch", "-q", "origin")
+        git(self.a, "branch", "-q", "--set-upstream-to=origin/master", "master")
+
+    def made(self, name: str, commit: bool = True) -> Path:
+        tree = worktrees.add(self.a, self.root / "worktrees" / name, "master", branch=name)
+        if commit:
+            (tree / name).write_text(name)
+            git(tree, "add", "-A")
+            git(tree, "commit", "-q", "-m", name)
+        return tree
+
+    def land(self, tree: Path) -> None:
+        """Push the worktree's commits to the default branch the way an agent does, then the tracking ref moves."""
+        git(tree, "fetch", "-q", str(self.origin), "master")
+        git(tree, "rebase", "-q", "FETCH_HEAD")
+        git(tree, "push", "-q", str(self.origin), "HEAD:master")
+
+    def sweep(self, workspace=None, **kw):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            gone = worktrees.sweep(workspace or self.a, occupied=kw.pop("occupied", lambda p: False),
+                                   expunge=self.fake_expunge, now=kw.pop("now", None), **kw)
+        return gone, out.getvalue()
+
+    def test_a_worktree_with_a_commit_all_in_origin_s_default_branch_is_removed_with_its_output_base(self):
+        tree = self.made("done")
+        base = self.output_base(tree, "ob-done")
+        self.land(tree)
+        gone, text = self.sweep()
+        self.assertEqual(gone, [tree])
+        self.assertFalse(tree.exists())
+        self.assertFalse(base.exists())
+        self.assertEqual(self.expunged, [tree])
+        self.assertIn(f"removed {tree}", text)
+
+    def test_a_fresh_worktree_at_master_is_never_removed_though_it_is_merged(self):
+        fresh = self.made("fresh", commit=False)
+        self.assertTrue(next(t for t in worktrees.census() if t.path == fresh).merged)
+        self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(fresh.is_dir())
+
+    def test_a_worktree_with_a_commit_not_pushed_is_kept(self):
+        tree = self.made("ahead")
+        self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(tree.is_dir())
+
+    def test_a_worktree_with_a_further_unpushed_commit_is_kept(self):
+        tree = self.made("more")
+        self.land(tree)
+        (tree / "later").write_text("x")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "later")
+        self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(tree.is_dir())
+
+    def test_a_landed_worktree_with_uncommitted_changes_or_untracked_files_is_kept(self):
+        tree = self.made("dirty")
+        self.land(tree)
+        (tree / "dirty").write_text("changed")
+        untracked = self.made("untracked")
+        self.land(untracked)
+        (untracked / "new").write_text("n")
+        self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(tree.is_dir() and untracked.is_dir())
+
+    def test_a_landed_worktree_a_process_works_in_is_kept(self):
+        tree = self.made("busy")
+        self.land(tree)
+        self.assertEqual(self.sweep(occupied=lambda p: True)[0], [])
+        self.assertTrue(tree.is_dir())
+
+    def test_the_checkout_the_front_door_runs_in_is_kept(self):
+        tree = self.made("here")
+        self.land(tree)
+        self.assertEqual(self.sweep(workspace=tree)[0], [])
+
+    def test_a_worktree_with_no_recorded_base_is_kept(self):
+        tree = self.root / "worktrees" / "plain"
+        git(self.a, "worktree", "add", "-q", "-b", "plain", str(tree), "master")
+        (tree / "f").write_text("f")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "f")
+        self.land(tree)
+        self.assertIsNone(worktrees.own_commits(tree))
+        self.assertEqual(self.sweep()[0], [])
+
+    def test_a_worktree_reset_to_its_base_has_no_commit_of_its_own_and_is_kept(self):
+        tree = self.made("reset")
+        self.land(tree)
+        git(tree, "reset", "-q", "--hard", "master~0")
+        git(tree, "reset", "-q", "--hard", git(self.a, "rev-list", "--max-parents=0", "HEAD"))
+        self.assertEqual(worktrees.own_commits(tree), 0)
+        self.assertEqual(self.sweep()[0], [])
+
+    def test_the_sweep_fetches_at_most_once_in_a_few_minutes(self):
+        tree = self.made("late")
+        git(tree, "push", "-q", str(self.origin), "HEAD:master")
+        #: origin has the commit, the repository's remote-tracking ref does not until a fetch
+        self.assertEqual(self.sweep(now=1_000_000.0)[0], [tree])
+        again = self.made("again")
+        self.land(again)
+        self.assertEqual(self.sweep(now=1_000_000.0 + worktrees.FETCH_EVERY - 1)[0], [], "no fetch inside the interval")
+        self.assertEqual(self.sweep(now=1_000_000.0 + worktrees.FETCH_EVERY + 1)[0], [again])
+
+    def test_a_sweep_with_nothing_landed_prints_nothing(self):
+        self.made("quiet")
+        self.assertEqual(self.sweep(), ([], ""))
+
+    def test_a_removal_that_refuses_is_reported_and_does_not_stop_the_sweep(self):
+        stuck, fine = self.made("stuck"), self.made("fine")
+        self.land(fine)
+        self.output_base(stuck, "ob-stuck")
+        self.land(stuck)
+        keep = lambda w: None  # an expunge that leaves the base: the removal refuses  # noqa: E731
+        out = io.StringIO()
+        with redirect_stdout(out):
+            gone = worktrees.sweep(self.a, occupied=lambda p: False, expunge=keep, now=None)
+        self.assertEqual(gone, [fine])
+        self.assertIn(f"landed worktree {stuck} left", out.getvalue())
+
+
 class Floor(Machine):
     def readings(self, **free_gb: float):
         by_path = {Path(p): int(g * GIB) for p, g in free_gb.items()}

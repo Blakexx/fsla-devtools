@@ -132,6 +132,8 @@ def machine_rc() -> Path:
         #: read by no graph since a compile's `--threads` became its architecture count; an older commit a `bundle` builds
         #: by its own pins still writes its flags from it, under this front door
         f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n"
+        #: an idle server exits sooner than Bazel's three hours (`host.server_idle_secs`)
+        + (f"startup --max_idle_secs={secs}\n" if (secs := config.machine('host.server_idle_secs')) is not None else "")
         #: the caches' bounds: the disk cache's size, the extracted repositories' age
         + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_max_gb'))
            is not None else "")
@@ -281,6 +283,7 @@ def main(argv: list[str], workspace: Path) -> int:
         raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's and would run "
                          "outside the quiet lock, and the graph has no coverage target")
     if command in floor.FLOORED:
+        worktrees.sweep(workspace)
         floor.hold(command)
         contents.trim_if_due()
     dev_config_link(workspace)

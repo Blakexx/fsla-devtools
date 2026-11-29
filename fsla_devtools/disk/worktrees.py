@@ -8,6 +8,13 @@ first -- and the command that removes one; and removing one expunges its output 
 it, which stops its server), then removes the checkout (`git worktree remove`). A removal refuses a worktree that is
 dirty or unmerged unless it is named with `--force`, and never removes a main checkout.
 
+A LANDED WORKTREE GOES BY ITSELF (`sweep`, run by the front door before a build, test or run): one with at least one
+commit of its own -- a commit past the base `add` recorded in its git directory (`fsla-base`) -- all of whose commits are
+now in `origin`'s default branch (fetched, at most once in `FETCH_EVERY` seconds), a clean tree, and no process with its
+working directory inside it (a Bazel client building there is one; its server is stopped by the expunge). A worktree with
+no commit of its own is never swept -- a fresh one at master looks merged before its first commit -- nor one with no
+recorded base (made by `git worktree add`), a dirty one, or one holding unpushed commits.
+
     bazel --worktree list                          # every linked worktree on the machine, its state, the cap
     bazel --worktree add <path> <commit> [-b BR]   # a worktree of this checkout's repository, under the cap
     bazel --worktree remove                        # THIS worktree (the checkout the command runs in)
@@ -20,6 +27,7 @@ through `add` and keeps its own set-up steps after (fsla's `bazel run //:worktre
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import os
 import subprocess
@@ -204,6 +212,96 @@ def cap_refusal(live: list[Worktree], cap: int) -> str:
     return "\n".join(lines)
 
 
+#: THE BASE: the file in a worktree's git directory naming the commit `add` checked it out at, the line under which its own
+#: commits begin
+BASE = "fsla-base"
+#: the stamp in a repository's git directory whose mtime is the last fetch the sweep made, and how long one stands
+FETCH_STAMP = "fsla-landed-fetch"
+FETCH_EVERY = 300
+
+
+def own_commits(path: Path) -> int | None:
+    """The commits `path`'s HEAD holds past its recorded base; None where `add` recorded none (the worktree's own commits
+    are then unknown, and it is never swept)."""
+    gitdir = _out(path, "rev-parse", "--absolute-git-dir")
+    base = (Path(gitdir) / BASE) if gitdir else None
+    if base is None or not base.is_file():
+        return None
+    count = _out(path, "rev-list", "--count", "HEAD", "--not", base.read_text().strip())
+    return int(count) if count is not None else None
+
+
+def occupied(path: Path) -> bool:
+    """Whether a process has its working directory in `path` (`/proc/<pid>/cwd`); a process we cannot read is not one."""
+    inside = path.resolve()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            cwd = Path(os.readlink(proc / "cwd"))
+        except OSError:
+            continue
+        if cwd == inside or inside in cwd.parents:
+            return True
+    return False
+
+
+def landed(tree: Worktree, remote_refs: list[str]) -> bool:
+    """Whether the worktree is done: a commit of its own, all its commits in `origin`'s default branch, a clean tree."""
+    own = own_commits(tree.path)
+    return bool(own) and tree.clean and not tree.locked and any(
+        _git(tree.path, "merge-base", "--is-ancestor", tree.head, ref).returncode == 0 for ref in remote_refs)
+
+
+def _fetch(repository: Path, now: float) -> None:
+    """`git fetch origin`, at most once in `FETCH_EVERY` seconds; a failed fetch (offline) leaves the refs as they were,
+    which can only make fewer worktrees landed."""
+    common = _out(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return
+    stamp = Path(common) / FETCH_STAMP
+    try:
+        if now - stamp.stat().st_mtime < FETCH_EVERY:
+            return
+    except OSError:
+        pass
+    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+        subprocess.run(["git", "-C", str(repository), "fetch", "--quiet", "origin"], capture_output=True, timeout=60)
+    stamp.touch()
+    os.utime(stamp, (now, now))
+
+
+def sweep(workspace: Path, *, now: float | None = None, occupied: Callable[[Path], bool] = occupied,
+          expunge: Callable[[Path], None] | None = None) -> list[Path]:
+    """Remove every landed worktree (`landed`), through `remove` with its output base, printing each; the checkout the
+    front door runs in and any occupied one are left. Returns the paths removed. Holds the machine's `worktrees` lock."""
+    from fsla_devtools.locks import host
+
+    now = time.time() if now is None else now
+    removed = []
+    for repository in repositories():
+        candidates = [t for t in linked(repository) if own_commits(t.path)]
+        if not candidates:
+            continue
+        _fetch(repository, now)
+        remote_refs = [r for r in default_branches(repository) if r.startswith("refs/remotes/")]
+        for tree in candidates:
+            tree = linked_state(tree, remote_refs)
+            if tree.path.resolve() == workspace.resolve() or not landed(tree, remote_refs) or occupied(tree.path):
+                continue
+            with host.file_lock("worktrees", label=f"worktree sweep {tree.path}"):
+                try:
+                    remove(tree.path, **({"expunge": expunge} if expunge else {}))
+                    removed.append(tree.path)
+                except (SystemExit, subprocess.CalledProcessError) as why:
+                    print(f"landed worktree {tree.path} left: {why}")
+    return removed
+
+
+def linked_state(tree: Worktree, remote_refs: list[str]) -> Worktree:
+    """`tree` read again: the sweep's decision reads its state after the fetch."""
+    return _state(tree.path, tree.repository, _out(tree.path, "rev-parse", "HEAD") or tree.head, tree.branch, tree.locked,
+                  remote_refs)
+
+
 def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> Path:
     """A linked worktree of `workspace`'s repository at `path`, checked out at `commit` (on a new `branch`, or detached),
     refused past the cap; the census and the add hold the machine's `worktrees` lock, so two adds never both pass."""
@@ -223,6 +321,10 @@ def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> 
             raise SystemExit(cap_refusal(live, cap))
         subprocess.run(["git", "-C", str(repository), "worktree", "add", *(["-b", branch] if branch else []),
                         str(path), commit], check=True)
+        gitdir = _out(path, "rev-parse", "--absolute-git-dir")
+        head = _out(path, "rev-parse", "HEAD")
+        if gitdir and head:
+            (Path(gitdir) / BASE).write_text(head + "\n")
     return path
 
 

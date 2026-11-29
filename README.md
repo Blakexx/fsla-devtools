@@ -649,6 +649,12 @@ through `add` and keeps its own set-up steps after (fsla's `bazel run //:worktre
 writing an index (`--no-optional-locks`), and an add holds the machine's `worktrees` file lock, so two adds never both
 pass the cap.
 
+**Landed worktrees go by themselves.** Before a build, test or run the front door sweeps: a worktree `add` made, with at
+least one commit of its own (past the base `add` recorded in its git directory), all of whose commits are in
+`origin`'s default branch (fetched, at most once in five minutes), a clean tree and no process working inside it, is
+removed through the same path with its output base, and each removal is printed. A fresh worktree with no commit of its
+own is never removed, nor one with unpushed commits, changes, or no recorded base (made by `git worktree add`).
+
 **The free-space floor.** A `build`, `test` or `run` is refused before Bazel starts while a watched filesystem has less
 free than `host.free_floor_gb` (30 GiB): `host.watched_filesystems`, or by default the root and, under WSL, the Windows
 drive WSL's virtual disk lives on -- the mount that holds `host.windows_system32`. The refusal names each filesystem, its
@@ -672,7 +678,7 @@ Null `host.downloads_max_age_days` trims nothing.
 `host.disk_cache_max_gb` (15 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
 idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
-28 GB without it). Null leaves either unbounded.
+28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (1200, `startup --max_idle_secs`; null leaves Bazel's three hours).
 
 **The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
 (`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's

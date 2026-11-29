@@ -65,6 +65,9 @@ MACHINE: dict[str, dict[str, Key]] = {
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
                                  "null: unbounded"),
+        "server_idle_secs": Key("int?", 1200, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
+                                "machine's rc (Bazel's own default is three hours, each idle server holding gigabytes); "
+                                "null: Bazel's default"),
         "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
                                           "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
                                           "(each move of a module's pin extracts its toolkits again); null: never"),
