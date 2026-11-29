@@ -10,8 +10,10 @@ before it cannot serve it:
 - `local`, this machine's device (`host.devices`: its architecture from the compute capability; `gpu_exclusive`, since
   the GPU lock admits one exclusive holder; never the counters or the clock lock, which here an action takes itself);
 - each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
-  executor's resources) -- only while `host.remote_executor` names the executor, since with none Bazel would run its
-  test on this machine's device;
+  executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
+  Bazel would run its test on this machine's device; a platform a router's provider serves also carries the router's
+  routing properties (its architecture and grants: `fsla_devtools.graph.router.routing_properties`), by which the
+  router routes its actions to the provider's boxes;
 - the `unmatched` platforms last, one an architecture with every grant, whose backend fails the analysis of a test
   that resolved onto it, naming its needs and this machine's platforms: Bazel's own failure names neither.
 
@@ -32,6 +34,9 @@ from fsla_devtools.graph import devices
 #: architecture, the capabilities a platform may grant, and the backend kinds a dev config may name
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
 GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive")
+#: the router's routing property of a platform's architecture (`fsla_devtools.graph.router.ARCH_PROPERTY`): it and the
+#: grants' names are no entry's own exec properties
+ROUTING_ARCH = "gpu_arch"
 BACKENDS = ("executor",)
 #: a `host.gpu_platforms` entry's keys: the required ones, then the optional ones
 REQUIRED = ("name", "arch", "backend")
@@ -76,6 +81,9 @@ def invalid(value: object) -> str | None:
         if not isinstance(props, dict) or not all(isinstance(k, str) and "=" not in k and isinstance(v, str)
                                                   for k, v in props.items()):
             return f"{name}: exec_properties is an object of strings, got {props!r}"
+        reserved = sorted(set(props) & {ROUTING_ARCH, *GRANTS})
+        if reserved:
+            return f"{name}: exec_properties {reserved} are the router's routing properties, written from arch and grants"
     if len(set(names)) != len(names):
         return f"the names are distinct, got {names}"
     return None
@@ -95,12 +103,20 @@ def local(found: list[dict]) -> dict:
 
 def remote() -> list[dict]:
     """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
-    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`)."""
+    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), a router's provider's with its
+    routing properties."""
     from fsla_devtools.graph import router
 
     if not router.executor():
         return []
-    return [{"grants": [], "exec_properties": {}} | entry for entry in config.machine("host.gpu_platforms") or []]
+    routed = router.provider_platforms()
+    out = []
+    for entry in config.machine("host.gpu_platforms") or []:
+        p = {"grants": [], "exec_properties": {}} | entry
+        if p["name"] in routed:
+            p["exec_properties"] = {**p["exec_properties"], **router.routing_properties(p)}
+        out.append(p)
+    return out
 
 
 def described(own: dict, remotes: list[dict]) -> str:

@@ -89,10 +89,10 @@ MACHINE: dict[str, dict[str, Key]] = {
         "router": Key("router?", None, "the router's tiers and executors under `remote` \"router\" "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"path\", \"size_gb\"}..., "
                       "{\"buildbuddy\": {\"key_file\"}}], \"executors\": [{\"buildbuddy\": {\"key_file\"}, "
-                      "\"platforms\": [...]}, {\"nebius\": {\"key_file\", \"image\", \"policy\"}, "
-                      "\"platforms\": [...]}], \"port\"}: the cache tiers fastest first, BuildBuddy's last; each "
-                      "executor with the execution platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` "
-                      "name)"),
+                      "\"platforms\": [...]}, {\"nebius\": {\"key_file\", ...}, \"platforms\": [...]}], "
+                      "\"port\"}: the cache tiers fastest first, BuildBuddy's last; each executor with the execution "
+                      "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform: "
+                      "BuildBuddy the default, each provider's platforms to its boxes"),
         "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
                                    "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
                                    "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "
@@ -119,8 +119,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                              "execution platform: {\"name\", \"arch\" (sm_86, sm_90a or sm_100a), \"backend\" "
                              "(\"executor\"), \"grants\" (of gpu_counters, gpu_clock_lock, gpu_exclusive), "
                              "\"exec_properties\" (the pool's: e.g. Pool, container-image, resources:gpu_share)}, "
-                             "registered while `remote_executor` names the executor. Null or []: this machine's own "
-                             "platform alone"),
+                             "registered while Bazel has an executor (`remote_executor`, or the router's). Null or "
+                             "[]: this machine's own platform alone"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),

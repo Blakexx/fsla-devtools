@@ -775,8 +775,9 @@ compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote obj
 
 ## <a id="the-router"></a>The router
 
-The router is NativeLink (`pins/nativelink_pin.json`: the official static Linux x86_64 release, by its digest, installed
-under `host.tools_dir` by `fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
+The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `Blakexx/nativelink`
+v1.9.0-fsla.1, upstream v1.9.0 plus the `platform_router` scheduler, by its digest, installed under `host.tools_dir` by
+`fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
 (`fsla_devtools.graph.router`). Under `host.remote` `"router"` the front door, before any command that may reach a
 remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 
@@ -798,16 +799,27 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 | key | what it is |
 |---|---|
 | `cache` | the tiers, fastest first: `{"path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"buildbuddy": {"key_file"}}` last, BuildBuddy's cache, written through. The slowest local tier also holds the AC's 1 GiB |
-| `executors` | the upstreams the router forwards actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name; none served twice): `{"buildbuddy": {"key_file"}, "platforms": ["host"]}`, `{"nebius": {"key_file", "image", "policy"}, "platforms": ["h100"]}`. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
+| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name; none served twice): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, and any provider's, `{"nebius": {"key_file", ...its settings}, "platforms": ["h100"]}`, which never serves `"host"`. With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 
 **The stores** (the router test, NativeLink v1.9.0): the CAS is the local tiers fastest first, then BuildBuddy's CAS
 written through; the AC a local tier over a completeness check of BuildBuddy's AC (a bare grpc AC store answers no
-size, so it fills no faster tier); the scheduler forwards to the executor with the key header of Bazel's own request.
-**The seam:** NativeLink maps an instance to one scheduler and routes no action between upstreams by its platform, so
-the router serves one executor, BuildBuddy. An executors list of two, or a Nebius entry, is refused (`router.served`)
-until Blake rules how routing is done: an upstream NativeLink patch, a routing proxy of our own, or the boxes as
-BuildBuddy self-hosted pools behind BuildBuddy's scheduler.
+size, so it fills no faster tier); the BuildBuddy scheduler forwards with the key header of Bazel's own request.
+
+**The routes** (Blake, 2026-11-29: a platform-routing scheduler in our own NativeLink fork): the instance's scheduler is
+the fork's `platform_router`, which sends each action by its platform properties to a named child scheduler
+(`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes, so the host platform's (the
+CPU work) and a GPU platform the BuildBuddy entry serves as a pool. Each provider entry gets a simple scheduler whose
+workers are its boxes, and their server on `127.0.0.1:<port + 10 + i>` (`i` the entry's index among the providers),
+which a box's worker dials through the tunnel its provider opens: the worker API, and the router's own copy (its local
+tiers, `LOCAL_CAS`, and the AC's local tier, `LOCAL_AC`) as the box's CAS and AC. A box reads the inputs Bazel uploaded
+from there and writes its outputs and results there, none of it written through to BuildBuddy; Bazel reads them from
+the CAS and AC, whose fast tiers they are. A platform a provider serves carries the routing properties beside its own exec properties
+(`router.routing_properties`, written by `fsla_devtools.graph.platforms`): `gpu_arch` = its architecture and each grant
+it declares `= granted`. Its route matches all of them but the consumable resources (`resources:*`, the simple
+scheduler's minimum properties, against the box's capacity); a box's worker declares the same (`router.worker_properties`).
+A route that would take another provider's platform's actions (the same properties, or a subset of the other's) is
+refused; two platforms of one provider may differ by their resources alone (a shared and an exclusive one).
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -819,12 +831,13 @@ directory, which Bazel runs at a request and which answers with the key file's k
 router's BuildBuddy executor key, which NativeLink forwards on Execute: its grpc scheduler holds no header of its own)
 and BuildBuddy's host (`host.buildbuddy_key_file`, the direct path). The machine check (fsla's `bazel run //:check`,
 `router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
-existence and mode, never its bytes -- an executor past the seam, a platform this machine does not declare, the release.
+existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
+machine does not declare, the release.
 
 **The samples** (`samples/dev-config/`): `local/host.json` is the default path, `"remote": "local"`, nothing else to
 set. `router/host.json` is the router: an SSD tier (20 GiB) and the big disk's (100 GiB) before BuildBuddy's; the
 BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform (`host.gpu_platforms`), its key
-file the provider's own config's, which the router refuses until the seam is ruled -- delete it to run today.
+file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler.
 
 ## <a id="gpu-routing"></a>GPU routing: execution platforms
 
@@ -849,7 +862,7 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
 | `local` | `host.devices` | this machine's device: the architecture of its compute capability, `gpu_exclusive` (the GPU lock), backend `local`; no exec properties, which would key every action on it |
-| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}` |
+| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`; one a router's provider serves also carries the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself |
 | `unmatched_<arch>` | always last | every grant, backend `unmatched`: a test resolved onto one fails its analysis naming its needs, this machine's platforms and the key that adds one (Bazel's own failure names neither) |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)

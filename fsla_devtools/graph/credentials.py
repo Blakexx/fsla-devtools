@@ -6,9 +6,10 @@ names this checkout and the dev config's directory, never a key. Bazel runs it a
 reading the key file then -- so no key is in an rc, a command line, the process list or a log.
 
 The scopes:
-- `localhost`, under the router (`fsla_devtools.graph.router`) where it forwards to BuildBuddy: the executor entry's
-  `key_file`. NativeLink's grpc scheduler holds no header of its own, so Bazel's Execute carries the key and NativeLink
-  forwards it (`forward_headers`); the stores' key reaches NativeLink by the router's pipe, not here.
+- `localhost`, under the router (`fsla_devtools.graph.router`) where it routes to BuildBuddy: the BuildBuddy executor
+  entry's `key_file` (a provider's boxes need none: their workers dial the router). NativeLink's grpc scheduler
+  holds no header of its own, so Bazel's Execute carries the key and NativeLink forwards it (`forward_headers`); the
+  stores' key reaches NativeLink by the router's pipe, not here.
 - BuildBuddy's host, where `host.buildbuddy_key_file` is set: the direct path (`host.remote_executor` on BuildBuddy)
   and a user rc's BuildBuddy cache, so a user rc's key line can go.
 """
@@ -35,9 +36,9 @@ def scopes() -> dict[str, str]:
     if direct:
         out[urlparse(router.BUILDBUDDY).hostname] = direct
     settings = router.settings()
-    forwarded = router.served(settings) if settings else None
-    if forwarded and forwarded[0] == "buildbuddy":
-        out[LOCALHOST] = forwarded[1]["key_file"]
+    bb = router.buildbuddy(settings) if settings else None
+    if bb:
+        out[LOCALHOST] = bb["key_file"]
     return out
 
 
