@@ -246,7 +246,10 @@ stops nothing else. A tool that fails, or exits 0 without its JSON, fails. Witho
 and no machine's home. ON THE DEVICE (`instrument(needs = [...], timeout_s = ...)`) it is a [device
 action](#device-actions), routed by its needs as a device test is, its JSON a build output keyed on the platform it ran
 on: the tool sees the device through its platform's backend (its environment and dev config), never through an identity
-file of this machine's devices.
+file of this machine's devices. A device tool whose JIT compiles C (Triton builds its driver when a kernel first runs)
+names the interpreter's headers (`python_headers`) and is handed the graph's compiler (`CC`) and their directory
+(`CPATH`) as a device test is (`device.bzl`'s `device_jit`, one body for both); every tool keeps its JIT cache in its own
+scratch (`TRITON_CACHE_DIR`).
 
 **A BUILD OUTPUT'S RECORD** (`results_store`): `src` (any target's files, or an instrument), its `workspace` (its samples
 are stored at the store target's own label), and `inputs` (what the output depends on beyond an instrument's own). The build writes `<name>.record.json`: the source's

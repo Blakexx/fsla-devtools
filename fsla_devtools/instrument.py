@@ -12,7 +12,11 @@ JSON, fails. The rule's action runs it for an instrument without a device, its o
 the device runs in the run phase of the store target that records it (`fsla_devtools.record`), since a build phase holds
 the quiet lock and the GPU taken under it deadlocks against a measurement, which takes the GPU first. An instrument
 without a device sees none, and no machine's dev config reaches it (its home is the tree's own); a device instrument
-runs in the run's environment and takes the machine's locks itself.
+runs in the run's environment and takes the machine's locks itself. Every tool keeps its JIT cache in its own scratch
+(`TRITON_CACHE_DIR`), and a device tool whose rule names the interpreter's headers is handed the graph's compiler
+(`--cc`, its `CC`) and their directory (`--python-include`, its `CPATH`), as a device test is (`bazel/private/build/
+device.bzl`'s `device_jit`): Triton compiles its driver's C when a kernel first runs, and the machine's compiler on
+`PATH` finds no `Python.h` of the pinned interpreter.
 """
 from __future__ import annotations
 
@@ -38,8 +42,10 @@ def lay_out(files: list[tuple[str, str]], tree: Path) -> None:
         shutil.copymode(source, dest)
 
 
-def run(files: list[tuple[str, str]], tool: str, args: list[str], out: Path, *, python: str, device: bool) -> dict:
-    """The tool run over `files` in a fresh tree, its JSON written to `out` and returned."""
+def run(files: list[tuple[str, str]], tool: str, args: list[str], out: Path, *, python: str, device: bool,
+        cc: str | None = None, python_include: str | None = None) -> dict:
+    """The tool run over `files` in a fresh tree, its JSON written to `out` and returned; `cc` and `python_include` (paths
+    from the action's directory) its JIT's compiler and headers."""
     out = out.absolute()
     out.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="instrument-") as scratch:
@@ -47,7 +53,13 @@ def run(files: list[tuple[str, str]], tool: str, args: list[str], out: Path, *, 
         lay_out(files, tree)
         env = dict(os.environ) if device else {"HOME": str(Path(scratch) / "home"), "CUDA_VISIBLE_DEVICES": ""}
         env.update(PYTHONPATH=str(tree), PYTHONDONTWRITEBYTECODE="1",
-                   PATH=os.pathsep.join([str(Path(python).parent), "/usr/bin", "/bin"]))
+                   PATH=os.pathsep.join([str(Path(python).parent), "/usr/bin", "/bin"]),
+                   TRITON_CACHE_DIR=str(Path(scratch) / "triton-cache"))
+        #: absolute, since the tool runs in the tree, not the action's directory the paths are relative to
+        if cc:
+            env["CC"] = str(Path(cc).absolute())
+        if python_include:
+            env["CPATH"] = str(Path(python_include).absolute())
         done = subprocess.run([python, tool, *args, "--json", str(out)], cwd=tree, env=env, check=False)
     if done.returncode:
         raise SystemExit(f"instrument: {tool} exited {done.returncode}")
@@ -68,9 +80,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--tool", required=True, help="the tool's path in the tree")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--device", action="store_true", help="the tool sees the machine's devices")
+    ap.add_argument("--cc", help="the compiler the tool's JIT is handed (`CC`)")
+    ap.add_argument("--python-include", help="the directory of the interpreter's headers the JIT compiles against (`CPATH`)")
     ap.add_argument("args", nargs="*", help="the tool's arguments, after --")
     a = ap.parse_args(argv)
-    output = run(read_files(a.files), a.tool, a.args, a.out, python=sys.executable, device=a.device)
+    output = run(read_files(a.files), a.tool, a.args, a.out, python=sys.executable, device=a.device, cc=a.cc,
+                 python_include=a.python_include)
     if isinstance(output, dict) and REFUSED in output:
         print(f"instrument: {a.tool} refused: {output[REFUSED]}")
     return 0

@@ -16,6 +16,8 @@ platform's exec properties), read by an action after it, stored by a run target 
         my_rule(name = name, **(device_routing(name, needs, timeout_s) | kwargs))
 """
 
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(":gpu.bzl", "BACKEND", "needs_compatibility", "needs_constraints")
 
 #: the exec group a device action runs in
@@ -68,3 +70,24 @@ def device_backend(ctx):
         env["FSLA_DEV_CONFIG"] = info.config.dirname
         inputs.append(info.config)
     return struct(env = env, inputs = inputs, held = env.get(HELD) == "platform")
+
+def device_jit(ctx):
+    """A DEVICE PROGRAM'S JIT COMPILER, for a target that names the interpreter's headers (`python_headers`: Triton
+    compiles its driver's C when a kernel first runs, with the compiler it finds, against the interpreter's headers and
+    the driver's libcuda): the graph's own C toolchain's compiler (`cc`, the `CC` it is handed), the directory of the
+    pinned interpreter's `Python.h` (`include`, its `CPATH`: the environment's venv carries none) and every file of both
+    (`files`, the target's inputs) -- never a compiler on the machine's `PATH` or a header of the machine's Python. One
+    body for a device test (tier.bzl, by its runfiles path) and a device instrument (instrument.bzl, by its path in the
+    action); None where the target names no headers. The rule declares `python_headers` and the C toolchain
+    (`_cc_toolchain`, `use_cc_toolchain()`)."""
+    if not ctx.attr.python_headers:
+        return None
+    cc = find_cc_toolchain(ctx)
+    found = [f for f in cc.all_files.to_list() if f.path == cc.compiler_executable]
+    if len(found) != 1:
+        fail("%s: the C toolchain's compiler %s is not one of its files" % (ctx.label, cc.compiler_executable))
+    headers = ctx.attr.python_headers[CcInfo].compilation_context.headers
+    roots = {f.dirname: f for f in headers.to_list() if f.basename == "Python.h"}
+    if len(roots) != 1:
+        fail("%s: `python_headers` holds %d Python.h, not one" % (ctx.label, len(roots)))
+    return struct(cc = found[0], include = roots.values()[0], files = [cc.all_files, headers])

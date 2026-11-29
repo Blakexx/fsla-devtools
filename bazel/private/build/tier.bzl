@@ -8,9 +8,10 @@ checkout.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
+load(":device.bzl", "device_jit")
 load(":gpu.bzl", "BACKEND", "backend", "config_line", "device_environment", "needs_compatibility", "needs_constraints")
 
 _TIER = """\
@@ -66,22 +67,14 @@ def _runfiles_path(f):
 
 def _jit_env(ctx, carried):
     """The lines that give a device test that names the interpreter's headers (`python_headers`: a tier that JITs) the
-    graph's compiler (`CC`) and the headers (`CPATH`), their files joining `carried`; a tier that names none sees no
-    compiler (nothing of it compiles), and every tier keeps its own JIT cache."""
-    if not ctx.attr.python_headers:
+    graph's compiler (`CC`) and the headers (`CPATH`), their files joining `carried` (device.bzl's `device_jit`); a tier
+    that names none sees no compiler (nothing of it compiles), and every tier keeps its own JIT cache."""
+    jit = device_jit(ctx)
+    if not jit:
         return _JIT_CACHE
-    cc = find_cc_toolchain(ctx)
-    found = [f for f in cc.all_files.to_list() if f.path == cc.compiler_executable]
-    if len(found) != 1:
-        fail("%s: the C toolchain's compiler %s is not one of its files" % (ctx.label, cc.compiler_executable))
-    carried.append(cc.all_files)
-    lines = 'export CC="$TEST_SRCDIR/%s"\n' % _runfiles_path(found[0])
-    headers = ctx.attr.python_headers[CcInfo].compilation_context.headers
-    roots = {f.dirname: f for f in headers.to_list() if f.basename == "Python.h"}
-    if len(roots) != 1:
-        fail("%s: `python_headers` holds %d Python.h, not one" % (ctx.label, len(roots)))
-    carried.append(headers)
-    lines += 'export CPATH="$(dirname "$TEST_SRCDIR/%s")"\n' % _runfiles_path(roots.values()[0])
+    carried.extend(jit.files)
+    lines = 'export CC="$TEST_SRCDIR/%s"\n' % _runfiles_path(jit.cc)
+    lines += 'export CPATH="$(dirname "$TEST_SRCDIR/%s")"\n' % _runfiles_path(jit.include)
     return lines + _JIT_CACHE
 
 def _tier_impl(ctx):

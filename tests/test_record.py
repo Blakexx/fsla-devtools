@@ -38,7 +38,8 @@ if how == "count":
     sys.exit(0)
 out.write_text(json.dumps({"here": str(Path(__file__).resolve().parent), "data": Path("data.txt").read_text(),
                            "devices": os.environ.get("CUDA_VISIBLE_DEVICES"), "home": os.environ.get("HOME"),
-                           "marker": os.environ.get("RECORD_TEST_MARKER")}))
+                           "marker": os.environ.get("RECORD_TEST_MARKER"), "cc": os.environ.get("CC"),
+                           "cpath": os.environ.get("CPATH"), "jit_cache": os.environ.get("TRITON_CACHE_DIR")}))
 """
 
 
@@ -80,6 +81,24 @@ class InstrumentRun(Base):
         finally:
             del os.environ["RECORD_TEST_MARKER"]
         self.assertEqual(out["marker"], "seen")
+
+    def test_a_device_tool_is_handed_its_jits_compiler_and_headers_and_every_tool_its_own_jit_cache(self) -> None:
+        """Triton compiles its driver's C when a kernel first runs: a device tool gets the graph's compiler and the
+        interpreter's headers as absolute paths (it runs in the tree, not the action's directory), as a device test
+        does, and a JIT cache inside its own scratch, never the home's."""
+        here = Path.cwd()
+        os.chdir(self.dir)
+        try:
+            out = instrument.run(self.files, "tool.py", ["report"], self.dir / "out.json", python=sys.executable,
+                                 device=True, cc="toolchain/bin/clang", python_include="python/include/python3.11")
+        finally:
+            os.chdir(here)
+        self.assertEqual(out["cc"], str(self.dir / "toolchain/bin/clang"))
+        self.assertEqual(out["cpath"], str(self.dir / "python/include/python3.11"))
+        bare = self.run_tool("report")
+        for seen in (out, bare):
+            self.assertEqual(Path(seen["jit_cache"]).name, "triton-cache")
+            self.assertEqual(Path(seen["jit_cache"]).parent, Path(seen["here"]).parent)
 
     def test_a_refusal_is_the_output_and_a_crash_or_a_missing_json_fails(self) -> None:
         self.assertEqual(self.run_tool("refuse"), {"refused": "no such kernel"})

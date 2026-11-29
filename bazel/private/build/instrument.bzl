@@ -4,7 +4,9 @@ way its JSON is a build output, which a gate reads and a store target records.
 """
 
 load(":common.bzl", "VENV_ATTR", "environment", "label_owner", "repository_name")
-load(":device.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_routing")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load(":device.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_jit", "device_routing")
 
 InstrumentInfo = provider(
     doc = "An instrument: the tool, its arguments and the files it reads, and its output where a build makes it.",
@@ -30,9 +32,10 @@ def tree_path(f):
 def tree_entry(f):
     return [tree_path(f), f.path]
 
-def run_instrument(ctx, tool, args, files, placed, inputs, device = None):
+def run_instrument(ctx, tool, args, files, placed, inputs, device = None, jit = None):
     """An instrument's providers and the action that runs it -- a DEVICE ACTION where `device` is the platform's backend
-    (`device_backend`): in the `device` exec group, with its environment and config, the tool seeing the device."""
+    (`device_backend`): in the `device` exec group, with its environment and config, the tool seeing the device; `jit`
+    (device.bzl's `device_jit`) the compiler and headers a device tool's JIT is handed, as a device test's is."""
     name = ctx.label.name + ".json"
     #: the environment it runs on: its key is an input of the output
     env = environment(ctx)
@@ -52,6 +55,9 @@ def run_instrument(ctx, tool, args, files, placed, inputs, device = None):
     run.add("--out", output)
     if device:
         run.add("--device")
+    if jit:
+        run.add("--cc", jit.cc)
+        run.add("--python-include", jit.include.dirname)
     run.add("--")
     run.add_all(args)
     ctx.actions.run(
@@ -59,7 +65,7 @@ def run_instrument(ctx, tool, args, files, placed, inputs, device = None):
         executable = env.tool,
         arguments = [run],
         inputs = depset([files_list, env.key] + [f for _path, f in placed] + (device.inputs if device else []),
-                        transitive = [files]),
+                        transitive = [files] + (jit.files if jit else [])),
         outputs = [output],
         env = device.env if device else None,
         exec_group = DEVICE if device else None,
@@ -73,9 +79,10 @@ def run_instrument(ctx, tool, args, files, placed, inputs, device = None):
 def _instrument_impl(ctx):
     targets = [ctx.attr.tool] + ctx.attr.data
     args = [ctx.expand_location(a, targets) for a in ctx.attr.arguments]
+    device = hasattr(ctx.attr, "needs")
     return run_instrument(ctx, ctx.file.tool, args, depset([ctx.file.tool] + ctx.files.data), [],
                           [(label_owner(t.label), t.files) for t in targets],
-                          device_backend(ctx) if hasattr(ctx.attr, "needs") else None)
+                          device_backend(ctx) if device else None, device_jit(ctx) if device else None)
 
 _ATTRS = {
     "tool": attr.label(mandatory = True, allow_single_file = [".py"], doc = "the tool, run as `TOOL ARGS... --json " +
@@ -92,11 +99,19 @@ _DOC = ("A tool's JSON over the files it reads, a build output: an action, or on
 _instrument = rule(implementation = _instrument_impl, attrs = _ATTRS, doc = _DOC)
 
 #: AN INSTRUMENT ON THE DEVICE: the backend toolchain resolved in its `device` exec group, which runs its action; its
-#: needs the constraints that group's platform satisfies
+#: needs the constraints that group's platform satisfies; one whose tool JITs names the interpreter's headers
+#: (`python_headers`) and is handed the graph's compiler and them as a device test is (device.bzl's `device_jit`)
 _instrument_device = rule(
     implementation = _instrument_impl,
-    attrs = _ATTRS | {"needs": attr.string_list(doc = "what the tool needs of its platform (gpu.bzl's `NEEDS`)")},
+    attrs = _ATTRS | {
+        "needs": attr.string_list(doc = "what the tool needs of its platform (gpu.bzl's `NEEDS`)"),
+        "python_headers": attr.label(providers = [CcInfo], doc = "the pinned interpreter's headers (a `cc_library`), " +
+                                                                  "which a tool's JIT compiles against (`CPATH`), with " +
+                                                                  "the graph's C compiler (`CC`)"),
+        "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
+    },
     exec_groups = DEVICE_EXEC_GROUPS,
+    toolchains = use_cc_toolchain(),
     doc = _DOC,
 )
 
