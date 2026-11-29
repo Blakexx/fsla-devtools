@@ -67,3 +67,13 @@ def env_for(config_dir: Path) -> dict:
     env[config.POINTER] = str(config_dir)
     env["PYTHONPATH"] = str(ROOT)
     return env
+
+
+def locks_agent(case: unittest.TestCase) -> str:
+    """The directory of a host agent of the test's own, for the locks the code under test takes (its named file locks):
+    started once a test, stopped after it, so no test takes a lock of the machine's agent."""
+    found = getattr(case, "_locks_agent", None)
+    if found is None:
+        found = Agent(case, short_dir(case), clock="none")
+        case._locks_agent = found
+    return str(found.dir)

@@ -192,7 +192,7 @@ class Platforms(_Config):
 
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
         self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid",
-                  wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+                  wsl_lib="/usr/lib/wsl/lib")
         host, mounts = self._wsl()
         lines = platforms.rc_lines(self.root / "platforms", host, mounts)
         registered = next(line for line in lines if "--extra_execution_platforms=" in line).split("=", 1)[1].split(",")
@@ -209,11 +209,11 @@ class Platforms(_Config):
         own = json.loads((injected / "local_config" / "host.json").read_text())
         self.assertEqual(own["agent_dir"], str(self.root / "agent"))
         self.assertIn(platforms.LOCAL_TOOLCHAIN, next(line for line in lines if "--extra_toolchains=" in line))
-        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib")
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), injected)
         #: a lock setting is the backend's config: another one, another repository, so the tests run here rerun
         moved = platforms.repository(self.root / "platforms", host)
-        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), locks_trace=True)
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", locks_trace=True)
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), moved)
         #: a machine that serves nothing sets no flag: its default serves nothing
         self.host()
@@ -231,7 +231,7 @@ class Platforms(_Config):
         self.assertNotIn("requirements", backend)
         self.assertNotIn("env =", platforms.build_file(platforms.local([]), []).split("gpu_backend(")[1].split("\n)\n")[0])
         #: the config is the locks' keys alone
-        self.host(lock_dir=str(self.root / "locks"))
+        self.host()
         self.assertEqual(sorted(json.loads(platforms.local_config())), sorted(platforms.LOCK_KEYS))
         #: every lock is the agent's: a test reads its directory, and no lock directory
         self.assertIn("agent_dir", platforms.LOCK_KEYS)
@@ -239,7 +239,7 @@ class Platforms(_Config):
         self.assertNotIn("lock_dir", platforms.LOCK_KEYS)
 
     def test_under_wsl_the_sandbox_mounts_the_driver_s_libraries_its_store_and_dxg_each_at_itself(self):
-        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib")
         host, mounts = self._wsl()
         pairs, library = platforms.driver_mounts([CARD], host)
         self.assertEqual([t for _, t in pairs], ["/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg"])
@@ -264,7 +264,7 @@ class Platforms(_Config):
             platforms.driver_mounts([CARD], host)
 
     def test_on_linux_the_sandbox_mounts_the_nodes_and_the_driver_s_libraries_of_its_version_onto_placeholders(self):
-        self.host(devices=[CARD], lock_dir=str(self.root / "locks"))
+        self.host(devices=[CARD])
         (self.root / "agent").mkdir()
         host = self.root / "machine"
         lib = host / "usr/lib/x86_64-linux-gnu"
@@ -316,7 +316,7 @@ class Platforms(_Config):
         for path in ("/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia-uvm",
                      config.MACHINE["host"]["agent_dir"].default):
             self.assertTrue(platforms.declared((path, path), allow), path)
-        locks = config.MACHINE["host"]["lock_dir"].default
+        locks = "/tmp/fsla-locks"
         self.assertFalse(platforms.declared((locks, locks), allow))
         self.assertFalse(platforms.declared(("/usr/lib/wsl", "/usr/lib/wsl"), allow))
         self.assertFalse(platforms.declared(("/srv", "/srv"), allow))

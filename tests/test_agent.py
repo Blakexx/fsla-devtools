@@ -71,9 +71,7 @@ class AgentCase(unittest.TestCase):
     def env(self, host: dict | None = None, clock: dict | None = None) -> dict:
         where = self.root / f"config{len(list(self.root.glob('config*')))}"
         where.mkdir()
-        #: the test's own lock directory, absent unless a test makes it: no test takes the machine's file locks
         (where / "host.json").write_text(json.dumps({"agent_dir": str(self.root / "agent"), "nice": False,
-                                                     "lock_dir": str(self.root / "locks"),
                                                      "scratch": str(self.root / "scratch")} | (host or {})))
         if clock is not None:
             (where / "clock.json").write_text(json.dumps(clock))
@@ -123,15 +121,15 @@ class Protocol(AgentCase):
         self.agent()
         conn = self.connect()
         self.assertEqual((conn.hello["protocol"], conn.hello["root"], conn.offers()),
-                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "lock_clock"]))
+                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "file_lock", "lock_clock"]))
         self.assertEqual(conn.hello["clock"]["default_mhz"], 1500)
         reply = conn.request("shell", command="id")
         self.assertFalse(reply["ok"])
         self.assertIn("no operation 'shell'", reply["error"])
 
-    def test_an_agent_with_no_clock_backend_offers_the_gpu_and_quiet_locks_alone(self):
+    def test_an_agent_with_no_clock_backend_offers_the_gpu_quiet_and_file_locks_alone(self):
         self.agent(clock="none")
-        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock"])
+        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock", "file_lock"])
 
     def test_the_stub_backend_is_never_sudos_and_under_sudo_the_agent_serves_its_own_directory_alone(self):
         with self.assertRaisesRegex(SystemExit, "never sudo's"):
@@ -251,6 +249,35 @@ class GpuLock(AgentCase):
         status = self.connect().call("status")
         self.assertEqual((status["gpu"]["exclusive"], status["quiet"]["shared"]), (True, 1))
         self.assertIn("holds the quiet lock already", quiet.request("quiet_lock", mode="shared")["error"])
+
+
+class FileLock(AgentCase):
+    HOLD = ("import sys\nfrom fsla_devtools.locks import host\nwith host.file_lock(sys.argv[1]):\n"
+            "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n")
+
+    def test_one_holder_a_name_another_name_apart_and_a_killed_holder_frees_it(self):
+        self.agent()
+        env = self.env()
+        first = self.spawn(self.HOLD, env, "router")
+        self.assertEqual(self.line(first, TIMEOUT_S), "ACQUIRED\n")
+        second = self.spawn(self.HOLD, env, "router")
+        self.assertIsNone(self.line(second, 1.0), "two holders of one name")
+        other = self.spawn(self.HOLD, env, "worktrees")
+        self.assertEqual(self.line(other, TIMEOUT_S), "ACQUIRED\n", "another name waited on this one")
+        self.assertEqual(self.connect().call("status")["files"]["router"], {"exclusive": True, "shared": 0, "waiting": 1})
+        first.kill()
+        self.assertEqual(self.line(second, TIMEOUT_S), "ACQUIRED\n")
+        self.release(second)
+        self.release(other)
+        self.settle(lambda: self.connect().call("status")["files"] == {}, "a free name stayed in the agent's state")
+
+    def test_a_name_is_a_word_never_a_path_and_a_holder_starts_the_agent_where_none_answers(self):
+        self.agent()
+        self.assertIn("a file lock's name is a word", self.connect().request("file_lock", name="../etc")["error"])
+        done = subprocess.run([sys.executable, "-c", self.HOLD, "gpu"], env=self.env({"agent_dir": str(self.root / "a2"),
+                                                                                       "agent_idle_secs": 1}),
+                              input="\n", capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
 
     def test_a_nested_hold_under_an_ancestors_marker_asks_the_agent_nothing(self):
         env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}

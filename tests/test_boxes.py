@@ -23,6 +23,8 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
+import fake_agent
+
 from fsla_devtools import config, pinned
 from fsla_devtools.graph import box_nebius, box_sandbox, boxes, gpu, platforms, router
 
@@ -62,11 +64,10 @@ class _Box(unittest.TestCase):
     def host(self, executors: list | None = None, cache: list | None = None, **keys):
         executors = executors if executors is not None else [
             {"nebius": self.settings(), "platforms": ["h100", "h100_exclusive"]}]
-        value = {"build_cache": str(self.root / "cache"), "lock_dir": str(self.root / "locks"), "remote": "router",
+        value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
                  "router": {"port": 50151, "cache": cache or [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors},
                  "gpu_platforms": [SHARED, EXCLUSIVE], **keys}
-        (self.root / "locks").mkdir(exist_ok=True)
         (self.root / "host.json").write_text(json.dumps(value))
         config.reload()
 

@@ -16,6 +16,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import fake_agent
+
 from fsla_devtools import config
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import front_door
@@ -54,7 +56,7 @@ class Machine(unittest.TestCase):
     def host(self, keys: dict) -> None:
         (self.root / "config").mkdir(exist_ok=True)
         (self.root / "config" / "host.json").write_text(json.dumps({
-            "repositories": [str(self.a), str(self.b)], "worktree_cap": 3, "lock_dir": str(self.root / "locks"),
+            "repositories": [str(self.a), str(self.b)], "worktree_cap": 3, "agent_dir": fake_agent.locks_agent(self),
             "bazel_output_roots": [str(self.outputs)], **keys}))
         config.reload()
 

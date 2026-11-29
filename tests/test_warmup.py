@@ -24,6 +24,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import fake_agent
+
 from fsla_devtools import config
 from fsla_devtools.graph import box_modal, boxes, gpu, warmup
 
@@ -83,8 +85,7 @@ class _Machine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"),
-                                                          "lock_dir": str(self.root / "locks")}))
-        (self.root / "locks").mkdir()
+                                                          "agent_dir": fake_agent.locks_agent(self)}))
         patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)

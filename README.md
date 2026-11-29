@@ -18,7 +18,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
-| `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and the SM clock lock (the machine's, counted by its holders); and the named file locks of the machine's own tools |
+| `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (the machine's, counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on a box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the router's placer of GPU steps (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
@@ -469,7 +469,7 @@ machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s 
 [the host agent](#the-host-agent)), `clock` (`levels`: each card model's default SM clock lock; `ghz`, `lock` and
 `unlock` are an older fsla-devtools' keys, read by none here, kept so one dev config serves a checkout pinned before the
 host agent) and `store` (`root`, the data repository's checkout the results store writes) -- and
-`machine("host.lock_dir")` reads one value.
+`machine("host.agent_dir")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
 `read(schema, owns_directory=True)`, which also refuses a file no section declares.
 
@@ -499,9 +499,9 @@ shared holders while it waits (Blake, 2026-11-29: the quiet step exclusive, ever
 GPU, then the quiet lock, for every holder of both. A sandboxed CPU tier takes it through the agent's directory, the
 sandbox's one lock input; a test on an executor (Bazel's test environment and no agent's directory: the executor shares
 its host with no measurement here) holds nothing. How much CPU and memory the builds take is the build's limit
-([below](#the-builds-limit)). `host.lock_dir` holds the one lock that is no agent's: the named file locks of the
-machine's own tools over one shared file each (`file_lock`: the router's and a box's state, the worktree census, a Bazel
-server's start), which no sandbox mounts. `python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy
+([below](#the-builds-limit)). The named file locks are the agent's too: one exclusive holder of a name at a time, the
+machine's own tools' mutual exclusion over one shared file each (`file_lock(name)`: the router's and a box's state, the
+worktree census, a Bazel server's start), which starts the agent where none answers; no lock directory remains. `python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy
 command that is not a Bazel action as a build runs (the quiet lock shared, niced, inside the slice under "machine"), and
 `python -m fsla_devtools.locks.gpu [--shared] -- <command...>` one under the GPU lock (a binary with no `gpu_lock()` of
 its own: `cuda-gdb`, `ncu` by hand). A nested
@@ -521,7 +521,7 @@ host refuses fails the step naming why.
 One host agent a machine, serving every lock (Blake, 2026-11-29), owned here (`fsla_devtools.agent`; the process is
 `fsla_devtools/agent/server.py`): a small process offering a fixed list of operations over a unix socket in
 `host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello` (its protocol, root or not,
-its offers), `gpu_lock {mode}` / `gpu_unlock`, `quiet_lock {mode}` / `quiet_unlock`, `lock_clock {mhz}` /
+its offers), `gpu_lock {mode}` / `gpu_unlock`, `quiet_lock {mode}` / `quiet_unlock`, `file_lock {name}` / `file_unlock {name}`, `lock_clock {mhz}` /
 `unlock_clock`, `status`, `retire`. A new privileged operation is a new listed function, never a general shell, and
 nothing a config names is run. That socket is the sandbox's one lock input: this machine's sandbox mounts the agent's
 directory at itself on every machine (`host:/var/tmp/fsla-agent` in `bazel/hermetic.json`; Bazel 9.3.1 mounts a pair
@@ -529,7 +529,7 @@ writable, so it is the directory's owner that keeps a test from writing it: root
 a CPU tier's shard takes the quiet lock and a device test the GPU lock (with the quiet lock shared) and the clock lock, and a box's action container
 mounts it read-only; no lock directory is mounted.
 
-**Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU and quiet holds and
+**Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU, quiet and file locks and
 drops its clock hold; the last clock holder's end resets the clock at once. An agent that dies holding the clock leaves its mark
 (`clock.locked` in its directory), and the next agent resets the clock before it serves.
 

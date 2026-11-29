@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import fake_agent
+
 from fsla_devtools import config
 from fsla_devtools.graph import box_modal, box_nebius, boxes, placement, router
 
@@ -96,7 +98,7 @@ class _Placement(unittest.TestCase):
                         "ssh_key": str(self.root / "key"), **(nebius or {})},
              "platforms": ["h100", "h100_whole"]},
         ]
-        value = {"build_cache": str(self.root / "cache"), "lock_dir": str(self.root / "locks"), "remote": "router",
+        value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
                  "router": {"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors}, "gpu_platforms": [H100, WHOLE], **host}
         (self.root / "host.json").write_text(json.dumps(value))

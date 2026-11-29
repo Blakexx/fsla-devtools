@@ -25,6 +25,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import fake_agent
+
 from fsla_devtools import config, pinned
 from fsla_devtools.graph import credentials, front_door, platforms, router
 
@@ -110,7 +112,7 @@ class Machine(unittest.TestCase):
 
     def host(self, **keys):
         keys = {"build_cache": str(self.root / "cache"), "tools_dir": str(self.root / "tools"),
-                "lock_dir": str(self.root / "locks"), "bazel_output_roots": [str(self.root / "outputs")]} | keys
+                "agent_dir": fake_agent.locks_agent(self), "bazel_output_roots": [str(self.root / "outputs")]} | keys
         (self.root / "config" / "host.json").write_text(json.dumps(keys))
         config.reload()
 

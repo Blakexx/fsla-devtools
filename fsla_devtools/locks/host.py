@@ -26,32 +26,23 @@ for every lock here and in `fsla_devtools.locks.gpu` alike.
 
 **FILE LOCKS.** A handful of the machine's own tools write ONE shared file of the machine from potentially-concurrent
 invocations (the router's and a GPU box's state, the worktree census, a workspace's Bazel server start):
-`file_lock(name)` is one named exclusive lock in `host.lock_dir`, short-held, reentrant the same way. They are the
-host's tools' and never a sandboxed action's: no sandbox mounts the lock directory.
+`file_lock(name)` is one named exclusive lock, the host agent's too (`file_lock {name}`), held by the holder's
+connection, short-held, reentrant the same way; it starts the agent where none answers, since a tool that takes one
+may run before any Bazel command (`bazel --worktree`, `bazel --gpu`).
 """
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
-from pathlib import Path
 
 from .. import agent
 from ..config import machine
 
 QUIET_MARKER = "FSLA_QUIET_HELD"
-
-
-def _lock_dir() -> Path:
-    """`host.lock_dir`, the file locks' (`file_lock`), made on first use: a test battery points it at a throwaway
-    directory."""
-    path = Path(machine("host.lock_dir"))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def trace(msg: str) -> None:
@@ -128,11 +119,12 @@ def _file_held_marker(name: str) -> str:
 
 @contextmanager
 def file_lock(name: str, *, label: str | None = None):
-    """One short-held EXCLUSIVE lock over a single named shared artifact.
+    """One short-held EXCLUSIVE lock over a single named shared artifact: the host agent's named file lock `name`, held
+    by this block's own connection, the agent started where none answers.
 
-    Not a counting resource -- this is mutual exclusion over ONE output (the records database, a ratify manifest, the
-    generated selection header, a workspace's Bazel server start), so two concurrent writers of the same artifact
-    serialize instead of interleaving their writes.
+    Not a counting resource -- this is mutual exclusion over ONE output (the router's state, a GPU box's, the worktree
+    census, a workspace's Bazel server start), so two concurrent writers of the same artifact serialize instead of
+    interleaving their writes.
     """
     label = label or name
     marker = _file_held_marker(name)
@@ -140,11 +132,10 @@ def file_lock(name: str, *, label: str | None = None):
         trace(f"reentrant file_lock({name})")
         yield
         return
-    path = _lock_dir() / f"fsla_file_lock_{name}.lock"
-    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o666)
+    conn = agent.ensure()
     try:
         trace(f"waiting for file_lock({name}) ...")
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        conn.call("file_lock", name=name)
         trace(f"holding file_lock({name}) ({label})")
         os.environ[marker] = str(os.getpid())
         try:
@@ -152,8 +143,7 @@ def file_lock(name: str, *, label: str | None = None):
         finally:
             os.environ.pop(marker, None)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+        conn.close()
         trace(f"released file_lock({name})")
 
 

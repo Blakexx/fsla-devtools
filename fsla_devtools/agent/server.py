@@ -13,13 +13,16 @@ THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
   build beside a measurement": `shared` by every other step (a build phase, a CPU tier's shard), any number at once,
   `exclusive` by the quiet step (a measurement, after the GPU lock), a pending exclusive request holding back every new
   shared one as the GPU lock's does;
+- `file_lock {name}` / `file_unlock {name}`: A NAMED FILE LOCK, one exclusive holder of a name (`FILE_NAME`) at a time:
+  the machine's own tools' mutual exclusion over one shared file each (the router's state, a GPU box's, the worktree
+  census, a Bazel server's start), waiters granted in their order;
 - `lock_clock {mhz}` / `unlock_clock`: THE SM CLOCK, at the requested level or, for `mhz` null, the card's default (the
   machine config's `clock.levels`, handed to the agent as `--level`), counted by its holders: the first locks, a second
   at the same level joins, one at another level is refused while the clock is held, and the last one out resets it;
 - `status`: the holds; `retire`: the agent exits now where nothing is held (`bazel --agent stop`).
 
-EVERY HOLD IS A CONNECTION'S. A holder that dies closes its connection: its GPU and quiet holds are released and its
-clock hold dropped -- and where it was the last, the clock is reset at once, so no step runs on a clock a dead holder
+EVERY HOLD IS A CONNECTION'S. A holder that dies closes its connection: its GPU, quiet and file locks are released and
+its clock hold dropped -- and where it was the last, the clock is reset at once, so no step runs on a clock a dead holder
 left locked. An agent that itself died holding the clock leaves its marker (`CLOCK_MARK`), and the next agent resets the
 clock before it serves.
 
@@ -70,6 +73,10 @@ POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 WSL_SMI = "/usr/lib/wsl/lib/nvidia-smi"
 TASKS = {"lock": "gpu-lock", "unlock": "gpu-unlock"}
 MODES = ("exclusive", "shared")
+#: a named file lock's name: a word of the machine's tools, never a path
+FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+#: a named file lock's key among the agent's locks
+FILE = "file:"
 _LEVEL = re.compile(r"-lgc (\d+),(\d+)")
 
 
@@ -270,7 +277,8 @@ class Agent:
         #: request of either
         self.cond = threading.Condition()
         self.clock_mutex = threading.Lock()
-        #: the GPU lock, shared by up to `slots`; the quiet lock, shared by any number
+        #: the GPU lock, shared by up to `slots`; the quiet lock, shared by any number; each named file lock while held or
+        #: asked for (`FILE` + its name), exclusive alone
         self.locks = {"gpu": ReadersWriter("the GPU lock", slots), "quiet": ReadersWriter("the quiet lock", None)}
         #: the clock: its level while held, and its holders
         self.level: int | None = None
@@ -280,7 +288,7 @@ class Agent:
         self.retired = False
 
     def offers(self) -> list[str]:
-        return ["gpu_lock", "quiet_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
+        return ["gpu_lock", "quiet_lock", "file_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
 
     def default(self) -> int | None:
         return self.levels.get(self.card) if self.card else None
@@ -295,17 +303,19 @@ class Agent:
         with self.clock_mutex:
             clock = {"mhz": self.level, "holders": len(self.clock_holders)}
         with self.cond:
-            return {**{name: lock.status() for name, lock in self.locks.items()}, "clock": clock,
-                    "connections": self.connections}
+            return {"gpu": self.locks["gpu"].status(), "quiet": self.locks["quiet"].status(),
+                    "files": {name[len(FILE):]: lock.status() for name, lock in self.locks.items()
+                              if name.startswith(FILE)}, "clock": clock, "connections": self.connections}
 
-    # the GPU lock and the quiet lock
+    # the GPU lock, the quiet lock and the named file locks
     def lock(self, name: str, cid: int, mode: str, gone) -> None:
         """`cid` holds the lock `name` in `mode` once it is granted; a waiter whose connection closed (`gone`) leaves
         the queue."""
         if mode not in MODES:
             raise Refused(f"mode is one of {list(MODES)}, not {mode!r}")
-        lock = self.locks[name]
         with self.cond:
+            lock = self.locks.get(name) or self.locks.setdefault(name, ReadersWriter(f"the file lock {name[len(FILE):]}",
+                                                                                     None))
             if cid == lock.exclusive or cid in lock.shared:
                 raise Refused(f"this connection holds {lock.name} already")
             lock.queue.append((cid, mode))
@@ -324,8 +334,19 @@ class Agent:
 
     def unlock(self, name: str, cid: int) -> None:
         with self.cond:
-            self.locks[name].release(cid)
+            lock = self.locks.get(name)
+            if lock is None:
+                return
+            lock.release(cid)
+            if name.startswith(FILE) and not lock.held() and not lock.queue:
+                del self.locks[name]
             self.cond.notify_all()
+
+    @staticmethod
+    def file(name) -> str:
+        if not isinstance(name, str) or not FILE_NAME.fullmatch(name):
+            raise Refused(f"a file lock's name is a word of letters, digits, '_', '.' and '-' (at most 128), not {name!r}")
+        return FILE + name
 
     # the clock
     def lock_clock(self, cid: int, mhz: int | None) -> int:
@@ -375,7 +396,9 @@ class Agent:
 
     def close(self, cid: int) -> None:
         """A connection's end: its holds released; a clock it held last, reset."""
-        for name in self.locks:
+        with self.cond:
+            names = list(self.locks)
+        for name in names:
             self.unlock(name, cid)
         with contextlib.suppress(Refused):
             self.unlock_clock(cid, "its last holder's connection closed holding it")
@@ -407,6 +430,12 @@ class Agent:
                     elif op in ("gpu_unlock", "quiet_unlock"):
                         self.unlock(op.removesuffix("_unlock"), cid)
                         reply = {"ok": True}
+                    elif op == "file_lock":
+                        self.lock(self.file(req.get("name")), cid, "exclusive", gone)
+                        reply = {"ok": True}
+                    elif op == "file_unlock":
+                        self.unlock(self.file(req.get("name")), cid)
+                        reply = {"ok": True}
                     elif op == "lock_clock":
                         reply = {"ok": True, "mhz": self.lock_clock(cid, req.get("mhz"))}
                     elif op == "unlock_clock":
@@ -420,7 +449,8 @@ class Agent:
                                                     else {})}
                     else:
                         raise Refused(f"no operation {op!r}: the agent offers hello, status, gpu_lock, gpu_unlock, "
-                                      "quiet_lock, quiet_unlock, lock_clock, unlock_clock, retire")
+                                      "quiet_lock, quiet_unlock, file_lock, file_unlock, lock_clock, unlock_clock, "
+                                      "retire")
                 except Refused as no:
                     reply = {"ok": False, "error": str(no)}
                 except (ValueError, AttributeError):
