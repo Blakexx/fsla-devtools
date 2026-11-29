@@ -69,17 +69,25 @@ def need_set_targets():
         native.config_setting(name = "serves_" + key, flag_values = {":served": key})
         native.constraint_value(name = "no_platform_serves_" + key, constraint_setting = ":need_set_served")
 
-def backend_requirements(ctx):
-    """The device test's execution requirements: its resolved platform's backend's."""
-    return ctx.exec_groups["test"].toolchains[BACKEND].requirements
+def backend(ctx):
+    """The device test's backend, its resolved platform's: its execution requirements, the environment its test runs with
+    and the dev config it reads (a file, or None: the defaults)."""
+    return ctx.exec_groups["test"].toolchains[BACKEND]
 
 def _gpu_backend_impl(ctx):
-    return [platform_common.ToolchainInfo(requirements = ctx.attr.requirements)]
+    return [platform_common.ToolchainInfo(requirements = ctx.attr.requirements, env = ctx.attr.env, config = ctx.file.config)]
 
 gpu_backend = rule(
     implementation = _gpu_backend_impl,
-    doc = "A backend kind's toolchain: the execution requirements a device test resolved onto its platform runs with.",
+    doc = "A backend kind's toolchain: how a device test resolved onto its platform runs. This machine's is written by " +
+          "the front door into `@host_platforms` (fsla_devtools.graph.platforms), an executor's is `//platforms:executor`.",
     attrs = {
-        "requirements": attr.string_dict(doc = "the test action's execution requirements (`testing.ExecutionInfo`)"),
+        "requirements": attr.string_dict(doc = "the test action's execution requirements (`testing.ExecutionInfo`): " +
+                                               "none opts out of the sandbox or the executor (bazel/hermetic.json)"),
+        "env": attr.string_dict(doc = "what the test's script exports: on this machine the sandbox's directory of the " +
+                                      "driver's libraries (`LD_LIBRARY_PATH`), on an executor the GPU lock held by its " +
+                                      "platform"),
+        "config": attr.label(allow_single_file = [".json"], doc = "the dev config's `host.json` the test reads " +
+                                                                  "(`FSLA_DEV_CONFIG` its directory); none: the defaults"),
     },
 )

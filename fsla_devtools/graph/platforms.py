@@ -28,10 +28,20 @@ sets as `//platforms:served`; a device test whose needs are not among them is in
 `needs_compatibility`): a suite skips it and a run naming it is refused by Bazel naming
 `//platforms:no_platform_serves_<its need set>`.
 
-The backend toolchains (`//platforms:local`, `//platforms:executor`) are registered with them (`--extra_toolchains`).
+THE BACKENDS, registered with them (`--extra_toolchains`): an executor's platform's (`//platforms:executor`), whose
+test is that executor's action in its own isolation, and this machine's (`@host_platforms//:local_toolchain`, written
+here), whose test runs in the workspace's hermetic sandbox on this machine and nowhere else -- the platform's strategies
+are the sandbox's alone (`--allowed_strategies_by_exec_platform`), so no test opts out of the sandbox or the executor. THE
+LOCAL SANDBOX sees what the device needs of the host and nothing else (`sandbox_lines`): the driver's user-space
+libraries and its device nodes (`driver_mounts`), and the lock directory, writable, where the tests take the machine's
+GPU lock beside every other holder on it; each one a `mounts` entry of `bazel/hermetic.json` with why, or the rc is
+refused. A test's dev config is an input, never the checkout's link: on `local`, the locks' keys of this machine's
+config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a changed lock setting reruns its tests; on an
+executor's, none -- the defaults, and the GPU lock held by the platform (its resources), never a lock of the box.
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -68,6 +78,32 @@ HOST_RESOLVED = "@@platforms//host:host"
 #: sandbox, then local for an action tagged out of it, never the router, which serves its GPU platforms alone (checked
 #: on Bazel 9.3.1: the alias HOST names no resolved platform and keeps nothing here)
 HOST_STRATEGIES = "linux-sandbox,local"
+#: THIS MACHINE'S PLATFORM BY ITS CANONICAL NAME, as `--allowed_strategies_by_exec_platform` takes it: Bazel 9.3.1 names
+#: an injected repository `+local_repository+<name>` (`bazel mod dump_repo_mapping ""`), and silently ignores the flag
+#: given the apparent `@host_platforms//:local` or `@@+inject+host_platforms//:local` (a test's spawns stayed
+#: linux-sandbox under `...=local`; under the canonical name they ran local)
+LOCAL_RESOLVED = f"@@+local_repository+{REPO}//:{LOCAL}"
+#: ITS STRATEGIES: the workspace's hermetic sandbox alone -- never the remote executor, never outside the sandbox
+LOCAL_STRATEGIES = "linux-sandbox"
+#: the backend toolchain of this machine's platform, written into `@host_platforms` beside it
+LOCAL_TOOLCHAIN = f"@{REPO}//:local_toolchain"
+#: THE DEV CONFIG A DEVICE TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks), an input of
+#: the test as `@host_platforms//:local_config/host.json`, so a test is keyed on them and reads no other
+LOCK_KEYS = ("lock_dir", "gpu_lock", "gpu_shared_slots", "nice", "locks_trace")
+#: THE DRIVER ON LINUX: its user-space libraries are the files of the loader's directory named for its version
+#: (`libcuda.so.<driver>`, `libnvidia-<part>.so.<driver>`) and the links that name them (`libcuda.so.1`), each mounted
+#: at its name in `DRIVER_DIR`, which a device test names as its `LD_LIBRARY_PATH`; its device nodes are `/dev/nvidia*`.
+#: Bazel 9.3.1 mounts only onto a target that exists on the machine ("Mount target ... does not exist"), and a file
+#: mounted at its own path in the loader's directory, the shell layer's in the sandbox, fails ("Invalid cross-device
+#: link"), so each target is an empty placeholder the front door makes in `DRIVER_DIR` on the machine: in the sandbox it
+#: is the driver's file, on the machine it stays empty
+LINUX_LIBRARIES = "/usr/lib/x86_64-linux-gnu"
+DRIVER_DIR = "/var/tmp/fsla-driver"
+_DRIVER_LIBRARY = re.compile(r"lib(?:cuda|nvidia-[\w-]+)\.so(?:\.[\d.]+)?")
+#: THE DRIVER UNDER WSL (`host.wsl_lib`): the Windows driver's Linux libraries at their own directory, which a device test
+#: names as its `LD_LIBRARY_PATH` (this machine's backend's environment), the driver store beside them (libcuda there
+#: opens the store's own; without it CUDA finds no driver) and the paravirtualized GPU's one device node
+WSL_DEVICE = "/dev/dxg"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -239,45 +275,146 @@ def _platform(p: dict) -> str:
             + f'    parents = ["{MODULE}:host"],\n)\n')
 
 
-def build_file(own: dict, remotes: list[dict]) -> str:
-    """The `@host_platforms` BUILD file: this machine's platform and the remote ones."""
+def _local_backend(library_dir: str | None) -> str:
+    env = f"    env = {{\"LD_LIBRARY_PATH\": {json.dumps(library_dir)}}},\n" if library_dir else ""
+    return ("#: this machine's backend: a test resolved onto `local` reads the locks' keys of this machine's config, an\n"
+            "#: input, and finds the driver's libraries where the sandbox mounts them\n"
+            f'gpu_backend(\n    name = "local_backend",\n    config = "local_config/host.json",\n{env})\n\n'
+            f'toolchain(\n    name = "local_toolchain",\n    exec_compatible_with = ["{MODULE}:backend_local"],\n'
+            f'    toolchain = ":local_backend",\n    toolchain_type = "{MODULE}:backend",\n)\n\n')
+
+
+def build_file(own: dict, remotes: list[dict], library_dir: str | None = None) -> str:
+    """The `@host_platforms` BUILD file: this machine's backend (its config, and the directory of the driver's libraries a
+    test names where the loader does not search it) and platform, and the remote ones."""
     return ("# written by fsla_devtools.graph.platforms from the dev config (host.devices, host.gpu_platforms); never edited\n"
-            'package(default_visibility = ["//visibility:public"])\n\n'
+            + 'load("@fsla_devtools//bazel/private/build:gpu.bzl", "gpu_backend")\n\n'
+            + 'package(default_visibility = ["//visibility:public"])\n\n'
+            + _local_backend(library_dir)
             + "\n".join(_platform(p) for p in [own, *remotes]))
 
 
-def repository(root: Path) -> Path:
-    """The `@host_platforms` directory under `root`, named by its content (written once, through a rename)."""
-    text = build_file(local(devices.configured()), remote())
-    where = root / hashlib.sha256(text.encode()).hexdigest()[:16]
+def local_config() -> str:
+    """`local_config/host.json`: the locks' keys of this machine's config (`LOCK_KEYS`), as a test run here reads them."""
+    return json.dumps({key: config.machine(f"host.{key}") for key in LOCK_KEYS}, indent=1, sort_keys=True) + "\n"
+
+
+def driver_mounts(found: list[dict], host: Path = Path("/")) -> tuple[list[tuple[str, str]], str | None]:
+    """The driver's host inputs for a sandboxed device test, as (source, target) pairs, and the directory of its
+    libraries a test names (`LD_LIBRARY_PATH`): none without a device; under WSL (`host.wsl_lib`) that directory, the
+    driver store beside it and `/dev/dxg`, each at itself; on Linux every `/dev/nvidia*` node at itself and the driver's
+    libraries -- the version `host.devices` names picks them; a link is mounted as the file it names -- at their names in
+    `DRIVER_DIR`. `host` is the machine's root (a test's own)."""
+    if not found:
+        return [], None
+    wsl = config.machine("host.wsl_lib")
+    if wsl:
+        paths = [Path(wsl), Path(wsl).parent / "drivers", Path(WSL_DEVICE)]
+        missing = [str(p) for p in paths if not (host / str(p).lstrip("/")).exists()]
+        if missing:
+            raise SystemExit(f"host.wsl_lib {wsl}: the driver's {missing} are absent, so no device test can reach it")
+        return [(str(host / str(p).lstrip("/")), str(p)) for p in paths], wsl
+    drivers = sorted({d["driver"] for d in found})
+    if len(drivers) != 1:
+        raise SystemExit(f"host.devices names drivers {drivers}: one machine runs one driver")
+    libraries = host / LINUX_LIBRARIES.lstrip("/")
+    named = sorted(p for p in libraries.glob("lib*.so*") if _DRIVER_LIBRARY.fullmatch(p.name)
+                   and p.resolve().name.endswith(f".so.{drivers[0]}")) if libraries.is_dir() else []
+    if not any(p.name.startswith("libcuda.so") for p in named):
+        raise SystemExit(f"host.devices names driver {drivers[0]}, and {libraries} holds no libcuda.so.{drivers[0]}: the "
+                         "driver a device test loads is not there")
+    nodes = sorted((host / "dev").glob("nvidia*"))
+    return ([(str(n), "/" + str(n.relative_to(host))) for n in nodes]
+            + [(str(p.resolve()), f"{DRIVER_DIR}/{p.name}") for p in named]), DRIVER_DIR
+
+
+def declared(pair: tuple[str, str], mounts: dict[str, str]) -> bool:
+    """Whether a `mounts` entry names the host input `pair`: `host:<source>` at itself, `host:<source>:<target>`, or
+    `host:<source>:<directory>/` at a name in that directory -- the source a pattern (`fnmatch`'s)."""
+    source, target = pair
+    for entry in mounts:
+        if not entry.startswith("host:"):
+            continue
+        pattern, sep, where = entry[len("host:"):].partition(":")
+        if not fnmatch.fnmatchcase(source, pattern):
+            continue
+        if (not sep and target == source) or (sep and target == where) or (
+                sep and where.endswith("/") and target.startswith(where) and "/" not in target[len(where):]):
+            return True
+    return False
+
+
+def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
+    """THE LOCAL SANDBOX's rc lines: where `found` names a device, the driver's mounts (a library's placeholder made here)
+    and the lock directory (`host.lock_dir`, made here so the mount's source exists), writable, each one a `mounts` entry
+    (`mounts`, by default `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the
+    sandbox's alone. The mounts are no part of an action's key (the workspace rc's mount set is,
+    `front_door.sandbox_key`): a device test here is keyed on the platform's devices and driver (`gpu_devices`), and an
+    action that opens no device does not move with the machine's driver."""
+    from fsla_devtools import shell_layer
+
+    allow = json.loads(shell_layer.ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
+    strategies = [f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
+    if not found:
+        return strategies
+    pairs, _ = driver_mounts(found, host)
+    locks = config.machine("host.lock_dir")
+    pairs.append((locks, locks))
+    undeclared = [f"{s}:{t}" for s, t in pairs if not declared((s, t), allow)]
+    if undeclared:
+        raise SystemExit(f"the local sandbox would mount {undeclared}, which no `mounts` entry of fsla-devtools' "
+                         "bazel/hermetic.json names (`host:<source>[:<target>]`) with why")
+    Path(locks).mkdir(parents=True, exist_ok=True)
+    for _, target in pairs:
+        placeholder = host / target.lstrip("/")
+        if target.startswith(DRIVER_DIR + "/") and not placeholder.exists():
+            #: the placeholder a driver library is mounted onto: empty on the machine, the driver's file in the sandbox
+            placeholder.parent.mkdir(parents=True, exist_ok=True)
+            placeholder.touch()
+    return ([f"build --sandbox_add_mount_pair={s}:{t}" for s, t in pairs]
+            + [f"build --sandbox_writable_path={locks}", *strategies])
+
+
+def repository(root: Path, host: Path = Path("/")) -> Path:
+    """The `@host_platforms` directory under `root`, named by its content (written once, through renames)."""
+    found = devices.configured()
+    text, own_config = build_file(local(found), remote(), driver_mounts(found, host)[1]), local_config()
+    where = root / hashlib.sha256((text + own_config).encode()).hexdigest()[:16]
     if not (where / "BUILD.bazel").is_file():
-        where.mkdir(parents=True, exist_ok=True)
+        (where / "local_config").mkdir(parents=True, exist_ok=True)
         (where / "REPO.bazel").write_text("")
-        tmp = where / f".BUILD.bazel.{hashlib.sha256(str(where).encode()).hexdigest()[:8]}"
-        tmp.write_text(text)
-        tmp.replace(where / "BUILD.bazel")
+        tag = hashlib.sha256(str(where).encode()).hexdigest()[:8]
+        for name, content in (("local_config/host.json", own_config), ("BUILD.bazel", text)):
+            tmp = where / f"{name}.{tag}.tmp"
+            tmp.write_text(content)
+            tmp.replace(where / name)
     return where
 
 
-def rc_lines(root: Path) -> list[str]:
-    """The workspace rc's lines: the repository injected, its platforms registered in order and the backends' toolchains."""
-    where = repository(root)
-    own, remotes = local(devices.configured()), remote()
+def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None = None) -> list[str]:
+    """The workspace rc's lines: the repository injected, its platforms registered in order, the backends' toolchains
+    and the local sandbox (`sandbox_lines`; `host` and `mounts` a test's own)."""
+    where = repository(root, host)
+    found = devices.configured()
+    own, remotes = local(found), remote()
     platforms = [HOST, *(f"@{REPO}//:{p['name']}" for p in [own, *remotes])]
-    toolchains = [f"{MODULE}:local", f"{MODULE}:executor"]
+    toolchains = [LOCAL_TOOLCHAIN, f"{MODULE}:executor"]
     sets = served([own, *remotes])
     from fsla_devtools.graph import router
 
     routing = router.settings() if config.machine("host.remote") == "router" else None
-    #: Bazel's host platform's alone: a line for this machine's own (`local`) would keep a remote test here too, since
-    #: Bazel filters a test's strategies by its target's platform, not its test exec group's
+    #: Bazel's host platform's, under a router of boxes alone; this machine's own is the local sandbox's
+    #: (`sandbox_lines`), by its canonical name, which binds the tests routed to it alone: Bazel 9.3.1 filters a test's
+    #: spawn by its `test` exec group's platform (a line for the host platform moved a local test's build actions, not
+    #: its test; one for `local` moved neither a test routed to a pool's platform; 2026-11-29)
     kept = ([f"build --allowed_strategies_by_exec_platform={HOST_RESOLVED}={HOST_STRATEGIES}"]
             if routing and router.provider_platforms(routing) and not router.buildbuddy(routing) else [])
     return [f"common --inject_repository={REPO}={where}",
             f"common --extra_execution_platforms={','.join(platforms)}",
             f"common --extra_toolchains={','.join(toolchains)}",
-            *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept]
+            *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept, *sandbox_lines(found, mounts, host)]
 
 
-__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "GRANTS", "HOST", "LOCAL", "REPO", "build_file", "invalid", "local",
-           "need_set", "rc_lines", "remote", "repository", "served"]
+__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL", "LOCAL_RESOLVED", "LOCK_KEYS",
+           "REPO", "build_file", "declared", "driver_mounts", "invalid", "local", "local_config", "need_set", "rc_lines",
+           "remote", "repository", "sandbox_lines", "served"]

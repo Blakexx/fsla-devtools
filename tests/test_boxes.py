@@ -173,10 +173,11 @@ class Registration(_Box):
                 f"{platforms.HOST_STRATEGIES}")
         lines = platforms.rc_lines(self.root / "platforms")
         self.assertIn(line, lines)
-        #: the repository's canonical name in every workspace (Bazel 9.3.1); and never this machine's own platform,
-        #: which would keep a remote test here (a test's strategies follow its target's platform)
+        #: the repository's canonical name in every workspace (Bazel 9.3.1); this machine's own platform's line is the
+        #: local sandbox's alone, by its canonical name (a test's spawn follows its test exec group's platform)
         self.assertEqual(platforms.HOST_RESOLVED, "@@platforms//host:host")
-        self.assertFalse(any(":local=" in x for x in lines if "allowed_strategies" in x))
+        self.assertEqual([x for x in lines if ":local=" in x],
+                         [f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
         #: beside BuildBuddy, the default route takes them
         key = self.root / "bb.key"
         key.write_text("dummy")

@@ -115,27 +115,17 @@ string_list_flag(
 
 need_set_targets()
 
-#: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and its kinds' toolchains, which the front door registers
-#: (`--extra_toolchains`): on this machine a device test runs outside the sandbox and never on an executor; on an
-#: executor's platform it is that executor's action, its platform's `exec_properties` its Command's
+#: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and an executor's toolchain, which the front door registers
+#: (`--extra_toolchains`) beside this machine's (`@host_platforms//:local_toolchain`, written with its platform, which runs
+#: a test here in the workspace's hermetic sandbox: fsla_devtools.graph.platforms): on an executor's platform a test is
+#: that executor's action in its own isolation, its platform's `exec_properties` its Command's, the device held by the
+#: platform's resources (`resources:gpu_share`), never a lock of the box -- so a test there takes no GPU lock
+#: (`FSLA_GPU_LOCK_HELD`, fsla_devtools.locks.gpu's marker of a holder above it) and reads the dev config's defaults
 toolchain_type(name = "backend")
 
 gpu_backend(
-    name = "local_backend",
-    #: the values the tags give (`tier.bzl`'s `MACHINE`), so a tier routed here runs as one tagged so did
-    requirements = {
-        "no-remote-exec": "",
-        "no-sandbox": "",
-    },
-)
-
-gpu_backend(name = "executor_backend")
-
-toolchain(
-    name = "local",
-    exec_compatible_with = [":backend_local"],
-    toolchain = ":local_backend",
-    toolchain_type = ":backend",
+    name = "executor_backend",
+    env = {"FSLA_GPU_LOCK_HELD": "platform"},
 )
 
 toolchain(

@@ -23,7 +23,9 @@ lock order (the GPU first) exists to prevent.
 It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
 depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
 platforms (`host.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
-device test routed by its needs runs on the first platform that has them and a machine with none skips it.
+device test routed by its needs runs on the first platform that has them and a machine with none skips it; and, on a
+machine with a device, what its hermetic sandbox mounts of the device (the driver, the lock directory: each a declared
+`host:` mount, `platforms.sandbox_lines`), where a test on this machine's platform runs and nowhere else.
 
 It makes THE SHELL LAYER (`fsla_devtools.shell_layer`) before a build, test or run: every set the workspace's
 `.bazelrc` mounts into its hermetic sandbox -- the pinned dev box base's shell, coreutils and the libraries they load, at

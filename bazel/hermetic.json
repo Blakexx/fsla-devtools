@@ -4,7 +4,8 @@
     "/bin": "the action search path Bazel fixes (never the client's): in the sandbox the shell layer's coreutils, which copy, list and print, transforming no content the graph keys on",
     "/usr/bin": "the action search path Bazel fixes (never the client's): in the sandbox the shell layer's coreutils, which copy, list and print, transforming no content the graph keys on",
     "/usr/local/bin": "the action search path Bazel fixes for its own C++ and genrule actions (never the client's)",
-    "/usr/bin/env": "rules_python's own wheel-record rewriter (`wheel_record_rewriter_py`, a script rules_python expands for a wheel whose scripts it rewrites): its shebang, which no graph action runs -- the environment runs every Python file on its own interpreter"
+    "/usr/bin/env": "rules_python's own wheel-record rewriter (`wheel_record_rewriter_py`, a script rules_python expands for a wheel whose scripts it rewrites): its shebang, which no graph action runs -- the environment runs every Python file on its own interpreter",
+    "/usr/lib/wsl/lib": "a device test's LD_LIBRARY_PATH under WSL, written into its script from this machine's backend (fsla_devtools.graph.platforms): the sandbox's mount of the driver's libraries (the `mounts` entry host:/usr/lib/wsl/lib), a path the test reads inside the sandbox, keyed by its platform's `gpu_devices`"
   },
   "repositories": {},
   "environment": {},
@@ -25,10 +26,17 @@
     "/usr/bin/git": "the shell layer's git: the tree is the checkout's git index and the stamp its commit (the `tools` entry), so a check of the tree or of a commit (`tree_test(git = True)`, the declarations, a bundle's state) reads them with git's own builtins; its helpers (/usr/lib/git-core) are not mounted",
     "dpkg:libatomic1": "the shell layer's libatomic.so.1: the pinned mold release (pins/mold_pin.json) loads it by name, as it does glibc's objects and libgcc_s",
     "/usr/bin/git-receive-pack": "the shell layer's git-receive-pack (a link to git): the receiving side git runs by name for a push to a repository on the same disk, which a test of the worktree sweep and of a bundle's state makes",
-    "/usr/bin/git-upload-pack": "the shell layer's git-upload-pack (a link to git): the sending side git runs by name for a clone or fetch from a repository on the same disk"
+    "/usr/bin/git-upload-pack": "the shell layer's git-upload-pack (a link to git): the sending side git runs by name for a clone or fetch from a repository on the same disk",
+    "host:/usr/lib/wsl/lib": "THE DRIVER UNDER WSL, for a device test on this machine's platform: the Windows driver's Linux libraries (host.wsl_lib: libcuda, libdxcore, libnvidia-ml, ...) at their own directory, which this machine's backend names as the test's LD_LIBRARY_PATH; mounted where host.devices names a device (fsla_devtools.graph.platforms.driver_mounts). No action keys on the driver through it: a device test is keyed on its platform's `gpu_devices` (the driver's version), and an action that opens no device reads none of it",
+    "host:/usr/lib/wsl/drivers": "THE DRIVER UNDER WSL: the driver store beside its libraries, whose own libcuda the WSL libcuda opens (without it CUDA finds no driver: tested in the sandbox, 2026-11-29)",
+    "host:/dev/dxg": "THE DEVICE UNDER WSL: the paravirtualized GPU's one device node, through which the WSL driver reaches the card",
+    "host:/dev/nvidia*": "THE DEVICE ON LINUX: the driver's device nodes (nvidiactl, nvidia-uvm, nvidia-uvm-tools, nvidia<N>, nvidia-caps), each at itself, where host.devices names a device",
+    "host:/usr/lib/x86_64-linux-gnu/libcuda.so*:/var/tmp/fsla-driver/": "THE DRIVER ON LINUX: its CUDA library, the file named for the driver's version in host.devices and the links that name it (libcuda.so.1), each the file at its name in /var/tmp/fsla-driver, the directory this machine's backend names as a device test's LD_LIBRARY_PATH (Bazel mounts only onto a path the machine has, and a file at its own path in the shell layer's copy of the loader's directory fails: the front door makes an empty placeholder there, the driver's file in the sandbox)",
+    "host:/usr/lib/x86_64-linux-gnu/libnvidia-*.so*:/var/tmp/fsla-driver/": "THE DRIVER ON LINUX: its other user-space libraries libcuda loads (libnvidia-ptxjitcompiler, libnvidia-ml, ...), each a file named for the driver's version in host.devices or a link naming one, at its name in /var/tmp/fsla-driver",
+    "host:/tmp/fsla-locks": "THE LOCK DIRECTORY (host.lock_dir), at itself and writable: a device test on this machine's platform takes the machine's GPU lock itself (fsla_devtools.locks.gpu) on these files, beside every other holder on the machine -- a measurement holding it exclusively keeps the test waiting (tested 2026-11-29: a sandboxed test took its shared lock 0.04 s after a host process released its exclusive one); the files are the lock's state, never an input a test's result reads"
   },
   "opt_outs": {
-    "kind:_tier_test": "a test tier or device lane takes the machine's locks in host.lock_dir and reads the dev config through the checkout's .bazel/dev-config, neither of which the sandbox holds; a device tier opens the GPU",
+    "kind:_tier_test": "a CPU test tier takes the machine's quiet lock in host.lock_dir and reads the dev config through the checkout's .bazel/dev-config, on this machine alone (tier.bzl's MACHINE); a device tier or lane is no `_tier_test` and opts out of nothing (its platform's backend says how it runs)",
     "kind:_checkout_test": "a check of the commit reads the checkout's git state, which is no file set",
     "kind:_declarations_test": "the declarations check reads the checkout's tracked files, which git lists, in place",
     "kind:_docrefs_test": "the doc references read the checkout's tracked files and their history in place"

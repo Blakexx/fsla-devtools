@@ -16,7 +16,10 @@ and `tools/compare.py`, and the measurement service. Nothing is invoked wrapped 
 that finds the marker set is a no-op. `os.environ` is inherited by every subprocess a locked process spawns, so this
 covers same-process re-entry (a fixture calling a helper that also locks) and the subprocess case (a tool locking once,
 then launching `compute-sanitizer python -m pytest ...`, whose own fixture sees the marker and proceeds) -- a double
-acquisition cannot deadlock by construction.
+acquisition cannot deadlock by construction. A device test on a remote executor's platform starts with it set
+(`platform`, its backend's environment: `//platforms:executor`): the platform's resources hold the device there, and a
+lock of the box would serialize only what shares it. On this machine's platform the test takes the lock itself, in the
+lock directory the hermetic sandbox mounts at its own path (fsla_devtools.graph.platforms.sandbox_lines).
 
 **THE LOCK FILE.** `host.gpu_lock` in the dev config, default `/tmp/fsla-locks/fsla_gpu.lock`: in the lock directory,
 one path on every machine, which a GPU-touching container's launcher mounts from its host at that same path, so a

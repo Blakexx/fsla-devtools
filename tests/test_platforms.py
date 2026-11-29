@@ -149,9 +149,22 @@ class Platforms(_Config):
         self.assertEqual(platforms.need_set(["gpu_exclusive", "gpu_counters", "sm_90a"]),
                          "sm_90a+gpu_counters+gpu_exclusive")
 
+    def _wsl(self) -> tuple[Path, dict[str, str]]:
+        """A machine root holding WSL's driver (its libraries, the store, the device node), and the mounts naming it."""
+        host = self.root / "machine"
+        for d in ("usr/lib/wsl/lib", "usr/lib/wsl/drivers", "dev"):
+            (host / d).mkdir(parents=True, exist_ok=True)
+        (host / "dev" / "dxg").touch()
+        mounts = {f"host:{host}/usr/lib/wsl/lib:/usr/lib/wsl/lib": "test",
+                  f"host:{host}/usr/lib/wsl/drivers:/usr/lib/wsl/drivers": "test",
+                  f"host:{host}/dev/dxg:/dev/dxg": "test", f"host:{self.root}/locks": "test"}
+        return host, mounts
+
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
-        self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
-        lines = platforms.rc_lines(self.root / "platforms")
+        self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid",
+                  wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+        host, mounts = self._wsl()
+        lines = platforms.rc_lines(self.root / "platforms", host, mounts)
         registered = next(line for line in lines if "--extra_execution_platforms=" in line).split("=", 1)[1].split(",")
         self.assertEqual(registered, [platforms.HOST, "@host_platforms//:local", "@host_platforms//:h100_shared"])
         served = next(line for line in lines if "platforms:served=" in line)
@@ -160,12 +173,110 @@ class Platforms(_Config):
         injected = Path(next(line for line in lines if "--inject_repository=" in line).split("=", 2)[2])
         self.assertTrue((injected / "BUILD.bazel").is_file() and (injected / "REPO.bazel").is_file())
         #: named by its content: the same config writes the same directory, another config another
-        self.assertEqual(platforms.repository(self.root / "platforms"), injected)
-        self.host(devices=[CARD])
-        self.assertNotEqual(platforms.repository(self.root / "platforms"), injected)
+        self.assertEqual(platforms.repository(self.root / "platforms", host), injected)
+        #: this machine's backend is in it, with the locks' keys of the config it reads
+        self.assertIn('name = "local_toolchain"', (injected / "BUILD.bazel").read_text())
+        own = json.loads((injected / "local_config" / "host.json").read_text())
+        self.assertEqual(own["lock_dir"], str(self.root / "locks"))
+        self.assertIn(platforms.LOCAL_TOOLCHAIN, next(line for line in lines if "--extra_toolchains=" in line))
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+        self.assertNotEqual(platforms.repository(self.root / "platforms", host), injected)
+        #: a lock setting is the backend's config: another one, another repository, so the tests run here rerun
+        moved = platforms.repository(self.root / "platforms", host)
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), gpu_shared_slots=3)
+        self.assertNotEqual(platforms.repository(self.root / "platforms", host), moved)
         #: a machine that serves nothing sets no flag: its default serves nothing
         self.host()
         self.assertFalse([line for line in platforms.rc_lines(self.root / "platforms") if "served" in line])
+
+    def test_the_local_backend_hands_a_device_test_its_config_and_the_driver_s_directory(self):
+        text = platforms.build_file(platforms.local([CARD]), [], "/usr/lib/wsl/lib")
+        backend = text.split("gpu_backend(")[1].split("\n)\n")[0]
+        self.assertIn('config = "local_config/host.json"', backend)
+        self.assertIn('env = {"LD_LIBRARY_PATH": "/usr/lib/wsl/lib"}', backend)
+        #: no requirement: nothing takes it out of the sandbox; the platform's strategies keep it here
+        self.assertNotIn("requirements", backend)
+        self.assertNotIn("env =", platforms.build_file(platforms.local([]), []).split("gpu_backend(")[1].split("\n)\n")[0])
+        #: the config is the locks' keys alone
+        self.host(lock_dir=str(self.root / "locks"), gpu_lock=str(self.root / "locks" / "gpu.lock"))
+        self.assertEqual(sorted(json.loads(platforms.local_config())), sorted(platforms.LOCK_KEYS))
+
+    def test_under_wsl_the_sandbox_mounts_the_driver_s_libraries_its_store_and_dxg_each_at_itself(self):
+        self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"))
+        host, mounts = self._wsl()
+        pairs, library = platforms.driver_mounts([CARD], host)
+        self.assertEqual([t for _, t in pairs], ["/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg"])
+        self.assertEqual(library, "/usr/lib/wsl/lib")
+        lines = platforms.sandbox_lines([CARD], mounts, host)
+        self.assertIn(f"build --sandbox_add_mount_pair={host}/dev/dxg:/dev/dxg", lines)
+        locks = self.root / "locks"
+        self.assertIn(f"build --sandbox_add_mount_pair={locks}:{locks}", lines)
+        self.assertIn(f"build --sandbox_writable_path={locks}", lines)
+        self.assertTrue(locks.is_dir())
+        self.assertEqual(lines[-1], f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox")
+        #: the store absent: refused, never a sandbox whose CUDA finds no driver
+        (host / "usr/lib/wsl/drivers").rmdir()
+        with self.assertRaises(SystemExit):
+            platforms.driver_mounts([CARD], host)
+
+    def test_on_linux_the_sandbox_mounts_the_nodes_and_the_driver_s_libraries_of_its_version_onto_placeholders(self):
+        self.host(devices=[CARD], lock_dir=str(self.root / "locks"))
+        host = self.root / "machine"
+        lib = host / "usr/lib/x86_64-linux-gnu"
+        lib.mkdir(parents=True)
+        (host / "dev").mkdir()
+        for node in ("nvidia0", "nvidiactl", "nvidia-uvm", "null"):
+            (host / "dev" / node).touch()
+        for name in ("libcuda.so.610.88", "libnvidia-ml.so.610.88", "libnvidia-ptxjitcompiler.so.610.88",
+                     "libcudadebugger.so.610.88", "libnvidia-ml.so.580.1", "libz.so.1.2.11"):
+            (lib / name).write_text(name)
+        (lib / "libcuda.so.1").symlink_to("libcuda.so.610.88")
+        (lib / "libnvidia-ml.so.1").symlink_to("libnvidia-ml.so.610.88")
+        (lib / "libz.so.1").symlink_to("libz.so.1.2.11")
+        pairs, library = platforms.driver_mounts([CARD], host)
+        self.assertEqual(library, platforms.DRIVER_DIR)
+        self.assertEqual(sorted(t for _, t in pairs if t.startswith("/dev/")),
+                         ["/dev/nvidia-uvm", "/dev/nvidia0", "/dev/nvidiactl"])
+        libraries = {t: s for s, t in pairs if not t.startswith("/dev/")}
+        self.assertEqual(sorted(libraries), [f"{platforms.DRIVER_DIR}/{n}" for n in (
+            "libcuda.so.1", "libcuda.so.610.88", "libnvidia-ml.so.1", "libnvidia-ml.so.610.88",
+            "libnvidia-ptxjitcompiler.so.610.88")])
+        #: a link is mounted as the file it names; another driver's version, the debugger and the system's are not
+        self.assertEqual(libraries[f"{platforms.DRIVER_DIR}/libcuda.so.1"], str(lib / "libcuda.so.610.88"))
+        #: the real allowlist names every one of them on a real machine's paths
+        allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
+        for source, target in pairs:
+            real = "/" + str(Path(source).relative_to(host))
+            self.assertTrue(platforms.declared((real, target), allow), (real, target))
+        self.assertFalse(platforms.declared(("/srv/elsewhere/libcuda.so.1", f"{platforms.DRIVER_DIR}/libcuda.so.1"), allow))
+        system = ("/usr/lib/x86_64-linux-gnu/libz.so.1", f"{platforms.DRIVER_DIR}/libz.so.1")
+        self.assertFalse(platforms.declared(system, allow))
+        self.assertFalse(platforms.declared(("/usr/lib/x86_64-linux-gnu/libcuda.so.1", "/usr/lib/libcuda.so.1"), allow))
+        #: the placeholders are made on the machine, empty
+        mounts = {f"host:{host}/dev/*:/dev/": "test", f"host:{lib}/*:{platforms.DRIVER_DIR}/": "test",
+                  f"host:{self.root}/locks": "test"}
+        platforms.sandbox_lines([CARD], mounts, host)
+        placeholder = host / platforms.DRIVER_DIR.lstrip("/") / "libcuda.so.1"
+        self.assertEqual(placeholder.read_text(), "")
+        #: a mount no entry names is refused
+        with self.assertRaises(SystemExit):
+            platforms.sandbox_lines([CARD], {f"host:{host}/dev/*:/dev/": "test", f"host:{self.root}/locks": "test"}, host)
+        #: no libcuda of the configured driver: refused
+        with self.assertRaises(SystemExit):
+            platforms.driver_mounts([{**CARD, "driver": "620.1"}], host)
+
+    def test_the_real_allowlist_names_the_desk_s_wsl_driver_and_the_default_lock_directory(self):
+        allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
+        for path in ("/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia-uvm",
+                     config.MACHINE["host"]["lock_dir"].default):
+            self.assertTrue(platforms.declared((path, path), allow), path)
+        self.assertFalse(platforms.declared(("/usr/lib/wsl", "/usr/lib/wsl"), allow))
+        self.assertFalse(platforms.declared(("/srv", "/srv"), allow))
+
+    def test_a_machine_with_no_device_mounts_nothing_and_keeps_its_platform_in_the_sandbox(self):
+        self.assertEqual(platforms.driver_mounts([]), ([], None))
+        self.assertEqual(platforms.sandbox_lines([], {}),
+                         [f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
 
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()

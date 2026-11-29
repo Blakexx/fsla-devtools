@@ -405,9 +405,12 @@ library; realizing a cell needs torch.
 ## The dev config and the machine's locks
 
 Every value that depends on the machine lives in one directory of JSON files, one a section: `~/.config/fsla/`, or the
-directory `FSLA_DEV_CONFIG` names (a container, a test). A test that takes the machine's locks (a tier, a check of the
-commit) reads the directory the front door ran with through the checkout's `.bazel/dev-config`, the front door's link
-(`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
+directory `FSLA_DEV_CONFIG` names (a container, a test). A CPU tier or a check of the commit, which run on this machine
+alone, read the directory the front door ran with through the checkout's `.bazel/dev-config`, the front door's link
+(`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A
+device test reads no path of the checkout: its dev config is its platform's backend's, an input -- on this machine the
+locks' keys of its config (`@host_platforms//:local_config/host.json`), on an executor's platform none, the defaults
+([GPU routing](#gpu-routing)). A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
 machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s `gpu_devices`) and the grants its own platform offers (`device_grants`: [GPU routing](#gpu-routing)), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
@@ -523,7 +526,10 @@ commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the herm
 `--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why, and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
 `no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
 `kind:<rule>`; an action's own `execution_requirements` opt-out (`no-sandbox`, `no-remote-exec`, `no-cache`, ...), which the aspect
-cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>`. A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
+cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>`. The machine's device is the one host
+input the front door adds, on a machine whose `host.devices` names one and only where a `host:` entry of this module's
+`mounts` names each mount (a pattern, `host:<source>[:<target>]`, a target ending `/` a directory of names): [the local
+sandbox](#the-local-sandbox). A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
 the checks that run on a store venv wait for the environment composed in the graph.
 
 <a id="the-shell-layer"></a>**The shell layer** (`fsla_devtools.shell_layer`). What a sandboxed action runs without
@@ -866,11 +872,36 @@ A need is a constraint value of `//platforms` (`bazel/private/build/gpu.bzl`'s `
 the profiler reads the counters; `gpu_clock_lock`, the machine's guard holds the SM clock; `gpu_exclusive`, one action
 at a time on the device). The needs constrain the test's `test` exec group, which runs its test action (Bazel 9.3.1
 runs a test's action on that group, never on the target's default one), and the backend toolchain resolved there gives
-the action its requirements: a platform's `gpu_backend` is `local` (`no-remote-exec`, `no-sandbox`: it runs here, as a
-tier tagged `MACHINE` does) or `executor` (none: it is the remote executor's action, the platform's `exec_properties`
-its Command's platform). A tier without needs is a CPU tier, which sees no device. Every device test takes
-`resources:gpu:1`, which only this machine's scheduling reads; an executor's own resource is its platform's exec property
-(`resources:gpu_share=N`).
+the action how it runs: a platform's `gpu_backend` is `local` (this machine's, written into `@host_platforms` with its
+platform) or `executor` (`//platforms:executor`: the remote executor's action in its own isolation, the platform's
+`exec_properties` its Command's platform). Neither gives a requirement, so no device test opts out of the sandbox or the
+executor (the hermetic check's `opt_outs` names none: [the hermetic check](#the-hermetic-check)). A tier without needs is a CPU
+tier, which sees no device. Every device test takes `resources:gpu:1`, which only this machine's scheduling reads; an
+executor's own resource is its platform's exec property (`resources:gpu_share=N`).
+
+<a id="the-local-sandbox"></a>**On this machine a device test runs in the workspace's hermetic sandbox, which mounts
+the device and nothing else of the host** (`fsla_devtools.graph.platforms.sandbox_lines`, written into the workspace rc
+where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
+front door refuses one no entry names): under WSL (`host.wsl_lib`) the driver's libraries `/usr/lib/wsl/lib`, the
+driver store beside them `/usr/lib/wsl/drivers` (WSL's libcuda opens the store's own: without it CUDA finds no driver)
+and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space libraries -- the files of
+`/usr/lib/x86_64-linux-gnu` named for the version `host.devices` gives (`libcuda.so.<driver>`,
+`libnvidia-<part>.so.<driver>`) and the links naming them -- each onto an empty placeholder of the same name the front
+door makes in `/var/tmp/fsla-driver` (Bazel 9.3.1 mounts only onto a path the machine has, and a file mounted at its own
+path in the shell layer's copy of the loader's directory fails, "Invalid cross-device link"); and the lock directory
+(`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where the test takes the machine's GPU lock itself beside
+every other holder (a measurement holding it exclusively keeps it waiting). Bazel's mounts are a server's, never an
+action's, so every sandboxed action of such a machine sees them; only a device test opens them. This machine's backend gives the test its
+`LD_LIBRARY_PATH` (the driver's library directory in the sandbox) and its dev config (the locks' keys of this machine's
+config, `LOCK_KEYS`, an input: a changed lock setting reruns its tests). The mounts are no part of any action's key
+(the workspace rc's mount set is, [the shell layer](#the-shell-layer)): a device test here is keyed on its platform's
+`gpu_devices` (each card's driver), and an action that opens no device does not move with the driver. The platform's
+actions run in the sandbox alone and never on the executor: its strategies are `linux-sandbox`
+(`--allowed_strategies_by_exec_platform=@@+local_repository+host_platforms//:local=linux-sandbox`; Bazel 9.3.1 takes the
+injected repository's canonical name only, and ignores `@host_platforms//:local` silently), so a sandbox Bazel cannot
+make fails the test loudly instead of falling back to `local`, as the workspace's `linux-sandbox,local` would. On an
+executor's platform the device is held by the platform's resources: the test starts with the GPU lock held
+(`FSLA_GPU_LOCK_HELD=platform`, the executor backend's environment) and reads the dev config's defaults.
 
 **A pass is keyed on the platform it ran on.** A device test's Command carries its platform's exec properties, and the
 action's digest (and this machine's action cache) holds them, so a pass is the platform's and never replayed for
@@ -941,8 +972,12 @@ naming `bazel --gpu start`. Under a router of boxes alone (no BuildBuddy entry, 
 keeps every action of Bazel's host platform here (`platforms.HOST_RESOLVED`'s
 `--allowed_strategies_by_exec_platform=@@platforms//host:host=linux-sandbox,local`; Bazel's alias of the host platform
 names no resolved platform, and Bazel 9.3.1 names the module's repository `platforms` in every workspace). This
-machine's own platform takes no such line: Bazel filters a test's strategies by its target's platform, not its `test`
-exec group's, so one would keep a remote tier here too (seen on Modal, 2026-11-29).
+machine's own platform's line is the local sandbox's (`linux-sandbox`, [above](#the-local-sandbox)), by the injected
+repository's canonical name, and it binds only the tests routed to `local`: Bazel 9.3.1 filters a test's spawn by its
+`test` exec group's platform -- a line for the host platform moved a local test's build actions and not its test, and one
+for `local` left a test routed to a pool's platform where it was (2026-11-29). A line naming `@host_platforms//:local`,
+an apparent name, matches no platform (Modal's trial of 2026-11-29 ran its remote tiers here beside one, for a cause
+not yet placed).
 Bazel reads a platform's `resources:<name>` exec property as a request of its own resource manager, also for a
 remote test, so a command runs with `--local_resources=<name>=<capacity>` until the rc declares it.
 

@@ -1,22 +1,23 @@
 """THE PYTEST TIERS AND DEVICE LANES (`pytest_tier`, `device_lane`): a tier's inputs copied into a real tree, the machine's
 locks taken by the tests themselves. A device tier or lane is one that declares its `needs` (gpu.bzl's `NEEDS`), routed
-by execution platform: the needs constrain its `test` exec group, the backend of the platform that resolves gives its
-action's requirements, and that platform's exec properties (its architecture, grants and pool, or this machine's
-devices) are its pass's key; a machine none of whose platforms serves the needs skips it (README.md#gpu-routing).
+by execution platform: the needs constrain its `test` exec group, the backend of the platform that resolves says how it
+runs (in the hermetic sandbox here, or as an executor's action) with what environment and dev config, both inputs, and
+that platform's exec properties (its architecture, grants and pool, or this machine's devices) are its pass's key; a
+machine none of whose platforms serves the needs skips it (README.md#gpu-routing). A device test reads no path of the
+checkout.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
-load(":gpu.bzl", "BACKEND", "backend_requirements", "needs_compatibility", "needs_constraints")
+load(":gpu.bzl", "BACKEND", "backend", "needs_compatibility", "needs_constraints")
 
 _TIER = """\
 #!/bin/bash
 # a test tier or device lane (fsla_devtools' pytest_tier, device_lane): its inputs copied into a real tree, the tree's
-# packages importable from it; the machine's dev config the one the front door linked into the checkout the anchor
-# resolves to (its `.bazel/dev-config`), never a path in the test's environment
+# packages importable from it; a CPU tier's dev config the one the front door linked into the checkout the anchor
+# resolves to (its `.bazel/dev-config`), a device test's its platform's backend's, an input
 set -euo pipefail
-{venv}export FSLA_DEV_CONFIG="$(dirname "$(readlink -f {anchor})")/.bazel/dev-config"
-tree="$TEST_TMPDIR/tree"
+{venv}{config}tree="$TEST_TMPDIR/tree"
 cp -rL "$TEST_SRCDIR/_main" "$tree"
 rm -f "$tree/$TEST_BINARY"
 cd "$tree"
@@ -49,6 +50,22 @@ exec "$venv/bin/python" -m pytest -p no:cacheprovider -p fsla_devtools.graph.pyt
 #: a tier with no device sees none; every tier reads the machine's dev config (its locks)
 _NO_DEVICE = 'export CUDA_VISIBLE_DEVICES=""\n'
 
+#: a CPU tier's dev config: the front door's link in the checkout the anchor resolves to, on this machine alone (`MACHINE`)
+_CHECKOUT_CONFIG = 'export FSLA_DEV_CONFIG="$(dirname "$(readlink -f {anchor})")/.bazel/dev-config"\n'
+
+def _device_config(ctx, files):
+    """A device test's dev config and environment, its backend's: the backend's `host.json` (an input, `files` takes it)
+    or none -- an empty directory, the defaults -- and what the backend exports."""
+    own = backend(ctx)
+    if own.config:
+        path = own.config.short_path
+        where = path[len("../"):] if path.startswith("../") else "_main/" + path
+        files.append(own.config)
+        line = 'export FSLA_DEV_CONFIG="$(dirname "$TEST_SRCDIR/%s")"\n' % where
+    else:
+        line = 'export FSLA_DEV_CONFIG="$TEST_TMPDIR/dev-config"\n'
+    return line + "".join(["export %s=%s\n" % (k, shell.quote(v)) for k, v in sorted(own.env.items())])
+
 def _tier_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     env = environment(ctx)
@@ -75,15 +92,24 @@ def _tier_impl(ctx):
     repos, repo_files = repo_exports(ctx)
     carried = [target.files for target in ctx.attr.tools] + repo_files
     toolkit = _TOOLKIT.format(nvcc = ctx.file.nvcc.short_path) if ctx.attr.nvcc else ""
-    body = _TIER.format(venv = venv_line(env), anchor = shell.quote(ctx.file.anchor.short_path), machine = "" if hasattr(ctx.attr, "needs") else _NO_DEVICE, toolkit = toolkit, repos = repos,
-                        run = run)
+    device = hasattr(ctx.attr, "needs")
+    own = []
+    if device:
+        config = _device_config(ctx, own)
+    elif ctx.file.anchor:
+        config = _CHECKOUT_CONFIG.format(anchor = shell.quote(ctx.file.anchor.short_path))
+        own.append(ctx.file.anchor)
+    else:
+        fail("%s: a CPU tier names its `anchor`, the workspace's MODULE.bazel, by which it finds the dev config" % ctx.label)
+    body = _TIER.format(venv = venv_line(env), config = config, machine = "" if device else _NO_DEVICE, toolkit = toolkit,
+                        repos = repos, run = run)
     ctx.actions.write(script, body, is_executable = True)
-    files = depset(ctx.files.data + ctx.files.toolkit + [ctx.file.anchor], transitive = carried)
+    files = depset(ctx.files.data + ctx.files.toolkit + own, transitive = carried)
     out = [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
-    if hasattr(ctx.attr, "needs"):
-        #: a device test: its action runs as its platform's backend says (on this machine, or on an executor), keyed on
-        #: the platform's exec properties, which its Command carries
-        out.append(testing.ExecutionInfo(backend_requirements(ctx), exec_group = "test"))
+    if device:
+        #: a device test: its action runs in its `test` exec group, as its platform's backend says (in the hermetic
+        #: sandbox here, or as an executor's action), keyed on the platform's exec properties, which its Command carries
+        out.append(testing.ExecutionInfo(backend(ctx).requirements, exec_group = "test"))
     return out
 
 _TIER_ATTRS = {
@@ -95,8 +121,8 @@ _TIER_ATTRS = {
     "data": attr.label_list(allow_files = True, doc = "what it reads: the tree and what the graph builds for it"),
     "repos": attr.label_keyed_string_dict(allow_files = True, doc = REPOS_DOC),
     "venv": VENV_ATTR,
-    "anchor": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel, which " +
-                                                                           "resolves to the checkout"),
+    "anchor": attr.label(allow_single_file = True, doc = "a CPU tier's: the workspace's MODULE.bazel, which resolves " +
+                                                         "to the checkout (a device test reads its backend's config)"),
     "toolkit": attr.label(doc = "a pinned CUDA toolkit the tests compile, assemble and disassemble with: an input, " +
                                 "so a new one reruns them"),
     "nvcc": attr.label(allow_single_file = True, doc = "the toolkit's nvcc, by which the tests find it"),
@@ -128,8 +154,8 @@ MACHINE = ["no-sandbox", "no-remote-exec"]
 
 def _device_test(name, needs, tags, **kwargs):
     """A device test routed by its needs: the GPU resource for this machine's scheduling (an executor's own resource is
-    its platform's exec property), the sandbox and the executor its backend's, and compatible only where the machine
-    serves its needs."""
+    its platform's exec property), how and where it runs its platform's (no tag opts it out of the sandbox or the
+    executor), and compatible only where the machine serves its needs."""
     if not needs:
         fail("%s: a device test declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
     _device_tier_test(name = name, needs = needs, tags = tags + [GPU],
@@ -138,10 +164,12 @@ def _device_test(name, needs, tags, **kwargs):
 
 def pytest_tier(name, needs = [], tags = [], **kwargs):
     """A test tier as one target. A CPU tier runs on this machine outside the sandbox (`MACHINE`) and sees no device: it
-    takes the machine's quiet lock itself (`host.lock_dir`, in `/tmp` by default, which a sandboxed test sees as its own).
-    A device tier declares its `needs` (`["sm_90a"]`, gpu.bzl's `NEEDS`): it takes the GPU (`GPU`) and the GPU lock
-    itself (`host.gpu_lock`), and runs on the first of the machine's execution platforms that satisfies its needs, this
-    machine's own first, its backend saying how; a machine that serves none skips it."""
+    takes the machine's quiet lock itself (`host.lock_dir`, in `/tmp` by default) and reads the dev config through the
+    checkout (`anchor`). A device tier declares its `needs` (`["sm_90a"]`, gpu.bzl's `NEEDS`): it takes the GPU (`GPU`),
+    and runs on the first of the machine's execution platforms that satisfies its needs, this machine's own first, its
+    backend saying how -- here in the hermetic sandbox, taking the GPU lock itself (`host.gpu_lock`, in the lock directory
+    the sandbox mounts); on an executor's platform, whose resources hold the device, none; a machine that serves none
+    skips it."""
     if needs:
         _device_test(name, needs, tags, **kwargs)
         return
