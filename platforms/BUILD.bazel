@@ -3,7 +3,8 @@
 platforms themselves are the machine's, written by the front door from the dev config into `@host_platforms`
 (`fsla_devtools.graph.platforms`); no repository names a GPU provider. Docs: README.md#gpu-routing."""
 
-load("//bazel/private/build:gpu.bzl", "gpu_backend")
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
+load("//bazel/private/build:gpu.bzl", "gpu_backend", "need_set_targets")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -83,9 +84,8 @@ constraint_value(
 )
 
 #: THE BACKEND KIND behind a platform, on which the backend toolchain resolves: this machine (`backend_local`), a remote
-#: executor's pool (`backend_executor`), a serverless shim (`backend_shim`, no toolchain yet), and the front door's last
-#: platforms, which only report that nothing matched (`backend_unmatched`). No default: a platform with no backend runs
-#: no device test
+#: executor's pool (`backend_executor`) and a serverless shim (`backend_shim`, no toolchain yet). No default: a platform
+#: with no backend runs no device test
 constraint_setting(name = "gpu_backend")
 
 constraint_value(
@@ -103,10 +103,17 @@ constraint_value(
     constraint_setting = ":gpu_backend",
 )
 
-constraint_value(
-    name = "backend_unmatched",
-    constraint_setting = ":gpu_backend",
+#: THE NEED SETS THE MACHINE SERVES: the front door sets `served` to every need set one of its execution platforms
+#: satisfies (fsla_devtools.graph.platforms.served, `--@fsla_devtools//platforms:served=sm_86,sm_86+gpu_exclusive,...`),
+#: and a device test is compatible only while its own is among them (gpu.bzl's `needs_compatibility`): `serves_<set>`
+#: and `no_platform_serves_<set>` for every set a test may declare. Unset (no front door, a build by its own pins), the
+#: machine serves none
+string_list_flag(
+    name = "served",
+    build_setting_default = [],
 )
+
+need_set_targets()
 
 #: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and its kinds' toolchains, which the front door registers
 #: (`--extra_toolchains`): on this machine a device test runs outside the sandbox and never on an executor; on an

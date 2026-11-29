@@ -1,6 +1,7 @@
 """The machine's execution platforms (`fsla_devtools.graph.platforms`): this machine's own from its devices, the remote
-GPU platforms from `host.gpu_platforms` while an executor is named, their order (Bazel's host platform first, the
-`unmatched` ones last), the repository the front door injects, and its vocabulary held to `//platforms`."""
+GPU platforms from `host.gpu_platforms` while an executor is named, their order (Bazel's host platform first), each
+one's exec properties (its pass's key), the need sets they serve, the repository the front door injects, and its
+vocabulary held to `//platforms`."""
 from __future__ import annotations
 
 import json
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from fsla_devtools import config
-from fsla_devtools.graph import front_door, platforms
+from fsla_devtools.graph import devices, front_door, platforms
 
 CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680", "driver": "610.88", "compute_cap": "8.6",
         "memory_mib": 12288}
@@ -95,11 +96,14 @@ class Platforms(_Config):
         self.assertEqual([p["name"] for p in platforms.remote()], ["h100_shared"])
         self.host(gpu_platforms=[{k: v for k, v in H100.items() if k not in ("grants", "exec_properties")}],
                   remote_executor="grpcs://executor.invalid")
-        self.assertEqual((platforms.remote()[0]["grants"], platforms.remote()[0]["exec_properties"]), ([], {}))
+        #: its exec properties are its architecture alone, which keys it
+        self.assertEqual((platforms.remote()[0]["grants"], platforms.remote()[0]["exec_properties"]),
+                         ([], {"gpu_arch": "sm_90a"}))
 
     def test_the_key_refuses_a_malformed_entry(self):
         for bad in ({**H100, "arch": "sm_89"}, {**H100, "backend": "shim"}, {**H100, "grants": ["root"]},
-                    {**H100, "name": "local"}, {**H100, "name": "unmatched_x"}, {**H100, "name": "H100"},
+                    {**H100, "name": "local"}, {**H100, "name": "H100"},
+                    {**H100, "exec_properties": {"gpu_devices": "[]"}},
                     {**H100, "provider": "nebius"}, {k: v for k, v in H100.items() if k != "arch"},
                     {**H100, "exec_properties": {"Pool": 1}}):
             with self.subTest(bad=bad):
@@ -110,45 +114,67 @@ class Platforms(_Config):
         self.assertIsNotNone(platforms.invalid([H100, H100]))
         self.assertIsNone(platforms.invalid([H100]))
 
-    def test_the_build_file_holds_the_machine_s_platforms_and_the_unmatched_ones_last(self):
+    def test_the_build_file_holds_the_machine_s_platforms_each_keyed_by_its_exec_properties(self):
         self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
         text = platforms.build_file(platforms.local([CARD]), platforms.remote())
         names = re.findall(r'platform\(\n    name = "([^"]+)"', text)
-        self.assertEqual(names, ["local", "h100_shared", "unmatched_sm_86", "unmatched_sm_90a", "unmatched_sm_100a"])
+        self.assertEqual(names, ["local", "h100_shared"])
         self.assertIn('"Pool": "h100"', text)
         self.assertIn('"resources:gpu_share": "1"', text)
-        #: this machine's own platform carries no exec property: a property would key every action on it
+        #: this machine's own platform is keyed on its devices, as the config names them, its architecture and grants
+        own = platforms.local([CARD])["exec_properties"]
+        self.assertEqual(own, {"gpu_devices": devices.encoded([CARD]), "gpu_arch": "sm_86", "gpu_exclusive": "granted"})
         local = text.split('platform(\n    name = "local"')[1].split("\n)\n")[0]
-        self.assertNotIn("exec_properties", local)
-        self.assertIn("h100_shared (sm_90a; grants gpu_counters, gpu_clock_lock)", text)
+        self.assertIn('"gpu_devices": ', local)
+        #: another card, or another driver, is another key
+        self.assertNotEqual(platforms.local([{**CARD, "driver": "580.1"}])["exec_properties"], own)
+        #: a pool's platform carries its architecture and grants beside its own properties
+        self.assertEqual(platforms.remote()[0]["exec_properties"],
+                         {**H100["exec_properties"], "gpu_arch": "sm_90a", "gpu_counters": "granted",
+                          "gpu_clock_lock": "granted"})
+        #: a machine with no device: no key of a device
+        self.assertEqual(platforms.local([])["exec_properties"], {})
 
-    def test_the_failure_names_the_key_that_adds_a_platform(self):
-        text = platforms.described(platforms.local([CARD]), [])
-        self.assertIn("local (sm_86; grants gpu_exclusive) from host.devices", text)
-        self.assertIn("host.gpu_platforms names none", text)
-        self.host(gpu_platforms=[H100])
-        self.assertIn("1 entries are not registered while no executor is set",
-                      platforms.described(platforms.local([]), []))
+    def test_the_need_sets_served_are_every_subset_of_a_platform_s_architecture_and_grants(self):
+        self.assertEqual(platforms.served([platforms.local([CARD])]), ["gpu_exclusive", "sm_86", "sm_86+gpu_exclusive"])
+        self.assertEqual(platforms.served([platforms.local([])]), [])
+        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        sets = platforms.served([platforms.local([CARD]), *platforms.remote()])
+        self.assertIn("sm_90a+gpu_counters+gpu_clock_lock", sets)
+        self.assertIn("gpu_counters", sets)
+        #: no platform has sm_90a with the GPU lock's exclusivity, nor sm_86 with the counters
+        self.assertNotIn("sm_90a+gpu_exclusive", sets)
+        self.assertNotIn("sm_86+gpu_counters", sets)
+        #: the name is the needs' order-free set, as gpu.bzl's `need_set` writes it
+        self.assertEqual(platforms.need_set(["gpu_exclusive", "gpu_counters", "sm_90a"]),
+                         "sm_90a+gpu_counters+gpu_exclusive")
 
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
         self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
         lines = platforms.rc_lines(self.root / "platforms")
         registered = next(line for line in lines if "--extra_execution_platforms=" in line).split("=", 1)[1].split(",")
-        self.assertEqual(registered[:3], [platforms.HOST, "@host_platforms//:local", "@host_platforms//:h100_shared"])
-        self.assertTrue(all(name.startswith("@host_platforms//:unmatched_") for name in registered[3:]))
+        self.assertEqual(registered, [platforms.HOST, "@host_platforms//:local", "@host_platforms//:h100_shared"])
+        served = next(line for line in lines if "platforms:served=" in line)
+        self.assertTrue(served.startswith("common --@fsla_devtools//platforms:served=gpu_clock_lock,"))
+        self.assertIn(",sm_86+gpu_exclusive,", served)
         injected = Path(next(line for line in lines if "--inject_repository=" in line).split("=", 2)[2])
         self.assertTrue((injected / "BUILD.bazel").is_file() and (injected / "REPO.bazel").is_file())
         #: named by its content: the same config writes the same directory, another config another
         self.assertEqual(platforms.repository(self.root / "platforms"), injected)
         self.host(devices=[CARD])
         self.assertNotEqual(platforms.repository(self.root / "platforms"), injected)
+        #: a machine that serves nothing sets no flag: its default serves nothing
+        self.host()
+        self.assertFalse([line for line in platforms.rc_lines(self.root / "platforms") if "served" in line])
 
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()
         values = set(re.findall(r'constraint_value\(\n    name = "([^"]+)"', text))
         self.assertLessEqual({*platforms.ARCHS.values(), *platforms.GRANTS, "gpu_none"}, values)
-        self.assertLessEqual({f"backend_{b}" for b in (*platforms.BACKENDS, "local", "unmatched")}, values)
+        self.assertLessEqual({f"backend_{b}" for b in (*platforms.BACKENDS, "local")}, values)
         self.assertIn('toolchain_type(name = "backend")', text)
+        self.assertIn('name = "served"', text)
+        self.assertIn("need_set_targets()", text)
 
 
 class FrontDoorPlatforms(_Config):

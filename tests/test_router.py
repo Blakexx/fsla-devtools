@@ -233,7 +233,7 @@ class NativeLinkConfig(Machine):
                                                "ac": [{"instance_name": "", "ac_store": "LOCAL_AC"}],
                                                "bytestream": [{"instance_name": "", "cas_store": "LOCAL_CAS"}],
                                                "capabilities": [{"instance_name": ""}]})
-        #: the BuildBuddy pool's platform carries no routing property: the default takes it
+        #: the BuildBuddy pool's platform is no route's: the default takes it
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
         self.assertNotIn("a100", json.dumps(schedulers["ROUTER"]))
 
@@ -274,6 +274,16 @@ class NativeLinkConfig(Machine):
         self.assertIn("would take platform", str(refused.exception))
         self.host(gpu_platforms=[H100, {**second, "exec_properties": {"Pool": "pcie"}}])
         self.assertEqual([b["worker_port"] for b in router.providers(router.expanded(value))], [50061, 50062])
+
+    def test_a_route_that_would_take_a_pool_s_actions_is_refused(self):
+        #: a pool the default serves carries its architecture and grants too: a route matching all of them is refused
+        pool = {**H100, "name": "bb_h100", "exec_properties": {**H100["exec_properties"], "use-self-hosted-executors": "true"}}
+        self.host(gpu_platforms=[H100, pool])
+        with self.assertRaises(SystemExit) as refused:
+            router.providers(router.expanded(self.boxed()))
+        self.assertIn("would take platform 'bb_h100'", str(refused.exception))
+        self.host(gpu_platforms=[H100, {**pool, "exec_properties": {"Pool": "bb-h100"}}])
+        self.assertEqual(len(router.providers(router.expanded(self.boxed()))), 1)
 
     def test_an_undeclared_platform_and_an_uncounted_resource_are_refused(self):
         self.host(gpu_platforms=[POOL])
@@ -339,7 +349,7 @@ class MachineRc(Machine):
         self.host(gpu_platforms=[pool], remote="router", router=self.routed())
         self.assertEqual([p["name"] for p in platforms.remote()], ["h100"])
 
-    def test_a_provider_s_platform_carries_the_routing_properties_and_a_pool_s_does_not(self):
+    def test_every_platform_carries_the_routing_properties_its_key(self):
         self.host(gpu_platforms=[H100, POOL], remote="router", router=self.boxed())
         #: a provider's platform registers while its box is up (fsla_devtools.graph.gpu, tests/test_boxes.py)
         with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}):
@@ -347,7 +357,7 @@ class MachineRc(Machine):
         self.assertEqual(got["h100"], {"Pool": "h100", "resources:gpu_share": "1", "gpu_arch": "sm_90a",
                                        "gpu_counters": "granted", "gpu_clock_lock": "granted",
                                        "gpu_exclusive": "granted"})
-        self.assertEqual(got["a100"], POOL["exec_properties"])
+        self.assertEqual(got["a100"], {**POOL["exec_properties"], "gpu_arch": "sm_90a"})
         text = self.rc()
         self.assertIn("--remote_executor=grpc://localhost:50051", text)
         self.assertEqual(text.count("--credential_helper=localhost="), 1)

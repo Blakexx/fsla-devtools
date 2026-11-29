@@ -39,8 +39,9 @@ MACHINE: dict[str, dict[str, Key]] = {
     "host": {
         "nvcc_threads": Key("int", 2, "the nvcc -t the front door hands an older commit a `bundle` builds by its own "
                             "pins (FSLA_NVCC_THREADS); today's graph compiles with a unit's architecture count"),
-        #: THE MACHINE'S DEVICES (fsla_devtools.graph.devices), chosen here and never detected: what every device tier
-        #: is keyed on (the `host_gpu` repository), held to the driver's by the machine check
+        #: THE MACHINE'S DEVICES (fsla_devtools.graph.devices), chosen here and never detected: what every device test
+        #: run here (this machine's platform's `gpu_devices`) and every instrument on the device (the `host_gpu`
+        #: repository) is keyed on, held to the driver's by the machine check
         "devices": Key("devices?", None, "the machine's GPUs, each {\"name\", \"uuid\", \"driver\", \"compute_cap\", "
                        "\"memory_mib\"} as nvidia-smi names them (`bazel run //:check` prints the line); the identity "
                        "every device test is keyed on. Null or []: no device"),

@@ -1,12 +1,13 @@
 """THE PYTEST TIERS AND DEVICE LANES (`pytest_tier`, `device_lane`): a tier's inputs copied into a real tree, the machine's
-locks taken by the tests themselves. A device tier or lane that declares its `needs` (gpu.bzl's `NEEDS`) is routed by
-execution platform: the needs constrain its `test` exec group, and the backend of the platform that resolves gives its
-action's requirements (README.md#gpu-routing).
+locks taken by the tests themselves. A device tier or lane is one that declares its `needs` (gpu.bzl's `NEEDS`), routed
+by execution platform: the needs constrain its `test` exec group, the backend of the platform that resolves gives its
+action's requirements, and that platform's exec properties (its architecture, grants and pool, or this machine's
+devices) are its pass's key; a machine none of whose platforms serves the needs skips it (README.md#gpu-routing).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
-load(":gpu.bzl", "BACKEND", "backend_requirements", "needs_constraints")
+load(":gpu.bzl", "BACKEND", "backend_requirements", "needs_compatibility", "needs_constraints")
 
 _TIER = """\
 #!/bin/bash
@@ -74,15 +75,14 @@ def _tier_impl(ctx):
     repos, repo_files = repo_exports(ctx)
     carried = [target.files for target in ctx.attr.tools] + repo_files
     toolkit = _TOOLKIT.format(nvcc = ctx.file.nvcc.short_path) if ctx.attr.nvcc else ""
-    body = _TIER.format(venv = venv_line(env), anchor = shell.quote(ctx.file.anchor.short_path), machine = "" if ctx.attr.devices else _NO_DEVICE, toolkit = toolkit, repos = repos,
+    body = _TIER.format(venv = venv_line(env), anchor = shell.quote(ctx.file.anchor.short_path), machine = "" if hasattr(ctx.attr, "needs") else _NO_DEVICE, toolkit = toolkit, repos = repos,
                         run = run)
     ctx.actions.write(script, body, is_executable = True)
-    #: a device tier's pass is its devices': their identity is one of its inputs
-    identity = [ctx.file.devices] if ctx.attr.devices else []
-    files = depset(ctx.files.data + ctx.files.toolkit + identity + [ctx.file.anchor], transitive = carried)
+    files = depset(ctx.files.data + ctx.files.toolkit + [ctx.file.anchor], transitive = carried)
     out = [DefaultInfo(executable = script, runfiles = ctx.runfiles(transitive_files = files).merge(env.runfiles))]
     if hasattr(ctx.attr, "needs"):
-        #: a routed device test: its action runs as its platform's backend says (on this machine, or on an executor)
+        #: a device test: its action runs as its platform's backend says (on this machine, or on an executor), keyed on
+        #: the platform's exec properties, which its Command carries
         out.append(testing.ExecutionInfo(backend_requirements(ctx), exec_group = "test"))
     return out
 
@@ -100,8 +100,6 @@ _TIER_ATTRS = {
     "toolkit": attr.label(doc = "a pinned CUDA toolkit the tests compile, assemble and disassemble with: an input, " +
                                 "so a new one reruns them"),
     "nvcc": attr.label(allow_single_file = True, doc = "the toolkit's nvcc, by which the tests find it"),
-    "devices": attr.label(allow_single_file = True, doc = "a device tier's: the devices' identity (`host_gpu`), " +
-                                                          "an input of its pass; the tier sees the device"),
 }
 
 _tier_test = rule(
@@ -110,8 +108,8 @@ _tier_test = rule(
     attrs = _TIER_ATTRS,
 )
 
-#: A ROUTED DEVICE TEST: the backend toolchain resolved in its `test` exec group, which runs the test action; its needs,
-#: the constraints that group's platform satisfies (`exec_group_compatible_with`)
+#: A DEVICE TEST: the backend toolchain resolved in its `test` exec group, which runs the test action; its needs, the
+#: constraints that group's platform satisfies (`exec_group_compatible_with`); it sees the device
 _device_tier_test = rule(
     implementation = _tier_impl,
     test = True,
@@ -124,34 +122,32 @@ _device_tier_test = rule(
 #: builds run beside them; the GPU lock holds the machine
 GPU = "resources:gpu:1"
 
-#: ON THIS MACHINE: a tier runs outside the sandbox and never on a remote executor (the front door's
-#: `host.remote_executor`), whose machine holds neither these locks nor the device; its pass is still cached
+#: ON THIS MACHINE: a CPU tier runs outside the sandbox and never on a remote executor (the front door's
+#: `host.remote_executor`), whose machine holds none of these locks; its pass is still cached
 MACHINE = ["no-sandbox", "no-remote-exec"]
 
-def _device_test(name, devices, needs, tags, **kwargs):
+def _device_test(name, needs, tags, **kwargs):
     """A device test routed by its needs: the GPU resource for this machine's scheduling (an executor's own resource is
-    its platform's exec property), the sandbox and the executor its backend's."""
-    if not devices:
-        fail("%s needs %s: a test with needs is a device test, keyed on the devices (`devices`)" % (name, needs))
-    _device_tier_test(name = name, devices = devices, needs = needs, tags = tags + [GPU],
-                      exec_group_compatible_with = {"test": needs_constraints(name, needs)}, **kwargs)
+    its platform's exec property), the sandbox and the executor its backend's, and compatible only where the machine
+    serves its needs."""
+    if not needs:
+        fail("%s: a device test declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
+    _device_tier_test(name = name, needs = needs, tags = tags + [GPU],
+                      exec_group_compatible_with = {"test": needs_constraints(name, needs)},
+                      target_compatible_with = needs_compatibility(needs), **kwargs)
 
-def pytest_tier(name, devices = None, needs = [], tags = [], **kwargs):
-    """A test tier as one target, on this machine outside the sandbox (`MACHINE`): it takes the machine's locks itself
-    -- a device tier the GPU lock (`host.gpu_lock`), a CPU tier's shard the quiet lock (`host.lock_dir`) -- and both live
-    in `/tmp` by default, which a sandboxed test sees as its own. A device tier (`devices`, the devices' identity) takes
-    the GPU (`GPU`); one that declares its `needs` (`["sm_90a"]`, gpu.bzl's `NEEDS`) runs on the first of the machine's
-    execution platforms that satisfies them, this machine's own first, and its backend says how."""
+def pytest_tier(name, needs = [], tags = [], **kwargs):
+    """A test tier as one target. A CPU tier runs on this machine outside the sandbox (`MACHINE`) and sees no device: it
+    takes the machine's quiet lock itself (`host.lock_dir`, in `/tmp` by default, which a sandboxed test sees as its own).
+    A device tier declares its `needs` (`["sm_90a"]`, gpu.bzl's `NEEDS`): it takes the GPU (`GPU`) and the GPU lock
+    itself (`host.gpu_lock`), and runs on the first of the machine's execution platforms that satisfies its needs, this
+    machine's own first, its backend saying how; a machine that serves none skips it."""
     if needs:
-        _device_test(name, devices, needs, tags, **kwargs)
+        _device_test(name, needs, tags, **kwargs)
         return
-    _tier_test(name = name, devices = devices, tags = tags + MACHINE + ([GPU] if devices else []), **kwargs)
+    _tier_test(name = name, tags = tags + MACHINE, **kwargs)
 
-def device_lane(name, cmd, devices, needs = [], tags = [], **kwargs):
-    """A device lane: a command over the tree on the machine's device, as a device tier runs (the GPU, on this machine
-    outside the sandbox, keyed on the devices; routed by its `needs` as a tier is), never part of a suite a commit runs
-    (`manual`)."""
-    if needs:
-        _device_test(name, devices, needs, tags + ["manual"], cmd = cmd, **kwargs)
-        return
-    _tier_test(name = name, cmd = cmd, devices = devices, tags = tags + MACHINE + [GPU, "manual"], **kwargs)
+def device_lane(name, cmd, needs, tags = [], **kwargs):
+    """A device lane: a command over the tree on a device, as a device tier runs (routed by its `needs`, the GPU, keyed on
+    its platform), never part of a suite a commit runs (`manual`)."""
+    _device_test(name, needs, tags + ["manual"], cmd = cmd, **kwargs)

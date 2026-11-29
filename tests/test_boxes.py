@@ -163,8 +163,6 @@ class Registration(_Box):
     def test_a_box_s_platforms_register_only_while_it_is_up(self):
         with mock.patch.object(gpu, "up_platforms", return_value=set()):
             self.assertEqual(platforms.remote(), [])
-            said = platforms.described(platforms.local([]), [])
-            self.assertIn("served by a box that is not up (`bazel --gpu start`", said)
         with mock.patch.object(gpu, "up_platforms", return_value={"h100", "h100_exclusive"}):
             up = platforms.remote()
             self.assertEqual([p["name"] for p in up], ["h100", "h100_exclusive"])

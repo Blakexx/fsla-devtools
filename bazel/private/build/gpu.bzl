@@ -1,8 +1,9 @@
 """THE GPU ROUTING VOCABULARY (`//platforms`): what a device test may need, the backend that turns the execution platform it
-resolves into how its action runs, and the needs as the test exec group's constraints. A test declares what it needs
-(`needs = ["sm_90a"]`), never where: the machine's execution platforms (the front door's `@host_platforms`,
-`fsla_devtools.graph.platforms`) say what each offers, and Bazel resolves the first that satisfies. Docs:
-README.md#gpu-routing.
+resolves into how its action runs, the needs as the test exec group's constraints, and the need sets the machine's
+platforms serve, by which a test none serves is incompatible (skipped by a suite, refused by name when asked for). A test
+declares what it needs (`needs = ["sm_90a"]`), never where: the machine's execution platforms (the front door's
+`@host_platforms`, `fsla_devtools.graph.platforms`) say what each offers, and Bazel resolves the first that satisfies.
+Docs: README.md#gpu-routing.
 """
 
 #: THE BACKEND TOOLCHAIN TYPE, resolved in a device test's `test` exec group: the toolchain of the platform's
@@ -19,6 +20,24 @@ NEEDS = {
     "gpu_exclusive": Label("//platforms:gpu_exclusive"),
 }
 
+_ARCHS = [n for n in NEEDS if n.startswith("sm_")]
+_GRANTS = [n for n in NEEDS if not n.startswith("sm_")]
+
+#: THE NEED SETS THE MACHINE SERVES (`//platforms:served`, set by the front door): each set some one of its execution
+#: platforms satisfies, by its name (`need_set`)
+SERVED = Label("//platforms:served")
+
+def need_set(needs):
+    """A need set's name: its needs in `NEEDS`' order, joined by `+` (`sm_90a+gpu_counters`), as the front door writes
+    it (fsla_devtools.graph.platforms.need_set)."""
+    return "+".join([n for n in NEEDS if n in needs])
+
+def need_sets():
+    """Every need set a test may declare: at most one architecture and any grants, never none."""
+    grant_sets = [[g for i, g in enumerate(_GRANTS) if bits & (1 << i)] for bits in range(1 << len(_GRANTS))]
+    return [need_set(([arch] if arch else []) + grants) for arch in [None] + _ARCHS for grants in grant_sets
+            if arch or grants]
+
 def needs_constraints(name, needs):
     """The test exec group's constraints for `needs` (`exec_group_compatible_with`'s `test` entry); a word that is no need
     is refused."""
@@ -30,25 +49,37 @@ def needs_constraints(name, needs):
         fail("%s needs %s: one architecture a target (a tier wanted on two is two targets)" % (name, archs))
     return [NEEDS[n] for n in needs]
 
+def needs_compatibility(needs):
+    """The test's `target_compatible_with`: compatible while the machine serves its need set (`serves_<set>`), else
+    incompatible with a constraint no platform has, `no_platform_serves_<set>` -- the name Bazel's refusal of a test
+    asked for by name prints, and a suite skips the test."""
+    key = need_set(needs)
+    return select({
+        Label("//platforms:serves_" + key): [],
+        "//conditions:default": [Label("//platforms:no_platform_serves_" + key)],
+    })
+
+def need_set_targets():
+    """`//platforms`' targets for every need set: the flag the front door sets (`served`), each set's config setting
+    (`serves_<set>`) and its constraint value no platform has (`no_platform_serves_<set>`, of `need_set_served`, whose
+    default every platform carries)."""
+    native.constraint_setting(name = "need_set_served", default_constraint_value = ":every_need_set")
+    native.constraint_value(name = "every_need_set", constraint_setting = ":need_set_served")
+    for key in need_sets():
+        native.config_setting(name = "serves_" + key, flag_values = {":served": key})
+        native.constraint_value(name = "no_platform_serves_" + key, constraint_setting = ":need_set_served")
+
 def backend_requirements(ctx):
-    """The device test's execution requirements, its resolved platform's backend's; a platform that only reports that
-    nothing matched (the front door's last `unmatched` ones) fails the analysis naming the needs."""
-    backend = ctx.exec_groups["test"].toolchains[BACKEND]
-    if backend.unmatched:
-        label = "//%s:%s" % (ctx.label.package, ctx.label.name) if not ctx.label.repo_name else str(ctx.label)
-        fail("%s needs %s: no execution platform of this machine provides %s. %s" % (
-            label, ", ".join(ctx.attr.needs), "them" if len(ctx.attr.needs) > 1 else "it", backend.unmatched))
-    return backend.requirements
+    """The device test's execution requirements: its resolved platform's backend's."""
+    return ctx.exec_groups["test"].toolchains[BACKEND].requirements
 
 def _gpu_backend_impl(ctx):
-    return [platform_common.ToolchainInfo(requirements = ctx.attr.requirements, unmatched = ctx.attr.unmatched)]
+    return [platform_common.ToolchainInfo(requirements = ctx.attr.requirements)]
 
 gpu_backend = rule(
     implementation = _gpu_backend_impl,
     doc = "A backend kind's toolchain: the execution requirements a device test resolved onto its platform runs with.",
     attrs = {
         "requirements": attr.string_dict(doc = "the test action's execution requirements (`testing.ExecutionInfo`)"),
-        "unmatched": attr.string(doc = "set on the platform that only reports a miss: the machine's platforms, for the " +
-                                       "failure; a test resolved onto it fails"),
     },
 )

@@ -282,10 +282,12 @@ def provider_platforms(router: dict | None = None) -> dict[str, str]:
 
 
 def routing_properties(platform: dict) -> dict[str, str]:
-    """THE ROUTING PROPERTIES a provider's platform carries beside its own exec properties: its architecture
-    (`ARCH_PROPERTY`) and each capability it grants (`GRANTED`); `fsla_devtools.graph.platforms` writes them into the
-    platform, so every action on it carries them, its route takes it, and only a box declaring them runs it."""
-    return {ARCH_PROPERTY: platform["arch"], **dict.fromkeys(platform.get("grants", []), GRANTED)}
+    """THE ROUTING PROPERTIES every GPU platform carries beside its own exec properties: its architecture
+    (`ARCH_PROPERTY`, where it has one) and each capability it grants (`GRANTED`); `fsla_devtools.graph.platforms`
+    writes them into the platform, so every action on it carries them -- its pass's key -- and a provider's route
+    takes it and only a box declaring them runs it."""
+    return {**({ARCH_PROPERTY: platform["arch"]} if platform.get("arch") else {}),
+            **dict.fromkeys(platform.get("grants", []), GRANTED)}
 
 
 def _match(props: dict[str, str]) -> dict[str, str]:
@@ -298,9 +300,9 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
     `host.gpu_platforms` entries it serves, each with `properties`: its exec properties and the routing ones),
     `scheduler` (its simple scheduler's name), `worker_port` (its worker API's, on 127.0.0.1: what its boxes dial).
     Refused where a platform it names is not declared, where a consumable resource is not a count, and where one
-    route would take another provider's platform's actions (two platforms of the same properties, or one's a subset of
-    another's: a route matches by every property it lists). Two platforms of one provider may differ by their
-    resources alone (a shared and an exclusive platform of one box)."""
+    route would take another platform's actions, another provider's or a pool's the default serves (two platforms of
+    the same properties, or one's a subset of another's: a route matches by every property it lists). Two platforms of
+    one provider may differ by their resources alone (a shared and an exclusive platform of one box)."""
     declared = {p["name"]: p for p in (config.machine("host.gpu_platforms") if gpu_platforms is None
                                        else gpu_platforms) or []}
     out = []
@@ -324,8 +326,13 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
         out.append({"kind": kind, "settings": e[kind], "platforms": served, "scheduler": f"{kind.upper()}_{index}",
                     "worker_port": router["port"] + WORKER_PORT_OFFSET + index})
     every = [(e["scheduler"], p["name"], p["properties"]) for e in out for p in e["platforms"]]
+    #: a platform no provider serves is the default's (a BuildBuddy pool), with its routing properties too: no route
+    #: may take its actions either
+    routed = {name for _, name, _ in every}
+    pools = [(None, name, {**p.get("exec_properties", {}), **routing_properties(p)})
+             for name, p in declared.items() if name not in routed]
     for scheduler, name, props in every:
-        for theirs_at, other, theirs in every:
+        for theirs_at, other, theirs in every + pools:
             if theirs_at != scheduler and _match(props).items() <= theirs.items():
                 raise SystemExit(f"platform {name!r}'s route would take platform {other!r}'s actions too: its "
                                  f"properties {_match(props)} are all {other!r}'s; give one an exec property the other "

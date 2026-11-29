@@ -410,7 +410,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-machine's devices (`devices`, the `host_gpu` identity's one input) and the grants its own platform offers (`device_grants`: [GPU routing](#gpu-routing)), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
+machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s `gpu_devices`) and the grants its own platform offers (`device_grants`: [GPU routing](#gpu-routing)), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -483,7 +483,7 @@ is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([
 | `python` | a Python environment by label, built in the graph: `:venv` is `py_environment` (`bazel/private/python/environment.bzl`), the interpreter's binary and standard library, every wheel of the lock (`requirements`: the workspace's `pip.parse` hub's `requirements.bzl`, rules_python's wheel repositories, one a wheel, fetched by Bazel's downloader against the lock's hashes and held once in the shared repository cache; omitted for a lock that holds no package, an environment of the standard library and `fsla_devtools` alone), the source packages pinned by commit (`packages`: an `http_archive`'s filegroup) and this module's `fsla_devtools` (`devtools`, linked file by file into the environment's repository), composed as RUNFILES: one link a file in a tree of real directories (`<name>.venv/`: `bin/python3`, `pyvenv.cfg`, `lib/python3.X/site-packages/`, the wheels' scripts in `bin/`), so a wheel's `$ORIGIN/../../nvidia/...` resolves inside the tree as in one installed site-packages (a tree of directory links would climb out of it, item 3's probe) and nothing is copied or lives outside Bazel. A test or a run takes the environment's runfiles; an action runs its launcher (the target's executable, `$0.runfiles/<root>/bin/python3`) as a tool, whose runfiles Bazel stages beside it in a sandbox and on an executor; its key (`<name>.key`: the lock's digest, the wheel repositories by name, the packages' files' digests) is an input of every record made on it. THE SHARED HUB: a workspace's own lock's hub is named `fsla_pypi` (`pip.parse(hub_name = "fsla_pypi")`; `python_env.bzl`'s `SHARED_HUB`, the tag refuses another name): rules_python keys a wheel's repository on a definition that names its hub and otherwise only the wheel, so a wheel that fsla's, fsla-devtools' and the bench's locks each hold is one extracted repository in the machine's repo contents cache; a hub of another lock (a bundle's, another stack's) is `own_hub = True`, its wheels extracted under its own name. uv compiles the lock (`lock_update`) and builds nothing. THE GRAPH'S ACTIONS' INTERPRETER is the repository's `:python`, rules_python's hermetic CPython at the environment's version (`interpreter`: its runtime repository, `@python_3_11_x86_64-unknown-linux-gnu//:python`, a download by digest): an `interpreter` (`bazel/private/python/interpreter.bzl`) whose one file is the binary a rule runs and whose every other file -- the standard library it reads at its start -- an action declares through `python_inputs`, a genrule through `:python_stdlib` in its tools. Every rule that runs on an environment takes it as `venv` (`bazel/defs.bzl`'s `VENV_ATTR`, `PyEnvironmentInfo`): a script finds it beside its runfiles' workspace directory (`venv_line`), an action runs its launcher, a description carries its mark's runfiles path (`<root>/pyvenv.cfg`, `fsla_devtools.timing.interpreter`) -- so no command, script or output names a machine path |
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
-| `host_gpu` | the machine's devices' identity, which the actions and tests that depend on them are keyed on, written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
+| `host_gpu` | the machine's devices' identity, which the instruments and diff sides on the device are keyed on (a device test is keyed on its platform: [GPU routing](#gpu-routing)), written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
 | `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
@@ -779,9 +779,9 @@ router serves BuildBuddy for every machine; with it set, every build runs its ac
 | `remote_exec_properties` | null: the executor's default platform | `--remote_default_exec_properties=<key>=<value>`, one a property: the executor's platform, e.g. `{"OSFamily": "Linux", "container-image": "docker://<image>@sha256:<digest>"}` -- an image with glibc >= 2.28, the pinned host toolchain's floor (fsla's dev box base, so a remote action and a local one run on one glibc) |
 
 What runs here under an executor: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the
-executor; `no-sandbox` alone does not). Every test tier and device lane is (`pytest_tier`, `device_lane`: `no-sandbox`
-and `no-remote-exec`, `tier.bzl`'s `MACHINE`; one routed by its needs, by its platform's backend: [GPU routing](#gpu-routing)),
-since it takes the machine's locks and its device, and so is this
+executor; `no-sandbox` alone does not). Every CPU test tier is (`pytest_tier`: `no-sandbox` and `no-remote-exec`,
+`tier.bzl`'s `MACHINE`), since it takes the machine's locks; a device tier or lane runs as its platform's backend says
+(this machine's platform: `no-sandbox` and `no-remote-exec`; an executor's: on the executor: [GPU routing](#gpu-routing)), and so is this
 repository's `//:device_tests`; a check of the commit and the doc references are `local`. Their passes are still
 cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
 on its declared inputs alone, as in the hermetic sandbox: the interpreter's standard library through `python_inputs`, a
@@ -828,12 +828,12 @@ workers are its boxes, and their server on `127.0.0.1:<port + 10 + i>` (`i` the 
 which a box's worker dials through the tunnel its provider opens: the worker API, and the router's own copy (its local
 tiers, `LOCAL_CAS`, and the AC's local tier, `LOCAL_AC`) as the box's CAS and AC. A box reads the inputs Bazel uploaded
 from there and writes its outputs and results there, none of it written through to BuildBuddy; Bazel reads them from
-the CAS and AC, whose fast tiers they are. A platform a provider serves carries the routing properties beside its own exec properties
-(`router.routing_properties`, written by `fsla_devtools.graph.platforms`): `gpu_arch` = its architecture and each grant
-it declares `= granted`. Its route matches all of them but the consumable resources (`resources:*`, the simple
-scheduler's minimum properties, against the box's capacity); a box's worker declares the same (`router.worker_properties`).
-A route that would take another provider's platform's actions (the same properties, or a subset of the other's) is
-refused; two platforms of one provider may differ by their resources alone (a shared and an exclusive one).
+the CAS and AC, whose fast tiers they are. Every GPU platform carries the routing properties beside its own exec properties
+(`router.routing_properties`, written by `fsla_devtools.graph.platforms`, its pass's key: [GPU routing](#gpu-routing)):
+`gpu_arch` = its architecture and each grant it declares `= granted`. A provider's platform's route matches all of them
+but the consumable resources (`resources:*`, the simple scheduler's minimum properties, against the box's capacity); a
+box's worker declares the same (`router.worker_properties`). A route that would take another platform's actions,
+another provider's or a pool's the default serves (the same properties, or a subset of the other's), is refused; two platforms of one provider may differ by their resources alone (a shared and an exclusive one).
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -865,9 +865,25 @@ at a time on the device). The needs constrain the test's `test` exec group, whic
 runs a test's action on that group, never on the target's default one), and the backend toolchain resolved there gives
 the action its requirements: a platform's `gpu_backend` is `local` (`no-remote-exec`, `no-sandbox`: it runs here, as a
 tier tagged `MACHINE` does) or `executor` (none: it is the remote executor's action, the platform's `exec_properties`
-its Command's platform). A device test without needs is today's tier: tagged `MACHINE`, on this machine. Every device
-test takes `resources:gpu:1`, which only this machine's scheduling reads; an executor's own resource is its platform's
-exec property (`resources:gpu_share=N`).
+its Command's platform). A tier without needs is a CPU tier, which sees no device. Every device test takes
+`resources:gpu:1`, which only this machine's scheduling reads; an executor's own resource is its platform's exec property
+(`resources:gpu_share=N`).
+
+**A pass is keyed on the platform it ran on.** A device test's Command carries its platform's exec properties, and the
+action's digest (and this machine's action cache) holds them, so a pass is the platform's and never replayed for
+another: every GPU platform carries its architecture and grants (the routing properties, `gpu_arch` and each grant
+`= granted`) beside its own (a pool's `Pool`, its image, its resources), and `local` also this machine's devices
+(`gpu_devices`: `host.devices` as the config names them, each card's name, UUID, driver, compute capability and
+memory), so a pass on the desk's card is keyed on that card and driver, and one on a pool on that pool. No device test
+reads `@host_gpu`'s identity file. Bazel's host platform carries none of them, so no action without a GPU moves.
+
+**A machine that serves no platform for a test skips it.** The front door sets `//platforms:served` to every need set
+one of the registered GPU platforms satisfies (each non-empty subset of a platform's architecture and grants, named by
+its needs in `NEEDS`' order joined by `+`: `sm_86+gpu_exclusive`), and every device test is `target_compatible_with`
+its own: a suite (`//:lane`) or a pattern skips a test none serves (`SKIPPED`), and a run that names it is refused by
+Bazel: `Target //tests:unit_cuda is incompatible ... didn't satisfy constraint @@fsla_devtools+//platforms:no_platform_serves_sm_90a`.
+The table below says which key adds a platform; a provider's is registered only while its box is up
+(`bazel --gpu start`). Unset -- no front door, or a build by its own pins -- the machine serves none.
 
 The machine declares its platforms, written by the front door from the dev config (`fsla_devtools.graph.platforms`):
 the repository `@host_platforms` (`--inject_repository`, a directory under `host.build_cache` named by its content)
@@ -876,9 +892,8 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 | platform | from | what it is |
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
-| `local` | `host.devices`, `host.device_grants` | this machine's device: the architecture of its compute capability, the grants `host.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; no exec properties, which would key every action on it |
-| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), and one a router's provider serves only while its box is up ([GPU boxes](#gpu-boxes)) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`; one a router's provider serves also carries the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself |
-| `unmatched_<arch>` | always last | every grant, backend `unmatched`: a test resolved onto one fails its analysis naming its needs, this machine's platforms and the key that adds one (Bazel's own failure names neither) |
+| `local` | `host.devices`, `host.device_grants` | this machine's device: the architecture of its compute capability, the grants `host.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; its exec properties its architecture, grants and devices (`gpu_devices`), which key only the device tests that run on it |
+| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), and one a router's provider serves only while its box is up ([GPU boxes](#gpu-boxes)) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`, and the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself, nor `gpu_devices` |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.

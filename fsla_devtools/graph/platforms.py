@@ -12,15 +12,22 @@ before it cannot serve it:
   lock admits one exclusive holder, and not the counters or the clock lock, which here an action takes itself);
 - each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
   executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
-  Bazel would run its test on this machine's device; a platform a router's provider serves also carries the router's
-  routing properties (its architecture and grants: `fsla_devtools.graph.router.routing_properties`), by which the
-  router routes its actions to the provider's boxes, and is registered only while its box is up
-  (fsla_devtools.graph.gpu);
-- the `unmatched` platforms last, one an architecture with every grant, whose backend fails the analysis of a test
-  that resolved onto it, naming its needs and this machine's platforms: Bazel's own failure names neither.
+  Bazel would run its test on this machine's device; one a router's provider serves is registered only while its box
+  is up (fsla_devtools.graph.gpu).
 
-The backend toolchains (`//platforms:local`, `//platforms:executor`, and the generated `unmatched`) are registered with
-them (`--extra_toolchains`).
+EVERY GPU PLATFORM'S EXEC PROPERTIES ARE ITS PASS'S KEY: the Command of an action on it carries them, and the action's
+digest (and this machine's action cache) holds the Command. So each carries its architecture and grants
+(`fsla_devtools.graph.router.routing_properties`, by which the router also routes a provider's platform to its boxes)
+beside its own, and `local` also this machine's devices (`DEVICES_PROPERTY`, `host.devices` as the config names them):
+a test run here is keyed on this machine's cards, one run on a pool on that pool's. Bazel's host platform carries
+none of them, so no action without a GPU moves.
+
+THE NEED SETS SERVED (`served`): every set of needs one of the registered GPU platforms satisfies, which the front door
+sets as `//platforms:served`; a device test whose needs are not among them is incompatible (gpu.bzl's
+`needs_compatibility`): a suite skips it and a run naming it is refused by Bazel naming
+`//platforms:no_platform_serves_<its need set>`.
+
+The backend toolchains (`//platforms:local`, `//platforms:executor`) are registered with them (`--extra_toolchains`).
 """
 from __future__ import annotations
 
@@ -36,9 +43,10 @@ from fsla_devtools.graph import devices
 #: architecture, the capabilities a platform may grant, and the backend kinds a dev config may name
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
 GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive")
-#: the router's routing property of a platform's architecture (`fsla_devtools.graph.router.ARCH_PROPERTY`): it and the
-#: grants' names are no entry's own exec properties
+#: the router's routing property of a platform's architecture (`fsla_devtools.graph.router.ARCH_PROPERTY`), and the
+#: property of this machine's devices on `local`: they and the grants' names are no entry's own exec properties
 ROUTING_ARCH = "gpu_arch"
+DEVICES_PROPERTY = "gpu_devices"
 BACKENDS = ("executor",)
 #: a `host.gpu_platforms` entry's keys: the required ones, then the optional ones
 REQUIRED = ("name", "arch", "backend")
@@ -75,8 +83,8 @@ def invalid(value: object) -> str | None:
             return f"an entry holds {list(REQUIRED)} and may hold {list(OPTIONAL)}; {entry!r} " + (
                 f"lacks {missing}" if missing else f"holds {unknown}")
         name = entry["name"]
-        if not isinstance(name, str) or not _NAME.fullmatch(name) or name == LOCAL or name.startswith("unmatched"):
-            return f"a name is lowercase letters, digits and _, never {LOCAL!r} or unmatched*: got {name!r}"
+        if not isinstance(name, str) or not _NAME.fullmatch(name) or name == LOCAL:
+            return f"a name is lowercase letters, digits and _, never {LOCAL!r}: got {name!r}"
         names.append(name)
         if entry["arch"] not in ARCHS.values():
             return f"{name}: arch is one of {sorted(ARCHS.values())}, got {entry['arch']!r}"
@@ -90,9 +98,10 @@ def invalid(value: object) -> str | None:
         if not isinstance(props, dict) or not all(isinstance(k, str) and "=" not in k and isinstance(v, str)
                                                   for k, v in props.items()):
             return f"{name}: exec_properties is an object of strings, got {props!r}"
-        reserved = sorted(set(props) & {ROUTING_ARCH, *GRANTS})
+        reserved = sorted(set(props) & {ROUTING_ARCH, DEVICES_PROPERTY, *GRANTS})
         if reserved:
-            return f"{name}: exec_properties {reserved} are the router's routing properties, written from arch and grants"
+            return (f"{name}: exec_properties {reserved} are the routing properties and the devices', written from arch, "
+                    "grants and host.devices")
     if len(set(names)) != len(names):
         return f"the names are distinct, got {names}"
     return None
@@ -125,15 +134,22 @@ def local(found: list[dict], grants: list[str] | None = None) -> dict:
         raise SystemExit(f"host.devices names devices of compute capabilities {caps}: one platform holds one "
                          "architecture; name the devices of one")
     cap = caps[0] if caps else None
-    return {"name": LOCAL, "arch": ARCHS.get(cap) if cap else None, "cap": cap,
-            "grants": list(declared) if declared is not None else (["gpu_exclusive"] if found else []),
-            "backend": "local", "exec_properties": {}}
+    own = {"name": LOCAL, "arch": ARCHS.get(cap) if cap else None, "cap": cap,
+           "grants": list(declared) if declared is not None else (["gpu_exclusive"] if found else []), "backend": "local"}
+    return own | {"exec_properties": _keyed(own, {DEVICES_PROPERTY: devices.encoded(found)} if found else {})}
+
+
+def _keyed(p: dict, own: dict) -> dict[str, str]:
+    """A GPU platform's exec properties: its own, then its architecture and grants (the routing properties)."""
+    from fsla_devtools.graph import router
+
+    return {**own, **router.routing_properties(p)}
 
 
 def remote() -> list[dict]:
     """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
-    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), a router's provider's with its
-    routing properties."""
+    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), a router's provider's only while its
+    box is up; each with its routing properties."""
     from fsla_devtools.graph import router
 
     if not router.executor():
@@ -145,37 +161,26 @@ def remote() -> list[dict]:
     out = []
     for entry in config.machine("host.gpu_platforms") or []:
         p = {"grants": [], "exec_properties": {}} | entry
-        if p["name"] in routed:
-            if p["name"] not in live:
-                continue
-            p["exec_properties"] = {**p["exec_properties"], **router.routing_properties(p)}
-        out.append(p)
+        if p["name"] in routed and p["name"] not in live:
+            continue
+        out.append(p | {"exec_properties": _keyed(p, p["exec_properties"])})
     return out
 
 
-def described(own: dict, remotes: list[dict]) -> str:
-    """This machine's platforms in one sentence, for the failure of a test none satisfies."""
-    def one(p: dict) -> str:
-        arch = p["arch"] or ("no GPU" if not p.get("cap") else f"compute capability {p['cap']}, which no architecture names")
-        return f"{p['name']} ({arch}; grants {', '.join(p['grants']) or 'nothing'})"
-    from fsla_devtools.graph import gpu, router
+def need_set(needs: list[str]) -> str:
+    """A need set's name, as gpu.bzl's `need_set` writes it: its architecture, then its grants in `GRANTS`' order, joined
+    by `+`."""
+    return "+".join([n for n in needs if n in ARCHS.values()] + [g for g in GRANTS if g in needs])
 
-    declared = len(config.machine("host.gpu_platforms") or [])
-    routed = router.provider_platforms()
-    down = sorted(set(routed) - (gpu.up_platforms() if routed else set()))
-    if down:
-        rest = (f"; host.gpu_platforms {down}: served by a box that is not up (`bazel --gpu start` starts it)"
-                + "".join(f"; {one(p)}" for p in remotes))
-    elif remotes:
-        rest = "; host.gpu_platforms: " + "; ".join(one(p) for p in remotes)
-    elif declared:
-        rest = (f"; host.gpu_platforms' {declared} entries are not registered while no executor is set "
-                "(host.remote_executor, or the router's)")
-    else:
-        rest = "; host.gpu_platforms names none"
-    return (f"This machine's execution platforms: {one(own)} from host.devices{rest}. A remote GPU platform is an entry "
-            "of host.gpu_platforms in the dev config's host.json, registered while an executor is set (host.remote_executor, "
-            "or the router's) (README.md#gpu-routing)")
+
+def served(platforms: list[dict]) -> list[str]:
+    """Every need set one of `platforms` satisfies: each non-empty subset of a platform's architecture and grants."""
+    out = set()
+    for p in platforms:
+        values = ([p["arch"]] if p["arch"] else []) + list(p["grants"])
+        for bits in range(1, 1 << len(values)):
+            out.add(need_set([v for i, v in enumerate(values) if bits & (1 << i)]))
+    return sorted(out)
 
 
 def _platform(p: dict) -> str:
@@ -188,23 +193,11 @@ def _platform(p: dict) -> str:
             + f'    parents = ["{MODULE}:host"],\n)\n')
 
 
-def unmatched_names() -> list[str]:
-    return [f"unmatched_{arch}" for arch in ARCHS.values()]
-
-
 def build_file(own: dict, remotes: list[dict]) -> str:
-    """The `@host_platforms` BUILD file: this machine's platform, the remote ones, the `unmatched` ones and their backend."""
-    last = [{"name": name, "arch": name.removeprefix("unmatched_"), "grants": list(GRANTS), "backend": "unmatched",
-             "exec_properties": {}} for name in unmatched_names()]
+    """The `@host_platforms` BUILD file: this machine's platform and the remote ones."""
     return ("# written by fsla_devtools.graph.platforms from the dev config (host.devices, host.gpu_platforms); never edited\n"
-            'load("@fsla_devtools//bazel/private/build:gpu.bzl", "gpu_backend")\n\n'
             'package(default_visibility = ["//visibility:public"])\n\n'
-            + "\n".join(_platform(p) for p in [own, *remotes, *last])
-            + f'\ngpu_backend(\n    name = "unmatched_backend",\n    unmatched = {json.dumps(described(own, remotes))},\n)\n\n'
-            'toolchain(\n    name = "unmatched",\n'
-            f'    exec_compatible_with = ["{MODULE}:backend_unmatched"],\n'
-            '    toolchain = ":unmatched_backend",\n'
-            f'    toolchain_type = "{MODULE}:backend",\n)\n')
+            + "\n".join(_platform(p) for p in [own, *remotes]))
 
 
 def repository(root: Path) -> Path:
@@ -223,9 +216,10 @@ def repository(root: Path) -> Path:
 def rc_lines(root: Path) -> list[str]:
     """The workspace rc's lines: the repository injected, its platforms registered in order and the backends' toolchains."""
     where = repository(root)
-    names = [LOCAL, *(p["name"] for p in remote()), *unmatched_names()]
-    platforms = [HOST, *(f"@{REPO}//:{name}" for name in names)]
-    toolchains = [f"{MODULE}:local", f"{MODULE}:executor", f"@{REPO}//:unmatched"]
+    own, remotes = local(devices.configured()), remote()
+    platforms = [HOST, *(f"@{REPO}//:{p['name']}" for p in [own, *remotes])]
+    toolchains = [f"{MODULE}:local", f"{MODULE}:executor"]
+    sets = served([own, *remotes])
     from fsla_devtools.graph import router
 
     routing = router.settings() if config.machine("host.remote") == "router" else None
@@ -233,8 +227,9 @@ def rc_lines(root: Path) -> list[str]:
             if routing and router.provider_platforms(routing) and not router.buildbuddy(routing) else [])
     return [f"common --inject_repository={REPO}={where}",
             f"common --extra_execution_platforms={','.join(platforms)}",
-            f"common --extra_toolchains={','.join(toolchains)}", *kept]
+            f"common --extra_toolchains={','.join(toolchains)}",
+            *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept]
 
 
-__all__ = ["ARCHS", "BACKENDS", "GRANTS", "HOST", "LOCAL", "REPO", "build_file", "described", "invalid", "local",
-           "rc_lines", "remote", "repository", "unmatched_names"]
+__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "GRANTS", "HOST", "LOCAL", "REPO", "build_file", "invalid", "local",
+           "need_set", "rc_lines", "remote", "repository", "served"]

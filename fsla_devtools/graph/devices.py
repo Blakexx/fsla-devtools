@@ -1,8 +1,9 @@
 """THE MACHINE'S DEVICES, chosen in the dev config and never detected by the graph (`host.devices`, as `host.build_limit`
 is): each device's name, UUID, driver, compute capability and memory. The front door hands them to the graph
-(`--repo_env=FSLA_HOST_DEVICES=<json>`), and the `host_gpu` repository writes the identity every device tier, device
-lane and device instrument is keyed on from that alone -- no repository rule runs nvidia-smi, so the identity is the
-config's and moves only when the config does.
+(`--repo_env=FSLA_HOST_DEVICES=<json>`), and the `host_gpu` repository writes the identity every instrument and diff
+side on the device is keyed on from that alone; this machine's execution platform carries them as its `gpu_devices`
+exec property, which keys every device tier and lane run here (fsla_devtools.graph.platforms) -- no repository rule
+runs nvidia-smi, so the identity is the config's and moves only when the config does.
 
 The machine check (`checks`, a row of a workspace's `bazel run //:check`) holds the config to the machine: it reads
 nvidia-smi and refuses a config whose devices differ from what the driver names, printing the exact line to set. A rented
