@@ -20,7 +20,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and the SM clock lock (the machine's, counted by its holders); and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on a box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the router's placer of GPU steps (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the router's placer of GPU steps (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
@@ -1262,6 +1262,31 @@ that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alo
 WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
 worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
 own disk.
+
+<a id="the-warm-up"></a>**The warm-up** (`fsla_devtools.graph.warmup`, Blake, 2026-11-29: a provider warms its own cache at start). The
+extracted packages a step reads -- the lock's wheels, the CUDA toolkit, the host toolchain -- are gigabytes the
+provider can fetch from their origins itself, so they never cross the home link. Under `host.remote` "router" the
+front door records each workspace's pinned archives (`warmup.record`, in `host.build_cache`'s `warm/`, rewritten when
+its locks change): the lock's wheels (each `pip.parse`'s requirements lock, its digests matched to URLs by the pip
+facts in MODULE.bazel.lock, the most specific wheel for CPython at the parse's `python_version` on linux x86_64, as
+rules_python selects it) and the archives of the fsla-devtools pins the MODULE.bazel names (the CUDA toolkit's
+components by its redistributable manifest, the host toolchain's RPMs, a pinned release). A cold start (the provider
+makes or resumes the box) warms the archives of every workspace recorded within `warmup.WARM_DAYS` before the worker
+starts (`gpu.warm`): `warm_store.py` (standard library only, `rpm_root.py` beside it) runs on the provider, fetches each
+archive by its URLs, checks its digest, unpacks it and stores every file as a blob of the provider's own store that
+outlives a box, at NativeLink's layout (`d2/<sha256>-<size>-0`, which the store loads at its start) -- a box's worker
+CAS on its disk; Modal's Volume, from a sandbox of cores alone with its network open (the GPU sandbox's is cut) before
+the GPU sandbox mounts it, none made when the Volume's markers name every archive. It is idempotent (an archive whose
+marker is there and whose blobs the store holds is not fetched; a held blob is never written again), bounded (no
+archive is fetched once the store holds its bound: the box's `gpu.BOX_CAS_GB`, the Volume's `cache_max_gb`, whose sweep
+drops the marker of an archive it evicted a blob of) and never fails a start (a failed archive comes over the link as
+before). Its window is the start's `warm` (`began`, `ended`, what it fetched and stored), taken out of the cold start's
+wait and billed start (`gpu.cold_start`'s `warm_secs`), so the idle hold never learns it; Modal's warm-up sandbox is
+booked as its own session. What no lock names crosses the link as before: the workspace's own files and what it
+builds, and rules_python's interpreter (its URL is in rules_python's source). Measured on the desk with a stand-in
+box's worker (fsla-scratch `workflows/c7074ef4/provider-warmup-progress.md`, 2026-11-29): a cold start of fsla's
+sm_90a tiers read 6,563 MB from the router with an empty store and 115 MB after the warm-up (111 archives, 3,391 MB
+from their origins, 6,685 MB stored): the interpreter ~83 MB, fsla's own files ~28 MB.
 
 **Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/host.json`; measured 2026-11-29 in
 fsla-scratch `workflows/c7074ef4/modal-provider-progress.md`). Its calls go through Modal's own client, run by that

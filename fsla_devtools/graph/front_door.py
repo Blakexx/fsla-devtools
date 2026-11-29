@@ -49,6 +49,10 @@ serves every lock): started on demand where none answers, as the user where no s
 connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
 commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
+It records THE WORKSPACE'S PINNED ARCHIVES under `host.remote` "router" (`fsla_devtools.graph.warmup.record`): the
+archives its locks and pins name, by URL and digest, in the build cache's `warm/` when its locks change, which a
+provider's start fetches and unpacks on the provider itself (its warm-up).
+
 It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|status|stop|destroy|
 image|prepare|ssh` starts, reads, stops and ends the provider's box, its worker on the provider's scheduler through
 ssh's tunnel.
@@ -75,7 +79,7 @@ from pathlib import Path
 
 from fsla_devtools import agent, config, pinned, shell_layer
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router
+from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router, warmup
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -438,6 +442,10 @@ def main(argv: list[str], workspace: Path) -> int:
     if command not in ROUTERLESS and router.mode() == "router":
         #: THE ROUTER before the server: NativeLink running on this config, this use touched (its idle rule)
         router.ensure()
+        #: THE WORKSPACE'S PINNED ARCHIVES for a provider's warm-up (fsla_devtools.graph.warmup): recorded when its locks
+        #: change, touched otherwise; a record that fails fails no command (a start then warms what was recorded)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            warmup.record(workspace)
     own = workspace_rc(workspace)
     if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
         raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")

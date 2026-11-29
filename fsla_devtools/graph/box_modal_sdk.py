@@ -11,6 +11,11 @@ its own config; nothing in devtools does. Each call prints one JSON object on st
 - `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
   the app's listing of running sandboxes names it -- two independent reads;
 - `terminate {id}` -> `{terminated}`;
+- `warmed {volume, path}` -> `{marks}`: the warm-up's markers in the Volume's folder `path`, each an archive's sha256
+  (none where the folder is not there);
+- `warm {app, name, image, cpu, memory_mib, timeout_s, volume, mount, program_file}` -> `{id, returncode, out, err,
+  secs}`: the warm-up's sandbox (fsla_devtools.graph.box_modal: cores alone, the Volume at `mount`, its network open),
+  the program in `program_file` run by bash from its stdin, waited for; its streams' tails;
 - `rates {}` -> `{rates}`: the workspace's current rates (`Workspace.billing.rates()`), each a decimal string by its
   key;
 - `billing {app, start}` -> `{app_id, end, items}`: the workspace's hourly cost report (`Workspace.billing.report`)
@@ -100,6 +105,37 @@ def terminate(a: dict) -> dict:
     return {"terminated": a["id"]}
 
 
+def warmed(a: dict) -> dict:
+    import modal
+
+    volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
+    try:
+        entries = volume.listdir(a["path"])
+    except modal.exception.NotFoundError:
+        return {"marks": []}
+    names = (e.path.rsplit("/", 1)[-1] for e in entries)
+    return {"marks": sorted(n[:-len(".json")] for n in names if n.endswith(".json"))}
+
+
+def warm(a: dict) -> dict:
+    import time
+
+    import modal
+
+    began = time.time()
+    app = modal.App.lookup(a["app"], create_if_missing=True)
+    volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
+    sb = modal.Sandbox.create("bash", "-s", app=app, name=a["name"], image=image(a["image"]), cpu=a["cpu"],
+                              memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume})
+    with open(a["program_file"], "rb") as f:
+        sb.stdin.write(f.read())
+    sb.stdin.write_eof()
+    sb.stdin.drain()
+    sb.wait(raise_on_termination=False)
+    return {"id": sb.object_id, "returncode": sb.returncode, "out": sb.stdout.read()[-4000:],
+            "err": sb.stderr.read()[-2000:], "secs": round(time.time() - began, 1)}
+
+
 def rates(a: dict) -> dict:
     import modal
 
@@ -135,7 +171,7 @@ def summary(a: dict) -> dict:
 def main(argv: list[str]) -> int:
     verb, arg = argv[0], json.loads(argv[1])
     out = {"create": create, "status": status, "terminate": terminate, "rates": rates, "billing": billing,
-           "summary": summary}[verb](arg)
+           "summary": summary, "warmed": warmed, "warm": warm}[verb](arg)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 

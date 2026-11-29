@@ -41,6 +41,11 @@ over ssh before the worker starts, its `worker` commands replace systemd's, its 
 box) is a CAS tier between the box's disk and the router, and its session's end (`worker["end"]`: the Volume's last use
 and its bound) runs before it is destroyed.
 
+THE WARM-UP (fsla_devtools.graph.warmup, `warm`): a cold start -- the provider makes or resumes the box -- has the
+provider fetch the workspaces' pinned archives from their origins, unpack them and store their files by digest in its
+own store before its worker starts (a box over ssh into its worker's CAS; Modal into its Volume from a sandbox of its
+own, before the GPU sandbox mounts it); its window is the start's `warm`, out of the cold start's samples.
+
 THE IDLE HOLD (Blake, 2026-11-29: a box holds idle about its measured cold start, and as that start goes down the hold
 comes down too): a start is cold exactly when its provider's `start` or `resume` runs; every start arms a minder on
 this machine (`mind`), which records its cold start (`cold_start`: the request to its first action beginning its
@@ -71,7 +76,7 @@ import time
 from pathlib import Path
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import box_sandbox, boxes
+from fsla_devtools.graph import box_sandbox, boxes, warmup
 
 #: the box's layout: its CAS and the actions' directories on one filesystem (the worker hardlinks between them)
 BOX_ROOT = "/var/lib/fsla-box"
@@ -592,6 +597,45 @@ def _worker_up(settings: dict, address: str, entry: dict, provider: object | Non
         raise SystemExit(f"the worker did not start on the box: {done.stderr[-600:]}")
 
 
+#: THE WARM-UP ON A BOX (fsla_devtools.graph.warmup): where its program is written, and how long it may take before the
+#: start goes on without it (what it has not stored comes over the link, as without it)
+WARM_AT = "/run/fsla-box/warm"
+WARM_SECS = 1200
+
+
+def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address: str | None = None,
+         owner: str | None = None) -> dict | None:
+    """THE PROVIDER'S WARM-UP, a step of its start before its worker starts (fsla_devtools.graph.warmup): every
+    archive the workspaces recorded (`warmup.manifest`) fetched from its origin by the provider itself and stored by
+    digest in its own store that outlives a box -- a box's in its worker's CAS on its disk (`BOX_ROOT`, over ssh at
+    `address`); a provider that warms its own (`warm`: Modal's Volume, by a sandbox of its own) before its box. Its
+    window (`began`, `ended`) and what it did, for the start's state and the cold start (`cold_start` takes it out);
+    None where nothing is recorded. A failed warm-up fails no start."""
+    held = warmup.manifest()
+    if not held["archives"]:
+        return None
+    began = time.time()
+    if hasattr(provider, "warm"):
+        found = provider.warm(held, book, owner)
+    else:
+        try:
+            done = ssh(settings, address, "bash -s", WARM_SECS,
+                       stdin=warmup.program(held, f"{BOX_ROOT}/cas", BOX_CAS_GB * GIB, WARM_AT))
+            found = warmup.report(done.stdout) or {"error": f"exit {done.returncode}: {done.stderr.strip()[-300:]}"}
+        except subprocess.TimeoutExpired:
+            found = {"error": f"not done in {WARM_SECS} s: the worker starts on what it stored"}
+    ended = time.time()
+    out = {"began": round(began, 1), "ended": round(ended, 1), "secs": round(ended - began, 1),
+           **{k: found[k] for k in ("archives", "skipped", "fetched", "failed", "bound", "fetched_bytes",
+                                     "blobs_written", "bytes_written", "bytes_after", "error", "by") if k in found}}
+    said = (f"error: {found['error']}" if "error" in found else
+            f"{found.get('fetched', 0)} of {found.get('archives', 0)} archives fetched "
+            f"({found.get('fetched_bytes', 0) / 1e6:.0f} MB from their origins), {found.get('skipped', 0)} held, "
+            f"{found.get('failed', 0)} failed; {found.get('bytes_written', 0) / 1e6:.0f} MB stored")
+    print(f"gpu: the {kind} provider's warm-up, {out['secs']:.0f} s: {said}", file=sys.stderr)
+    return out
+
+
 #: THE BUILDBUDDY COUNT on the box: the blobs its own CAS took since the worker started (`STARTED`) that a Volume did
 #: not hold before it, by name (`<hash>-<size>-<generation>`); the router's copy is subtracted on this machine
 _EGRESS = r"""
@@ -701,14 +745,20 @@ def cold_start(state: dict, marks: dict) -> dict | None:
     and `first_step` (its first step beginning its command: the worker ready plus that step's staging, so the wait for
     work after a start by hand is not counted); `secs` the WAIT (asked to first step, the time value's) and
     `billed_secs` the BILLED START (billing begins to first step, the money's: the wait where the provider declares no
-    billing start). None until the first action began."""
+    billing start), each with the start's warm-up taken out (`warm_secs` beside them). None until the first action
+    began."""
     asked = (state.get("start") or {}).get("asked")
     if not marks["first"] or not state.get("registered_at") or not asked:
         return None
     first = state["registered_at"] + marks["first"][1]
     billing = (state.get("start") or {}).get("billing_begins") or asked
+    #: THE WARM-UP'S WINDOW is not the cold start's (fsla_devtools.graph.warmup): it runs once a lock changes, and an
+    #: idle hold that learnt it would hold every box for it
+    warm = (state.get("start") or {}).get("warm")
     return {"asked": round(asked, 1), "billing_begins": round(billing, 1), "worker_ready": round(state["registered_at"], 1),
-            "first_step": round(first, 1), "secs": round(first - asked, 1), "billed_secs": round(first - billing, 1)}
+            "first_step": round(first, 1), "secs": round(warmup.outside(asked, first, warm), 1),
+            "billed_secs": round(warmup.outside(billing, first, warm), 1),
+            **({"warm_secs": round(warm["ended"] - warm["began"], 1)} if warm else {})}
 
 
 def write_hold(settings: dict, address: str, hold: int) -> bool:
@@ -814,7 +864,8 @@ def mind(kind: str | None = None) -> int:
                     state = read_state(kind)
                     if not state or state["box"]["id"] != box:
                         return 0
-                    sample = boxes.labelled({**state["start"], **times, "at": round(time.time())},
+                    sample = boxes.labelled({**{k: v for k, v in state["start"].items() if k != "warm"}, **times,
+                                             "at": round(time.time())},
                                             [*book.samples(), *state.get("cold_starts", [])])
                     state["cold"], state["cold_starts"] = sample["secs"], [*state.get("cold_starts", []), sample]
                     write_state(state, kind)
@@ -867,6 +918,8 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
     worst = worst_minutes(provider, settings, book, minutes, for_secs)
     with host.file_lock(LOCK, label="gpu start"):
         state = read_state(kind)
+        #: a start is cold when its provider makes or resumes the box (`warm` runs then)
+        cold_now = False
         if up(state):
             print(f"gpu: the {kind} box {state['box']['id']} is up ({state['box']['address']})")
             return 0
@@ -893,6 +946,7 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             box.address = seen.address
         elif state and state.get("state") == "stopped":
             book.refuse(provider.cost(worst, worst), **limits)
+            cold_now = True
             box = provider.resume(boxes.Box.from_json(state["box"]))
             state["state"], state["box"], state["cold"] = "running", box.to_json(), None
             state["start"] = {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
@@ -901,13 +955,16 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             _mark(state, "resumed, running")
         else:
             book.refuse(provider.cost(worst, worst), **limits)
+            cold_now = True
+            #: a provider that warms its own store (`warm`: Modal's Volume) warms it before its box mounts it
+            warmed = warm(kind, provider, settings, book, owner=owner) if hasattr(provider, "warm") else None
             #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
             provider.direct = entry.get("buildbuddy")
             box = provider.start(settings.get("image"), minutes, owner=owner)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
                      "minutes": minutes, "cold": None, "owner": owner,
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
-                               "env": environment_digest()}}
+                               "env": environment_digest(), **({"warm": warmed} if warmed else {})}}
         write_state(state, kind)
         print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: about ${provider.cost(worst, worst):.2f} at "
               f"most{' for its step and idle hold' if for_secs else ''}, capped at {minutes} min", file=sys.stderr)
@@ -917,8 +974,8 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
         #: THE BOX'S OWN BACKSTOP: a guest power-off at the cap (a stopped box, never restarted)
         ssh(settings, box.address, f"shutdown -h +{minutes} >/dev/null 2>&1 || true", 60)
         if getattr(provider, "volume", None) and state.get("start") and state.get("cold") is None:
-            warm = ssh(settings, box.address, f"ls -A {provider.volume}/cas/d2 2>/dev/null | head -1", 60)
-            state["start"]["volume_warm"] = bool(warm.returncode == 0 and warm.stdout.strip())
+            listed = ssh(settings, box.address, f"ls -A {provider.volume}/cas/d2 2>/dev/null | head -1", 60)
+            state["start"]["volume_warm"] = bool(listed.returncode == 0 and listed.stdout.strip())
         if hasattr(provider, "setup"):
             #: a box that ends itself holds the hold it is given now, bounded by its lifetime and the money
             hold = book.hold(provider.cold_start_secs, settings, provider.avoids,
@@ -950,6 +1007,12 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             write_hold(settings, box.address, book.hold(provider.cold_start_secs, settings, provider.avoids,
                                                         hold_bound(provider, settings, book, state["box"], minutes),
                                                         state.get("cold_starts", [])))
+        if cold_now and not hasattr(provider, "warm"):
+            #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start)
+            warmed = warm(kind, provider, settings, book, box.address)
+            if warmed:
+                state["start"]["warm"] = warmed
+                write_state(state, kind)
         router.ensure()
         pids = open_tunnel(settings, box.address, entry, kind)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]

@@ -740,6 +740,37 @@ class Lifecycle(_Box):
         self.assertTrue(session["gone"])
         self.assertGreater(session["running_minutes"], 9.9)
 
+    def test_a_cold_start_warms_the_box_s_store_before_its_worker_and_a_reused_worker_warms_nothing(self):
+        from fsla_devtools.graph import warmup
+
+        folder = warmup.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ws.json").write_text(json.dumps({"workspace": "/ws", "locks": "x", "archives": [
+            {"sha256": "ab" * 32, "urls": ["https://x/a.whl"], "kind": "zip", "name": "a"}]}))
+        reply = json.dumps({"archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 5})
+
+        def ssh(settings, address, command, *rest, **kw):
+            return mock.Mock(returncode=0, stdout=reply + "\n" if command == "bash -s" else "", stderr="")
+
+        self.ssh.side_effect = ssh
+        self.assertEqual(gpu.start(30), 0)
+        commands = [c.args[2] for c in self.ssh.call_args_list]
+        warmed = commands.index("bash -s")
+        worker = next(i for i, c in enumerate(commands) if gpu.BOX_CONFIG in c)
+        #: the store loads what is on the box's disk at the worker's start: the warm-up comes first
+        self.assertLess(warmed, worker)
+        self.assertIn("warm_store.py", self.ssh.call_args_list[warmed].kwargs["stdin"])
+        start = gpu.read_state()["start"]
+        self.assertEqual(start["warm"]["fetched"], 1)
+        self.assertGreaterEqual(start["warm"]["ended"], start["warm"]["began"])
+        #: a live worker whose tunnel is reopened is no cold start: nothing is warmed
+        state = gpu.read_state()
+        state["tunnel"] = None
+        gpu.write_state(state)
+        before = len(self.ssh.call_args_list)
+        self.assertEqual(gpu.start(30), 0)
+        self.assertNotIn("bash -s", [c.args[2] for c in self.ssh.call_args_list[before:]])
+
     def test_the_start_reads_the_box_s_host_agent_s_offer_which_the_placer_reads_for_a_clock_step(self):
         from fsla_devtools import agent
 

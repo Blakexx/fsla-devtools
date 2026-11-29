@@ -23,6 +23,14 @@ holds, which is what the session read or wrote -- evicts the least recently used
 cap, and syncs the Volume. No in-flight read loses a blob: the worker is stopped first, and another sandbox sees only
 its mount's snapshot (Modal refuses a reload while a file is open, and NativeLink never reloads).
 
+THE WARM-UP (fsla_devtools.graph.warmup, `warm`): the sandbox's outbound network is cut, so the provider warms its
+Volume from a sandbox of its own -- cores alone, `WARM_CPU` and `WARM_MEMORY_GIB`, ended by Modal at `WARM_MINUTES`, the
+Volume mounted, its network open and nothing in it but the warm-up -- before the GPU sandbox is made, whose mount then
+holds what it stored (a mount is the Volume as it was then). The Volume's markers (`warm/<sha256>.json`, read by Modal's
+client: `Volume.listdir`) name the archives it holds whole, so a start whose archives are all marked makes no sandbox;
+the session's end drops the marker of an archive the sweep evicted a blob of. The warm-up's sandbox is booked as its
+own session (its cores and memory at `cpu_dph` and `mem_dph`), refused like a start past the book's ceiling or caps.
+
 THE IDLE END: with no action in flight and none started for the idle hold it is given at start
 (fsla_devtools.graph.gpu.start: the median of the provider's last cold starts of a sandbox on the warm Volume,
 `COLD_START_SECS` until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
@@ -42,6 +50,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -105,6 +114,14 @@ SDK = Path(__file__).with_name("box_modal_sdk.py")
 #: how long a create or a terminate may take before it counts as failed
 WAIT_SECS = 600
 
+#: THE WARM-UP'S SANDBOX (`warm`): its cores, memory and cap, the markers' folder on the Volume, where its program is
+#: written in it
+WARM_CPU = 4
+WARM_MEMORY_GIB = 8
+WARM_MINUTES = 20
+WARM_MARKS = "/warm"
+WARM_AT = "/tmp/fsla-warm"
+
 #: THE WORKER'S COMMANDS (fsla_devtools.graph.gpu's): no systemd in a sandbox
 WORKER = {
     "restart": "/usr/local/bin/fsla-box-worker restart",
@@ -161,7 +178,7 @@ _IDLE_END = '/usr/local/bin/fsla-box-end; kill "$(cat /run/fsla-box/sshd.pid)"'
 _END = r'''#!/usr/bin/python3 -I
 # THE SESSION'S END IN THE MODAL SANDBOX (fsla_devtools.graph.box_modal): stop the worker; record each Volume blob this
 # session read or wrote (its local CAS) as used now (mtime); evict the least recently used until the Volume's CAS is
-# under @CAP@ GiB; sync the Volume. Prints one JSON line.
+# under @CAP@ GiB, and the warm-up's markers of what it evicted; sync the Volume. Prints one JSON line.
 import json, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 t0 = time.time()
@@ -194,7 +211,7 @@ with ThreadPoolExecutor(16) as ex:
 for p in touched:
     on_vol[p] = (now, on_vol[p][1])
 total = sum(s for _, s in on_vol.values())
-before, evicted = total, 0
+before, evicted, gone = total, 0, set()
 for p, (mtime, size) in sorted(on_vol.items(), key=lambda kv: kv[1][0]):
     if total <= cap or mtime >= now:
         break
@@ -202,13 +219,30 @@ for p, (mtime, size) in sorted(on_vol.items(), key=lambda kv: kv[1][0]):
         os.remove(p)
         total -= size
         evicted += 1
+        gone.add(p)
     except OSError:
         pass
+# a warm-up's marker (fsla_devtools.graph.warm_store) naming a blob the sweep evicted goes too: the Volume's markers
+# then name exactly the archives it holds whole, which the next start's warm-up reads
+held = {key(p, vol)[1] for p in on_vol if p not in gone and key(p, vol)[0] == "d2"}
+unmarked = 0
+for name in (os.listdir("@MOUNT@/warm") if gone and os.path.isdir("@MOUNT@/warm") else []):
+    try:
+        with open(os.path.join("@MOUNT@/warm", name)) as f:
+            blobs = json.load(f)["blobs"]
+    except (OSError, ValueError, KeyError):
+        blobs = None
+    if blobs is None or any(s and f"{h}-{s}" not in held for h, s in blobs):
+        try:
+            os.remove(os.path.join("@MOUNT@/warm", name))
+            unmarked += 1
+        except OSError:
+            pass
 t = time.time()
 sync = subprocess.run(["sync", "@MOUNT@"]).returncode
 print(json.dumps({"used_local": len(used), "volume_blobs": len(on_vol), "touched": len(touched), "evicted": evicted,
                   "volume_gib_before": round(before / 1024**3, 3), "volume_gib_after": round(total / 1024**3, 3),
-                  "cap_gib": @CAP@, "sync_rc": sync, "sync_s": round(time.time() - t, 2),
+                  "cap_gib": @CAP@, "unmarked": unmarked, "sync_rc": sync, "sync_s": round(time.time() - t, 2),
                   "end_s": round(time.time() - t0, 1)}))
 '''
 
@@ -358,6 +392,46 @@ class Modal:
         return Billed(round(sum(i["dollars"] for i in items), 4), end,
                       f"Modal's hourly billing report of app {self.s['app']} from {start}", items=items)
 
+    def warm(self, held: dict, book, owner: str | None = None) -> dict:
+        """THE WARM-UP of the Volume (the module docstring): the archives its markers do not name stored by a sandbox
+        of cores alone, booked as its own session; the warm-up's report (`warm_store`), or `{"error"}`."""
+        from fsla_devtools.graph import warmup
+
+        code, reply, err = self.call("warmed", {"volume": self.s["volume"], "path": WARM_MARKS}, timeout=120)
+        if code != 0:
+            return {"error": f"the Volume's markers were not read (exit {code}): {err.strip()[-200:]}"}
+        marked = set(reply.get("marks", []))
+        todo = [a for a in held["archives"] if a["sha256"] not in marked]
+        if not todo:
+            return {"archives": len(held["archives"]), "skipped": len(held["archives"]), "fetched": 0, "failed": 0,
+                    "by": "the Volume's markers"}
+        rate = WARM_CPU * self.s["cpu_dph"] + WARM_MEMORY_GIB * self.s["mem_dph"]
+        try:
+            book.refuse(round(rate * WARM_MINUTES / 60.0, 4), **self.limits())
+        except SystemExit as refused:
+            return {"error": f"the warm-up's sandbox is refused: {refused}"}
+        program = (warmup.program({"archives": todo}, f"{MOUNT}/cas", self.s["cache_max_gb"] * 1024**3, WARM_AT)
+                   + f"sync {MOUNT}\n")
+        #: named for its start's owner, as a box is (`boxes.box_name`), the box watch's cross-check
+        name = box_name(owner, "warm-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"))
+        #: the program in a file the client reads (its text is longer than an argument may be)
+        with tempfile.NamedTemporaryFile("w", prefix="fsla-warm-", suffix=".sh") as text:
+            text.write(program)
+            text.flush()
+            code, reply, err = self.call("warm", {
+                "app": self.s["app"], "name": name, "image": image_spec(), "cpu": WARM_CPU,
+                "memory_mib": WARM_MEMORY_GIB * 1024, "timeout_s": WARM_MINUTES * 60, "volume": self.s["volume"],
+                "mount": MOUNT, "program_file": text.name}, timeout=WARM_MINUTES * 60 + 120)
+        minutes = min(float(reply.get("secs", WARM_MINUTES * 60)) / 60.0, WARM_MINUTES + 1)
+        book.record({"vm": reply.get("id", "?"), "name": name, "purpose": "warm-up", "minutes": round(minutes, 1),
+                     "running_minutes": round(minutes, 1), "dollars": round(rate * minutes / 60.0, 4)})
+        found = warmup.report(reply.get("out", "")) if code == 0 else None
+        if not found:
+            return {"error": f"the warm-up's sandbox gave no report (exit {code}, its exit {reply.get('returncode')}): "
+                             f"{(reply.get('err') or err).strip()[-300:]}"}
+        return {**found, "archives": len(held["archives"]), "skipped": found.get("skipped", 0) + len(marked & {
+            a["sha256"] for a in held["archives"]})}
+
     def limits(self) -> dict:
         """The start's own cap and the calendar month's (fsla_devtools.graph.boxes.Book.refuse)."""
         return {"run": self.s["run_usd"], "month": self.s["month_usd"]}
@@ -429,5 +503,5 @@ class Modal:
         return seen.state == "GONE" and seen.verified
 
 
-__all__ = ["COLD_START_SECS", "MAX_MINUTES", "MOUNT", "Modal", "SETTINGS", "WORKER", "end_script", "image_spec",
-           "setup_script"]
+__all__ = ["COLD_START_SECS", "MAX_MINUTES", "MOUNT", "Modal", "SETTINGS", "WARM_CPU", "WARM_MARKS", "WARM_MEMORY_GIB",
+           "WARM_MINUTES", "WORKER", "end_script", "image_spec", "setup_script"]

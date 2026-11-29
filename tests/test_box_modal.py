@@ -51,6 +51,11 @@ elif verb == "status":
     b = boxes[arg["id"]]
     out = {"poll": None if b["running"] else 0, "listed": b["listed"], "host": "203.0.113.9" if b["running"] else None,
            "port": 40001 if b["running"] else None}
+elif verb == "warmed":
+    out = {"marks": state.get("marks", [])}
+elif verb == "warm":
+    out = {"id": "sb-warm", "returncode": 0, "secs": 60, "err": "", "out": json.dumps({
+        "archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 7, "bytes_written": 9})}
 elif verb == "terminate":
     b = boxes[arg["id"]]
     if b["ignore_terminates"]:
@@ -438,6 +443,21 @@ class Lifecycle(_Modal):
         self.assertIsNone(gpu.read_state("modal"))
         session = json.loads(self.book.read_text())["sessions"][-1]
         self.assertEqual((session["vm"], session["gone"], session["end"]), ("sb-1", True, {"touched": 3, "evicted": 1}))
+
+    def test_the_volume_is_warmed_before_the_sandbox_is_made_and_its_window_kept(self):
+        from fsla_devtools.graph import warmup
+
+        folder = warmup.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ws.json").write_text(json.dumps({"workspace": "/ws", "locks": "x", "archives": [
+            {"sha256": "cd" * 32, "urls": ["https://x/c.whl"], "kind": "zip", "name": "c"}]}))
+        self.assertEqual(gpu.start(15), 0)
+        verbs = [v for v, _ in self.calls()]
+        #: the Volume's markers read, its warm-up's sandbox run, then the GPU sandbox made: its mount holds the warm-up
+        self.assertEqual(verbs[:3], ["warmed", "warm", "create"])
+        warm = gpu.read_state("modal")["start"]["warm"]
+        self.assertEqual((warm["fetched"], warm["archives"]), (1, 1))
+        self.assertEqual(json.loads(self.book.read_text())["sessions"][-1]["purpose"], "warm-up")
 
     def test_a_sandbox_s_worst_case_is_its_cap_and_a_minute_and_it_is_booked_no_longer(self):
         p = self.provider()
