@@ -18,6 +18,8 @@ include = ["fsla_devtools*"]
 [tool.setuptools.package-data]
 # the central cell registry's records
 "fsla_devtools.cells" = ["*.json"]
+# the box's action container's seccomp profile (docker's default, which box_sandbox amends)
+"fsla_devtools.graph" = ["box_seccomp_default.json"]
 # the results index's views
 "fsla_devtools.results" = ["views/*.sql"]
 

@@ -3,7 +3,7 @@
  "references": [
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
   {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "260e6fd0d253ebb0", "target": "README.md#bundles"},
-  {"doc": "README.md", "pinned_at": "7eee47af8ad6", "reviewed": true, "sha256": "6cd47a8455f886c8", "target": "README.md#gpu-boxes"},
+  {"doc": "README.md", "pinned_at": "17f1865b82db", "reviewed": true, "sha256": "a5994fb3a24b83d3", "target": "README.md#gpu-boxes"},
   {"doc": "README.md", "pinned_at": "7eee47af8ad6", "reviewed": true, "sha256": "9bebc2a888e43644", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "514722aac50ac1fa", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "2ea0c779f6f3", "reviewed": true, "sha256": "a9398a735e594c1e", "target": "README.md#remote"},
@@ -41,6 +41,7 @@
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/__init__.py"},
   {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_modal.py"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"},
+  {"doc": "README.md", "pinned_at": "17f1865b82db", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_sandbox.py"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/boxes.py"},
   {"doc": "README.md", "pinned_at": "6781f2a752a4", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/build_limit.py"},
   {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/bundle.py"},

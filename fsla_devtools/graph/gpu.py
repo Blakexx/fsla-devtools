@@ -59,7 +59,7 @@ import time
 from pathlib import Path
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import boxes
+from fsla_devtools.graph import box_sandbox, boxes
 
 #: the box's layout: its CAS and the actions' directories on one filesystem (the worker hardlinks between them)
 BOX_ROOT = "/var/lib/fsla-box"
@@ -150,7 +150,8 @@ while IFS= read -r -d '' kv; do
 done < <(env -0)
 @MARKS@mkdir -p @LOCKS@
 exec docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 \
-  -v @ROOT@/work:@ROOT@/work -v @LOCKS@:@LOCKS@ -w "$PWD" "${env_args[@]}" "$(cat /etc/fsla-box/action-image)" "$@"
+  @SECURITY@ -v @ROOT@/work:@ROOT@/work -v @LOCKS@:@LOCKS@ -w "$PWD" "${env_args[@]}" \
+  "$(cat /etc/fsla-box/action-image)" "$@"
 """
 
 _WORKER_UNIT = """[Unit]
@@ -244,9 +245,20 @@ def prepare_script(grants: set[str]) -> str:
         "  install -m 0755 \"$b\" /usr/local/bin/nativelink\n"
         "fi\n"
         "/usr/local/bin/nativelink --version\n"
+        "step profiles\n"
+        + heredoc(box_sandbox.BOX_SECCOMP, box_sandbox.seccomp_text())
+        + "if [ -d /sys/module/apparmor ]; then\n"
+        "  if [ -e /etc/apparmor.d/abi/4.0 ]; then\n"
+        + heredoc(box_sandbox.BOX_APPARMOR, box_sandbox.apparmor_profile(True))
+        + "  else\n"
+        + heredoc(box_sandbox.BOX_APPARMOR, box_sandbox.apparmor_profile(False))
+        + "  fi\n"
+        f"  apparmor_parser -r {box_sandbox.BOX_APPARMOR}\n"
+        "fi\n"
         "step units\n"
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
-            "@ROOT@", BOX_ROOT).replace("@LOCKS@", str(config.MACHINE["host"]["lock_dir"].default)), "0755")
+            "@ROOT@", BOX_ROOT).replace("@LOCKS@", str(config.MACHINE["host"]["lock_dir"].default)).replace(
+            "@SECURITY@", " ".join(box_sandbox.security_opts())), "0755")
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))
         + "systemctl daemon-reload; systemctl enable fsla-box-worker.service\n"
         + clock + counters

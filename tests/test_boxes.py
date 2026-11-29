@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import box_nebius, boxes, gpu, platforms, router
+from fsla_devtools.graph import box_nebius, box_sandbox, boxes, gpu, platforms, router
 
 IDENT = "NVIDIA H100 80GB HBM3 / 580"
 SHARED = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [],
@@ -323,7 +323,10 @@ class Configs(_Box):
         self.assertIn(nl["asset_sha256"], script)
         self.assertIn("NVreg_RestrictProfilingToAdminUsers=0", script)
         self.assertIn("--network none", script)
-        self.assertNotIn("SYS_ADMIN", script)
+        # no capability is added: the profiles' JSON names CAP_SYS_ADMIN only as the default's own condition
+        self.assertNotIn("--cap-add", script)
+        self.assertNotIn("--privileged", script)
+        self.assertNotIn("SYS_ADMIN", script.split("cat > /usr/local/bin/fsla-box-action")[1].split("FSLA_EOF")[1])
         #: the clock lock is a sudoers rule of exactly two commands, never a lock at boot: an earlier recipe's boot guard
         #: is removed and the clock reset
         self.assertIn("root ALL=(root) NOPASSWD: $n -lgc *, $n -rgc\n", script)
@@ -341,6 +344,52 @@ class Configs(_Box):
         self.assertTrue(script.endswith(f"echo {gpu.recipe_digest_of({'gpu_clock_lock', 'gpu_counters'})} > "
                                         f"{gpu.RECIPE_MARK}\n"))
         self.assertNotEqual(gpu.recipe_digest_of(set()), gpu.recipe_digest_of({"gpu_clock_lock", "gpu_counters"}))
+
+    def test_the_action_container_gets_its_user_namespaces_from_two_profiles_and_nothing_unconfined(self):
+        script = gpu.prepare_script(set())
+        self.assertIn("--security-opt seccomp=/etc/fsla-box/seccomp.json --security-opt apparmor=fsla-box-action", script)
+        self.assertIn("cat > /etc/fsla-box/seccomp.json", script)
+        self.assertIn("apparmor_parser -r /etc/apparmor.d/fsla-box-action", script)
+        for word in ("seccomp=unconfined", "apparmor=unconfined", "systempaths", "--privileged", "--cap-add"):
+            self.assertNotIn(word, script)
+
+
+class SandboxProfiles(unittest.TestCase):
+    def test_the_seccomp_profile_is_docker_s_default_with_exactly_the_namespace_syscalls_allowed(self):
+        default = json.loads((box_sandbox.HERE / "box_seccomp_default.json").read_text())
+        mine = box_sandbox.seccomp_profile()
+        rest = {"defaultAction", "defaultErrnoRet", "archMap"}
+        self.assertEqual({k: default[k] for k in rest}, {k: mine[k] for k in rest})
+        self.assertEqual(set(mine), set(default))
+
+        def allowed(profile, caps):
+            names = set()
+            for g in profile["syscalls"]:
+                inc = g.get("includes") or {}
+                if g["action"] == "SCMP_ACT_ALLOW" and not g.get("args") and set(inc.get("caps", [])) <= caps \
+                        and not inc.get("arches") and not inc.get("minKernel") and not g.get("excludes"):
+                    names |= set(g["names"])
+            return names
+        # without a capability the profile allows the default's set and the namespace syscalls, nothing else
+        self.assertEqual(allowed(mine, set()) - allowed(default, set()), set(box_sandbox.USERNS_SYSCALLS))
+        self.assertEqual(allowed(default, set()) - allowed(mine, set()), set())
+        # the rest of the CAP_SYS_ADMIN group stays behind the capability (setns, fsopen, bpf, ...)
+        for name in ("setns", "fsopen", "bpf", "perf_event_open", "clone3", "umount"):
+            self.assertNotIn(name, allowed(mine, set()))
+            self.assertIn(name, allowed(mine, {"CAP_SYS_ADMIN"}) | {"clone3"})
+        self.assertEqual(mine["defaultAction"], "SCMP_ACT_ERRNO")
+
+    def test_the_apparmor_profile_lifts_only_the_namespace_for_its_own_container(self):
+        text = box_sandbox.apparmor_profile()
+        self.assertIn("profile fsla-box-action ", text)
+        self.assertIn("  userns,\n", text)
+        self.assertIn("  mount,\n", text)
+        self.assertNotIn("deny mount", text)
+        self.assertNotIn("unconfined,", text.replace("peer=unconfined", ""))
+        self.assertIn("deny @{PROC}/kcore rwklx,", text)
+        old = box_sandbox.apparmor_profile(False)
+        self.assertNotIn("abi <abi/4.0>", old)
+        self.assertNotIn("userns", old)
 
 
 class Registration(_Box):

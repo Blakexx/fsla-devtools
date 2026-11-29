@@ -19,7 +19,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `gpu`: [GPU boxes](#gpu-boxes)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
@@ -1001,7 +1001,14 @@ grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_
 a sudoers rule allowing the worker's user exactly `nvidia-smi -lgc *` and `nvidia-smi -rgc` (`gpu_clock_lock`,
 `/etc/sudoers.d/fsla-box-clock`, checked by `visudo`). Nothing locks the clock at boot: a box an earlier recipe
 prepared (the boot guard `fsla-box-clock.service`) has it removed and its clock reset. No action gets another
-privilege. A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
+privilege: an action's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
+profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=`, `apparmor=` or `systempaths=unconfined`: a seccomp
+profile (`/etc/fsla-box/seccomp.json`: docker's default, moby/profiles `box_seccomp_default.json`, with exactly `clone`,
+`mount`, `pivot_root`, `sethostname`, `setdomainname` and `umount2` allowed, each one the hermetic sandbox fails
+without) and, on a host with AppArmor, a profile `fsla-box-action` (docker's own with `userns,` and the mounts allowed)
+that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alone, the host's sysctl left at 1.
+`python -m fsla_devtools.graph.box_sandbox prove BAZEL` is the desk's proof under docker (needs no AppArmor, which
+WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
 worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
 own disk.
 
