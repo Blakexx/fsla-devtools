@@ -391,8 +391,11 @@ class End(unittest.TestCase):
         #: the box-side idle guard (boxes.IDLE_GUARD), its hold written beside it, its end the session's then sshd's
         self.assertIn("echo 420 > /etc/fsla-box/idle-hold", text)
         self.assertIn('/usr/local/bin/fsla-box-end; kill "$(cat /run/fsla-box/sshd.pid)"', text)
-        #: the action runs under a step's own stated timeout
+        #: the action runs under a step's own stated timeout, and under the sandbox's end (boxes.DEADLINE), which the
+        #: start writes before the set-up
         self.assertIn("FSLA_STEP_TIMEOUT_S", text)
+        self.assertIn(f"cat > {boxes.DEADLINE_BIN} <<'FSLA_EOF'", text)
+        self.assertIn(boxes.box_end(), text)
         self.assertIn(", 50 * 1024**3", text)
         self.assertIn("/vol/cas", text)
 

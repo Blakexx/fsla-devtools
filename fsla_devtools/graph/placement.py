@@ -17,14 +17,18 @@ refused, naming it: `router.card_serves`), the desk a candidate for CPU work alo
 
 THE RULE, for each step the router asks about (`Placer.place`):
 1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
-   needs (a quiet host, `QUIET`, only on a box: every build here holds the quiet lock shared); a box COVERS THE STEP'S
-   TIMEOUT -- a warm box the time left before its absolute end (its start plus its `minutes`, the watchdog's cap: the
-   idle hold is the lease, the cap the absolute maximum), a fresh one its `minutes` less its start -- and a warm box
-   ending too soon is replaced by a fresh one only while no step runs on it; it HAS BUDGET -- the step's worst case
-   (its timeout at the booked price, plus a start where none is warm), with every step already placed on it, within the
-   provider's spend book ceiling, its calendar month's cap and its start's own cap (`limits`); it is HEALTHY -- its key
-   file present, no start of it failed in the last `FAULT_SECS`, and a tier it reads up (the fork's survey: a provider
-   whose executors or tiers are down is absent from placement).
+   needs (a quiet host, `QUIET`, only on a box: every build here holds the quiet lock shared); a box FITS THE STEP'S
+   EXPECTED RUN (below; T140) -- the step, after its start and its queue, ends before the box's end less
+   `boxes.END_MARGIN_SECS`: a warm box's absolute end (its start plus its `minutes`, the watchdog's cap: the idle hold
+   is the lease, the cap the absolute maximum), a fresh one's `minutes` -- and a warm box ending too soon is replaced by
+   a fresh one only while no step runs on it. ITS TIMEOUT IS THE KILL BOUND: a step whose timeout runs past the box's
+   end (`Option.cut_at`) is placed there all the same and killed at that end like any step past its deadline (the box's
+   entrypoint, `boxes.DEADLINE`: a timeout, its result, never placed again), and the placer records that it was (`done`:
+   `cut_at_box_end` in its log, the run kept as a bound, never a sample: `History.expected`). The box HAS BUDGET -- the
+   step's worst case (its timeout at the booked price, plus a start where none is warm), with every step already placed
+   on it, within the provider's spend book ceiling, its calendar month's cap and its start's own cap (`limits`); it is
+   HEALTHY -- its key file present, no start of it failed in the last `FAULT_SECS`, and a tier it reads up (the fork's
+   survey: a provider whose executors or tiers are down is absent from placement).
 2. THE COST of each left (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
    providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
@@ -34,14 +38,14 @@ THE RULE, for each step the router asks about (`Placer.place`):
    waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads holds, which the presence
    rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the expected run (the step's
    recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, else its
-   timeout) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its plan's price of the run and of the
-   copy's transfer; a warm box only the time the step extends its life -- its idle end after the step (the step's
-   expected end plus its idle hold) less its idle end before it (its steps' expected ends, or its last activity, plus
-   its idle hold, never before now), each within its cap -- at its price, a cold one its start's billed part (billing
-   begins to first step) and the run (`price`, the provider's source of truth, cached a day; 0 while monthly credits
-   cover the step's worst case, the list price after). The smallest wins; ties go to the routes' order (the desk and
-   its cards, BuildBuddy, then the machine config's). A provider that must start is started on demand (`bazel --gpu
-   start`, detached), for a GPU step alone: CPU work goes to a box already up.
+   timeout, the default only with no run recorded) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its
+   plan's price of the run and of the copy's transfer; a warm box only the time the step extends its life -- its idle
+   end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
+   ends, or its last activity, plus its idle hold, never before now), each within its cap -- at its price, a cold one
+   its start's billed part (billing begins to first step) and the run (`price`, the provider's source of truth, cached a
+   day; 0 while monthly credits cover the step's worst case, the list price after). The smallest wins; ties go to the
+   routes' order (the desk and its cards, BuildBuddy, then the machine config's). A provider that must start is started
+   on demand (`bazel --gpu start`, detached), for a GPU step alone: CPU work goes to a box already up.
 3. NOTHING LEFT: the router refuses the step at dispatch, naming each executor's reason.
 
 THE RUNAWAY GUARDS (Blake asked how spend is bounded): the budget filter above; at most `MAX_RETRIES` retries of one
@@ -90,6 +94,9 @@ HEADERS = (TIME_VALUE_HEADER, TASK_HEADER)
 URGENCIES = {"batch": 0.0}
 #: a step's recorded durations kept, the median of which is its expected run
 HISTORY = 5
+#: A RUN KILLED AT ITS BOX'S END (T140) bounds the step's run from below: its expected run is at least this many times
+#: the longest such run kept (never past its timeout), so the next placement asks a box of more life than it had
+CUT_GROWTH = 2.0
 #: a provider whose start failed is not placed on for this long
 FAULT_SECS = 600
 #: how long a price, the month's credits and a reconciliation hold before they are read again
@@ -131,6 +138,9 @@ class Option:
     queue_wait: float = 0.0
     #: a warm box that ends before the step would: a fresh one replaces it
     replace: bool = False
+    #: where the step's expected run fits the box's life and its timeout does not: when the box's end kills it (its end
+    #: less `boxes.END_MARGIN_SECS`), else 0
+    cut_at: float = 0.0
     #: THE DATA MOVEMENT: the inputs its reads lack (the fork's survey), the copy's seconds and its transfer's money
     absent_bytes: int = 0
     transfer: float = 0.0
@@ -162,6 +172,9 @@ class Reserved:
     begin: float = 0.0
     end: float = 0.0
     cpu: int = 0
+    #: its timeout, and when its box's end kills it where that comes first (`Option.cut_at`, else 0)
+    timeout: float = 0.0
+    cut_at: float = 0.0
 
 
 def step_timeout(request: dict) -> float:
@@ -265,26 +278,37 @@ class History:
         except (OSError, ValueError):
             return {}
 
-    def expected(self, step: str, cpu: bool = False, scheduler: str | None = None) -> float | None:
+    def expected(self, step: str, cpu: bool = False, scheduler: str | None = None,
+                 most: float | None = None) -> float | None:
         """A step's expected run, a median: a GPU step's own runs, any executor's; CPU work's own runs on the executor
         asked about (`scheduler`), else the recent CPU steps there (an executor's start of an action is its own: the
-        desk's docker start is not BuildBuddy's), else its own runs anywhere, else every executor's recent CPU steps."""
+        desk's docker start is not BuildBuddy's), else its own runs anywhere, else every executor's recent CPU steps.
+        A run killed at its box's end (`cut`) is no sample, only a bound: the step runs longer than it did, so its
+        expected run is at least `CUT_GROWTH` times its longest such run, at most `most` (its timeout)."""
         from fsla_devtools.graph import boxes
 
         own = self.data.get(step or "", [])
+        whole = [r for r in own if not r.get("cut")]
         if cpu:
-            runs = ([r for r in own if r.get("scheduler") == scheduler] or self.data.get(CPU_CLASS + (scheduler or ""))
-                    or own or self.data.get(CPU_CLASS, []))
+            runs = ([r for r in whole if r.get("scheduler") == scheduler] or self.data.get(CPU_CLASS + (scheduler or ""))
+                    or whole or self.data.get(CPU_CLASS, []))
         else:
-            runs = own
-        return boxes.median([r["secs"] for r in runs]) if runs else None
+            runs = whole
+        found = boxes.median([r["secs"] for r in runs]) if runs else None
+        cut = [r["secs"] for r in own if r.get("cut")]
+        if not cut:
+            return found
+        bound = CUT_GROWTH * max(cut)
+        return max(found or 0.0, bound if most is None else min(bound, most))
 
-    def record(self, step: str, secs: float, scheduler: str, cpu: bool = False) -> None:
+    def record(self, step: str, secs: float, scheduler: str, cpu: bool = False, cut: bool = False) -> None:
+        """A run of a step: its seconds and executor; `cut`, a run killed at its box's end (a bound, never a sample,
+        and never among the CPU steps')."""
         if not step:
             return
-        entry = {"secs": round(secs, 2), "scheduler": scheduler, "at": round(time.time())}
+        entry = {"secs": round(secs, 2), "scheduler": scheduler, "at": round(time.time()), **({"cut": True} if cut else {})}
         self.data[step] = [*self.data.get(step, []), entry][-HISTORY:]
-        if cpu:
+        if cpu and not cut:
             for key in (CPU_CLASS, CPU_CLASS + scheduler):
                 self.data[key] = [*self.data.get(key, []), entry][-self.CLASS_RUNS:]
         self.dirty = True
@@ -690,7 +714,8 @@ class Placer:
             return out
         out.absent_bytes = int(lacking.get("bytes") or 0)
         out.transfer = out.absent_bytes / (self.copy_rate * 1e6)
-        out.expected = self.history.expected(s.digest, s.cpu, scheduler) or s.timeout
+        #: THE EXPECTED RUN: its recorded runs' median, its timeout (the default) only with none
+        out.expected = self.history.expected(s.digest, s.cpu, scheduler, s.timeout) or s.timeout
         if kind in HERE:
             return self._assess_here(entry, s, out)
         return self._assess_box(entry, s, out)
@@ -748,6 +773,8 @@ class Placer:
         return out
 
     def _assess_box(self, entry: dict, s: Step, out: Option) -> Option:
+        from fsla_devtools.graph import boxes
+
         kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
         timeout = s.timeout
         now = self.now()
@@ -776,13 +803,19 @@ class Placer:
             #: a step that locks the clock runs only where the box's host agent offers the clock lock
             out.why = "its box's host agent offers no clock lock (gpu_clock_lock)"
             return out
+        #: THE LIFE A STEP FITS (T140): its expected run within the box's end, less the margin its kill and its
+        #: result's upload take (`boxes.END_MARGIN_SECS`); its timeout is the kill bound and the money's worst case, and
+        #: a step whose timeout runs past the box's end is killed there (`cut_at`, the entrypoint's `boxes.DEADLINE`)
+        margin = float(boxes.END_MARGIN_SECS)
         if warm:
             end = state["box"]["created"] + (state.get("minutes") or settings["minutes"]) * 60.0
-            if begin + timeout <= end:
+            if begin + out.expected <= end - margin:
                 out.warm = True
+                out.cut_at = end - margin if begin + timeout > end - margin else 0.0
             elif held or s.cpu:
-                out.why = (f"its box ends in {end - now:.0f} s (its start's cap), before this step could end ("
-                           f"{begin - now:.0f} s to begin, its timeout {timeout:.0f} s)"
+                out.why = (f"its box ends in {end - now:.0f} s (its start's cap), before this step's expected run "
+                           f"could end ({begin - now:.0f} s to begin, its expected run {out.expected:.0f} s, "
+                           f"{margin:.0f} s before the end)"
                            + (f", and {len(held)} step(s) are placed on it" if held else ""))
                 return out
             else:
@@ -794,10 +827,13 @@ class Placer:
             out.why = ("its box must start, and no ledger task owns the start (the command's FSLA_TASK, the "
                        f"{TASK_HEADER} header)")
             return out
-        if not out.warm and out.start_wait + out.queue_wait + timeout > lifetime:
+        if not out.warm and out.start_wait + out.queue_wait + out.expected > lifetime - margin:
             out.why = (f"a fresh box lives {lifetime:.0f} s (minutes {settings['minutes']}), short of its start "
-                       f"{out.start_wait:.0f} s, its queue {out.queue_wait:.0f} s and this step's timeout {timeout:.0f} s")
+                       f"{out.start_wait:.0f} s, its queue {out.queue_wait:.0f} s, this step's expected run "
+                       f"{out.expected:.0f} s and {margin:.0f} s before its end")
             return out
+        if not out.warm and out.start_wait + out.queue_wait + timeout > lifetime - margin:
+            out.cut_at = now + lifetime - margin
         # the worst case, at the booked price: the step's timeout and, where it begins a start, that start's billed part
         minutes = (timeout + out.start_billed) / 60.0
         out.worst = float(provider.cost(minutes, minutes))
@@ -888,6 +924,8 @@ class Placer:
     def place(self, request: dict) -> dict:
         """THE RULE (the module docstring): the cheapest executor that takes the step, started where it must be, its
         worst case held; or the refusal naming each executor's reason."""
+        from fsla_devtools.graph import boxes
+
         self.reload()
         self._expire()
         s = self.step(request)
@@ -916,9 +954,12 @@ class Placer:
         caps = self.entries[chosen.scheduler]["capacities"]
         gpu_slots = caps["gpu"] if s.quiet or (kind == DESK_GPU and s.exclusive) else (0 if s.cpu else s.need)
         cpu_slots = caps["cpu"] if s.quiet else (1 if s.cpu else 0)
+        #: let go once its worst case would have ended: its timeout, or its box's end where that kills it first
+        last = min(begin + s.timeout, chosen.cut_at + boxes.END_MARGIN_SECS) if chosen.cut_at else begin + s.timeout
         self.reserved[operation] = Reserved(operation, chosen.scheduler, kind, chosen.worst,
-                                            begin + s.timeout + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
-                                            slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots)
+                                            last + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
+                                            slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
+                                            timeout=s.timeout, cut_at=chosen.cut_at)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -949,22 +990,39 @@ class Placer:
 
     def done(self, request: dict) -> dict:
         """An attempt's end: its worst case let go, its executor's last end noted, a result's duration recorded as its
-        step's (and, CPU work, among the CPU steps')."""
+        step's (and, CPU work, among the CPU steps'); a step killed at its box's end (`cut`) recorded as that, its run a
+        bound and never a sample."""
         operation = str(request.get("operation"))
         held = self.reserved.get(operation)
-        cpu = False
+        cpu = cut = False
         if held and held.scheduler == request.get("scheduler"):
             cpu = held.cpu > 0 and held.slots == 0
+            cut = self._cut(held, request)
             del self.reserved[operation]
         entry = self.entries.get(request.get("scheduler"))
         if entry is not None:
             self.last_end[entry["kind"]] = self.now()
+        digest = request.get("command_digest") or ""
         if request.get("outcome") in ("result", "timeout") and request.get("duration_s"):
-            self.history.record(request.get("command_digest") or "", float(request["duration_s"]),
-                                str(request.get("scheduler")), cpu)
-        self._log("done", {k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
-                                                         "duration_s", "retried", "error")})
+            self.history.record(digest, float(request["duration_s"]), str(request.get("scheduler")), cpu, cut)
+        elif cut and held:
+            #: no result came back (the box ended before it was told): the time it ran is the bound
+            self.history.record(digest, max(0.0, self.now() - held.begin), str(request.get("scheduler")), cpu, cut)
+        self._log("done", {**{k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
+                                                            "duration_s", "retried", "error")},
+                           **({"cut_at_box_end": True, "cut_at": round(held.cut_at, 1), "timeout_s": held.timeout}
+                              if cut else {})})
         return {}
+
+    def _cut(self, held: Reserved, request: dict) -> bool:
+        """Whether an attempt placed where its box's end comes before its timeout (`Reserved.cut_at`) was killed at
+        that end: a timeout before its own (the entrypoint's `boxes.DEADLINE`), or no result once the box's end came."""
+        if not held.cut_at:
+            return False
+        if request.get("outcome") == "timeout":
+            secs = request.get("duration_s")
+            return secs is None or float(secs) < held.timeout
+        return request.get("outcome") == "fault" and self.now() >= held.cut_at
 
     # -- the provider's own reads, off the dispatch path -----------------------------------------------------------
 

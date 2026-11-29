@@ -1258,9 +1258,16 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 
 1. **the filter**: the executors that run its kind of work (CPU work: Bazel's host platform's actions and a test's XML
    spawn; a GPU step its needs: every entry listing its platform) and its needs (a quiet host, `host_quiet`, only a
-   box's); a box **covers its timeout** -- a warm box the time left before its absolute end (its start plus its
-   `minutes`, the watchdog's cap; the idle hold is the lease, the cap the absolute maximum), a fresh one its `minutes`
-   less its start; a warm box ending too soon is replaced by a fresh one while no step is placed on it -- **has
+   box's); a box **fits its expected run** (below) -- the step, after its start and its queue, ends 90 s
+   (`boxes.END_MARGIN_SECS`) before the box's end: a warm box's absolute end (its start plus its `minutes`, the
+   watchdog's cap; the idle hold is the lease, the cap the absolute maximum), a fresh one's `minutes`; a warm box ending
+   too soon is replaced by a fresh one while no step is placed on it. **Its timeout is the kill bound**, not what it
+   reserves: a step whose timeout runs past the box's end is placed there all the same, and killed at that end like any
+   step past its deadline -- the box's entrypoint runs every step under the sooner of its own timeout and the box's end
+   less the margin (`boxes.DEADLINE`, counted once its locks are held; the end each start writes on the box,
+   `boxes.END_FILE`), so it ends as a timeout, its result, never a lost worker placed again, and says so on its stderr
+   -- and the placer records that it was (`cut_at_box_end` in `router/placements.jsonl`; its run kept in the step's
+   history as a bound, never a sample: its expected run at least twice that run, at most its timeout). The box **has
    budget** (the step's worst case, its timeout at the booked price plus a start where none is warm, with every step
    already placed there, within the book's ceiling, the month's cap and a start's own cap) and every executor is
    **healthy** (the key file present, no failed start in the last 10 minutes, a tier it reads up);
@@ -1271,7 +1278,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    there; 0 where they are free), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
    **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)
    and the expected run (the step's recorded durations' median, by its command's digest, else for CPU work the recent
-   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any, else its timeout) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
+   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any, else its timeout,
+   the default only with no run recorded) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
    the run and of the copy's transfer; a desk card 0; a box already up only the time the step extends its life -- its
    idle end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
    ends, else its last step's end, plus its idle hold, never before now), each within its cap: a step inside the idle
@@ -1313,10 +1321,12 @@ One command's time value is the front door's `--gpu_urgency=batch` (0: the cheap
 action's key nor a target's tag. A step's timeout is REAPI's Action timeout for a test, else its `action_timeout_s`
 exec property (a device action's: Bazel 9.3.1 drops a build action's timeout requirement), else an hour; the worker
 enforces the same (a device action's by its entrypoint, its end past it the worker's timeout, never a fault), within
-the box's lifetime.
+the box's lifetime and, on a box, never past the box's end (above).
 
 **Prices are the providers' own** (`price()`, cached a day in `router/prices.json`; the entry's `price_dph` replaces
-it): Modal's from its rates (`Workspace.billing.rates()`: its GPU's, a core's and a GiB's, found by their keys), a
+it): Modal's from its rates (`Workspace.billing.rates()`: a sandbox's GPU-hour `gpu_hour_cost_<gpu>`, core-hour
+`cpu_hour_cost_sandbox` and GiB-hour `mem_gib_hour_cost_sandbox`, the keys its live replies carry; a key absent the
+settings' rate), a
 Nebius box's from its spot price (`billing v1alpha1 spot-price list`) under its policy's cap, plus the disk; else each
 provider's estimate, its settings' rates. Every session is still booked at the settings' cap prices.
 
@@ -1373,7 +1383,8 @@ home link; what it lacks it reads from the tiers it reads, nearest first, and it
 writes, its action results to the router. A step's longest run there is the box's lifetime (the
 worker's `max_action_timeout_s`, its start's `minutes`), each step's own timeout enforced within it: a test's by the
 worker, a device action's `action_timeout_s` by the entrypoint (`boxes.STEP_TIMEOUT`: the worker hands it the property
-and its side channel, so a step past it ends as the worker's timeout). A box up (`gpu.up`: started by this machine and
+and its side channel, so a step past it ends as the worker's timeout), and every step's run ends before the box's end
+(`boxes.DEADLINE`: the step's timeout or the box's end less 90 s, whichever comes first; [placement](#placement)). A box up (`gpu.up`: started by this machine and
 its tunnel open) is a warm worker to the router's placement. Under a router of boxes alone (no BuildBuddy entry, so no default route) the workspace rc
 keeps every action of Bazel's host platform here (`platforms.HOST_RESOLVED`'s
 `--allowed_strategies_by_exec_platform=@@platforms//host:host=linux-sandbox,local`; Bazel's alias of the host platform

@@ -294,6 +294,103 @@ class Filter(_Placement):
         self.assertEqual((option.start_wait, option.start_billed), (125.0, 0.0))
 
 
+class ExpectedRun(_Placement):
+    """T140: a box fits a step's EXPECTED run -- its recorded runs' median, its timeout only with none -- for its queue
+    and its life; its timeout stays the kill bound and the money's worst case. A step whose timeout runs past the box's
+    end is placed there and killed at it (the entrypoint's boxes.DEADLINE), and the placer records that it was."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure(nebius={"minutes": 150})
+        #: the box ends in 600 s; its steps' timeouts are 1800 s
+        self.warm("nebius", minutes=150, age=150 * 60 - 600)
+
+    def learn(self, digest: str, secs: float) -> None:
+        self.placer.handle({"op": "done", "operation": f"learn-{digest}", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "command_digest": digest, "duration_s": secs, "exit_code": 0})
+
+    def done(self, operation: str, digest: str, outcome: str, secs: float | None) -> dict:
+        self.placer.handle({"op": "done", "operation": operation, "scheduler": "NEBIUS_1", "outcome": outcome,
+                            "command_digest": digest, "duration_s": secs})
+        lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
+        return [r for r in map(json.loads, lines) if r["op"] == "done" and r["operation"] == operation][-1]
+
+    def test_a_warm_box_takes_a_step_whose_expected_run_fits_its_life_though_its_timeout_does_not(self):
+        #: no run recorded: its expected run is its timeout, which the box cannot hold (idle: a fresh one replaces it)
+        self.assertTrue(self.placer.assess("NEBIUS_1", 1800, "long", 30.0).replace)
+        self.learn("long", 120.0)
+        option = self.placer.assess("NEBIUS_1", 1800, "long", 30.0)
+        self.assertTrue(option.ok and option.warm and not option.replace, option.why)
+        self.assertEqual(option.expected, 120.0)
+        #: its timeout runs past the box's end: killed there, the margin before it
+        self.assertAlmostEqual(option.cut_at, self.now + 600 - boxes.END_MARGIN_SECS)
+        #: the money's budget filter still holds its whole timeout as its worst case
+        self.assertAlmostEqual(option.worst, self.fakes["nebius"].cost(30, 30))
+        #: a step that fits by its timeout too is not cut
+        self.assertEqual(self.placer.assess("NEBIUS_1", 300, "long", 30.0).cut_at, 0.0)
+
+    def test_the_queue_and_the_life_are_the_placed_steps_expected_runs(self):
+        self.fakes["modal"]._credits = 0.0
+        self.configure(nebius={"minutes": 150})
+        for n in range(3):
+            self.learn(f"q{n}", 200.0)
+        #: two 200 s runs of the whole box (its 4 slots) fit the 510 s left one after the other, each with an 1800 s
+        #: timeout
+        for n in range(2):
+            self.assertEqual(self.place(timeout=1800, operation=f"op-{n}", slots="4", command_digest=f"q{n}"),
+                             {"scheduler": "NEBIUS_1"})
+        self.assertAlmostEqual(self.placer.reserved["op-1"].begin, self.now + 200)
+        #: a third would begin at 400 s and end past it: refused there, naming the expected run
+        option = self.placer.assess("NEBIUS_1", 1800, "q2", 30.0, need=4)
+        self.assertFalse(option.ok)
+        self.assertIn("before this step's expected run could end (400 s to begin, its expected run 200 s", option.why)
+        self.assertIn("and 2 step(s) are placed on it", option.why)
+
+    def test_a_fresh_box_fits_the_expected_run_and_cuts_the_timeout_at_its_end(self):
+        self.configure(modal={"minutes": 15})
+        option = self.placer.assess("MODAL_0", 1800, "fresh", 30.0)
+        self.assertIn("a fresh box lives 900 s (minutes 15), short of its start 175 s, its queue 0 s, this step's "
+                      "expected run 1800 s", option.why)
+        self.learn("fresh", 300.0)
+        option = self.placer.assess("MODAL_0", 1800, "fresh", 30.0)
+        self.assertTrue(option.ok, option.why)
+        self.assertAlmostEqual(option.cut_at, self.now + 900 - boxes.END_MARGIN_SECS)
+
+    def test_a_step_killed_at_its_box_s_end_is_recorded_so_and_its_run_is_a_bound(self):
+        self.learn("long", 120.0)
+        self.assertEqual(self.place(timeout=1800, operation="op-1", command_digest="long"), {"scheduler": "NEBIUS_1"})
+        held = self.placer.reserved["op-1"]
+        self.assertAlmostEqual(held.cut_at, self.now + 510)
+        #: let go once the box has ended, never held to its timeout
+        self.assertAlmostEqual(held.until, self.now + 600 + placement.RESERVE_GRACE_SECS)
+        self.now += 512
+        #: a timeout before its own: the box's end killed it
+        done = self.done("op-1", "long", "timeout", 512.0)
+        self.assertEqual((done["cut_at_box_end"], done["timeout_s"]), (True, 1800))
+        self.assertEqual(self.placer.history.data["long"][-1], {"secs": 512.0, "scheduler": "NEBIUS_1",
+                                                                "at": mock.ANY, "cut": True})
+        #: a bound, not a sample: at least twice the run it was allowed, never past its timeout
+        self.assertEqual(self.placer.history.expected("long", most=1800), 1024.0)
+        self.assertEqual(self.placer.history.expected("long", most=900), 900.0)
+        #: a whole run longer than the bound is the expected run again
+        self.learn("long", 1500.0)
+        self.assertEqual(self.placer.history.expected("long", most=1800), 1024.0)
+
+    def test_no_result_once_the_box_s_end_came_is_a_cut_too_and_a_timeout_of_its_own_is_not(self):
+        self.learn("a", 120.0)
+        self.learn("b", 120.0)
+        self.place(timeout=1800, operation="op-a", command_digest="a")
+        self.place(timeout=1800, operation="op-b", command_digest="b")
+        self.now += 600
+        done = self.done("op-a", "a", "fault", None)
+        self.assertTrue(done["cut_at_box_end"])
+        self.assertTrue(self.placer.history.data["a"][-1]["cut"])
+        #: a step that ran to its own timeout ran its timeout: a run, not a cut
+        done = self.done("op-b", "b", "timeout", 1800.0)
+        self.assertNotIn("cut_at_box_end", done)
+        self.assertNotIn("cut", self.placer.history.data["b"][-1])
+
+
 class BoxState(_Placement):
     def test_a_provider_with_no_box_is_cold_whatever_another_provider_s_box_is(self):
         from fsla_devtools.graph import gpu
@@ -352,18 +449,38 @@ class Money(_Placement):
         self.configure(nebius={"price_dph": 1.25})
         self.assertEqual(self.placer.assess("NEBIUS_1", 30, "s", 30.0).price_dph, 1.25)
 
-    def test_modal_s_rates_are_its_source_of_truth_else_its_estimate(self):
-        provider = box_modal.Modal(boxes.filled(boxes.schemas()["modal"], {"key_file": "/k", "log": str(self.root / "m.log"),
-                                                                           "ssh_key": "/key"}))
-        rates = {"rates": {"gpu.h100": "0.001097", "cpu": "0.0000131", "memory": "0.00000222", "gpu.a100": "0.000694"}}
-        with mock.patch.object(provider, "call", return_value=(0, rates, "")):
+    def modal(self, **settings) -> box_modal.Modal:
+        return box_modal.Modal(boxes.filled(boxes.schemas()["modal"], {"key_file": "/k", "log": str(self.root / "m.log"),
+                                                                       "ssh_key": "/key", **settings}))
+
+    def test_modal_s_rates_are_read_by_their_keys_in_the_shape_its_client_returns(self):
+        #: T117/T128's live replies (tests/modal_rates.json): a Function's and a Sandbox's cpu and memory rates side by
+        #: side, which a match by word read as "no single key" -- the price fell back to the estimate
+        real = json.loads((Path(__file__).parent / "modal_rates.json").read_text())["rates"]
+        provider = self.modal(gpu="L40S")
+        self.assertEqual(provider.rate_keys(), {"gpu": "gpu_hour_cost_l40s", "cpu": "cpu_hour_cost_sandbox",
+                                                "mem": "mem_gib_hour_cost_sandbox"})
+        with mock.patch.object(provider, "call", return_value=(0, {"rates": real}, "")):
             found = provider.price()
-        self.assertAlmostEqual(found.dph, 0.001097 * 3600 + 4 * 0.0000131 * 3600 + 32 * 0.00000222 * 3600, places=3)
-        self.assertIn("Modal's rates", found.source)
+        #: the sandbox's rates, dollars an hour by their names: the GPU's 1.95, four cores at 0.1419, 32 GiB at 0.024
+        self.assertAlmostEqual(found.dph, 1.95 + 4 * 0.1419 + 32 * 0.024, places=4)
+        self.assertEqual(found.source, "Modal's rates (Workspace.billing.rates)")
+        self.assertEqual(self.modal(gpu="A100-80GB").rate_keys()["gpu"], "gpu_hour_cost_a100_80gb")
+        self.assertIsNone(self.modal(gpu="none").rate_keys()["gpu"])
+
+    def test_a_rate_modal_s_reply_lacks_is_the_settings_and_no_reply_is_the_estimate(self):
+        real = json.loads((Path(__file__).parent / "modal_rates.json").read_text())["rates"]
+        provider = self.modal(gpu="H100!", gpu_dph=3.95)
+        #: the logged tails hold no H100 key: its rate the settings', the cores' and memory's Modal's own
+        lacking = {k: v for k, v in real.items() if k != "gpu_hour_cost_h100"}
+        with mock.patch.object(provider, "call", return_value=(0, {"rates": lacking}, "")):
+            found = provider.price()
+        self.assertAlmostEqual(found.dph, 3.95 + 4 * 0.1419 + 32 * 0.024, places=4)
+        self.assertIn("absent from them: gpu_hour_cost_h100 (the settings' gpu_dph)", found.source)
+        with mock.patch.object(provider, "call", return_value=(0, {"rates": {**lacking, "gpu_hour_cost_h100": "4.10"}}, "")):
+            self.assertAlmostEqual(provider.price().dph, 4.10 + 4 * 0.1419 + 32 * 0.024, places=4)
         with mock.patch.object(provider, "call", return_value=(1, {}, "no token")):
             self.assertIn("estimate", provider.price().source)
-        with mock.patch.object(provider, "call", return_value=(0, {"rates": {"gpu.h100": "1", "gpu.h100.sxm": "1"}}, "")):
-            self.assertIn("no single key", provider.price().source)
 
     def test_nebius_s_spot_price_under_its_policy_s_cap_is_its_price(self):
         items = [{"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "1.85"}, "region": "a"},

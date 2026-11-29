@@ -39,8 +39,9 @@ closes, so its platforms stop registering, and `bazel --gpu destroy` books it.
 
 THE MONEY: every running minute is booked at the settings' prices (`gpu_dph`, and `cpu_dph` a core, `mem_dph` a GiB,
 Modal's sandbox rates), against the spend book's ceiling, a start's own cap `run_usd` and the calendar month's
-`month_usd`. ITS PRICE (`price`) is Modal's own rates (`Workspace.billing.rates()`: the GPU's, a core's and a GiB's, each
-found by its key), else the settings' estimate. ITS CREDITS (`credits_usd`, the plan's monthly credits) price a step at
+`month_usd`. ITS PRICE (`price`) is Modal's own rates (`Workspace.billing.rates()`: a sandbox's GPU-hour, core-hour and
+GiB-hour, each by its key, `rate_keys`), a key its rates lack the settings' rate, and the settings' estimate where its
+rates do not answer. ITS CREDITS (`credits_usd`, the plan's monthly credits) price a step at
 0 while what is left of them this month covers the step's worst case, and at the list price after (Blake, 2026-11-29),
 under the caps; the month's use is Modal's metered cost of the cycle (`billing.summary()`) where it answers, else the
 book's. ITS BILLED TOTAL (`billed`) is Modal's hourly cost report of the app (`billing.report`), from the book's first
@@ -57,6 +58,7 @@ from pathlib import Path
 
 from fsla_devtools.graph.boxes import (
     ACTION_MARKS,
+    DEADLINE_BIN,
     HOLD_FILE,
     QUIET_HOLD,
     QUIET_LOCK,
@@ -67,7 +69,9 @@ from fsla_devtools.graph.boxes import (
     Setting,
     Status,
     arm_watchdog,
+    box_end,
     box_name,
+    deadline_script,
     idle_guard,
     step_run,
 )
@@ -103,8 +107,14 @@ SETTINGS = {
 #: MODAL'S SANDBOX MAXIMUM: a sandbox lives at most 24 hours (Modal's limit on a Sandbox's `timeout`); a start's
 #: `minutes` past it is refused
 MAX_MINUTES = 24 * 60
-#: a rate of Modal's below this many dollars is read as a second's, at or above it as an hour's
-PER_SECOND_BELOW = 0.1
+#: MODAL'S RATES BY THEIR KEYS (`Workspace.billing.rates()`, client 1.6.4: a mapping of the server's own key names to
+#: decimal strings, which the client's types do not name; T140 read them from T117's and T128's logged replies,
+#: 2026-11-29): `gpu_hour_cost_<gpu>` (t4, l4, l40s, a100_40gb, a100_80gb, h200, b200, b300 in the logs' tails),
+#: `cpu_hour_cost` and `mem_gib_hour_cost` (a Function's), `cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox` (a
+#: Sandbox's), `egress_gib_cost`, `volume_storage_gib_month_cost` and the endpoints' token prices. A sandbox is priced
+#: by its GPU-hour, core-hour and GiB-hour, each in dollars an hour, its GPU's key named from the settings' `gpu`
+#: (`rate_keys`)
+GPU_RATE, CPU_RATE, MEM_RATE = "gpu_hour_cost_{gpu}", "cpu_hour_cost_sandbox", "mem_gib_hour_cost_sandbox"
 #: THE MEASURED COLD START (T79's runs, 2026-11-29, fsla-scratch workflows/c7074ef4/modal-provider-progress.md): a start
 #: about 23 s from the ask to the worker registered, then about 150 s of its first action staging the environment's
 #: 27,416 inputs from the Volume onto the sandbox's disk -- the idle hold until the book records one
@@ -142,7 +152,7 @@ _ACTION = """#!/bin/bash
 # AN ACTION IN THE MODAL SANDBOX (NativeLink's entrypoint, fsla_devtools.graph.box_modal): the sandbox is the pinned
 # devbox_base with the GPU, its outbound network cut; NativeLink hands the action its directory and environment; the
 # step holds the sandbox's host agent's quiet lock (exclusive for a quiet host's step)
-""" + ACTION_MARKS + STEP_TIMEOUT + QUIET_HOLD + step_run('"$@"', QUIET_LOCK.replace("@AGENT@", "@AGENT_BIN@"))
+""" + ACTION_MARKS + STEP_TIMEOUT + box_end() + QUIET_HOLD + step_run('"$@"', QUIET_LOCK.replace("@AGENT@", "@AGENT_BIN@"))
 #: THE SANDBOX'S HOST AGENT (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds): the
 #: agent's own file (fsla_devtools.agent.server: the standard library alone) as root, its clock backend none (a Modal
 #: sandbox withholds `gpu_clock_lock`), started detached at setup and serving until the sandbox ends
@@ -290,8 +300,8 @@ def end_script(settings: dict, root: str, mount: str = MOUNT, worker: str = f"{B
 
 
 def setup_script(settings: dict, root: str) -> str:
-    """What goes into a fresh sandbox over ssh before its worker starts: the action's entrypoint, the worker's
-    launcher, the idle watcher and the session's end."""
+    """What goes into a fresh sandbox over ssh before its worker starts: the action's entrypoint and the step's
+    deadline at the sandbox's end (`boxes.DEADLINE`), the worker's launcher, the idle watcher and the session's end."""
     worker = f"{BIN}/fsla-box-worker"
     hold = int(settings.get("idle_hold_secs", COLD_START_SECS))
     from fsla_devtools import agent
@@ -300,6 +310,7 @@ def setup_script(settings: dict, root: str) -> str:
             f"echo {hold} > {HOLD_FILE}\n"
             + _script(AGENT_BIN, agent.SERVER.read_text())
             + _fill(_AGENT_START, settings, root, MOUNT, worker)
+            + _script(DEADLINE_BIN, deadline_script())
             + _script(f"{BIN}/fsla-box-action", _fill(_ACTION, settings, root, MOUNT, worker))
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
             + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))
@@ -371,30 +382,38 @@ class Modal:
         rate = self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
         return round(rate * running_minutes / 60.0, 4)
 
-    def _rate(self, rates: dict, *words: str) -> float | None:
-        """The one rate whose key holds every word (case aside), in dollars an hour; None where none or several do."""
-        found = [v for k, v in rates.items() if all(w in k.lower() for w in words)]
-        if len(found) != 1:
-            return None
-        value = float(found[0])
-        return value * 3600 if value < PER_SECOND_BELOW else value
+    def rate_keys(self) -> dict[str, str | None]:
+        """The keys of Modal's rates this sandbox is priced by (`GPU_RATE`, `CPU_RATE`, `MEM_RATE`): its GPU's (none
+        for a sandbox of cores alone) by the settings' `gpu`, lower case, `-` read `_`, its `!` dropped (`A100-80GB` is
+        `gpu_hour_cost_a100_80gb`)."""
+        card = self.s["gpu"].rstrip("!").lower().replace("-", "_")
+        return {"gpu": None if card == "none" else GPU_RATE.format(gpu=card), "cpu": CPU_RATE, "mem": MEM_RATE}
 
     def price(self) -> Price:
-        """Modal's own rates for the sandbox's shape (its GPU's, a core's, a GiB's), else the settings' estimate."""
-        estimate = self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
+        """Modal's own rates for the sandbox's shape (its GPU's, a core's, a GiB's: `rate_keys`), each key Modal's
+        rates lack, or that is not a number, the settings' (`gpu_dph`, `cpu_dph`, `mem_dph`); all of them the settings'
+        estimate where its rates do not answer."""
+        settings = {"gpu": self.s["gpu_dph"], "cpu": self.s["cpu_dph"], "mem": self.s["mem_dph"]}
+        estimate = settings["gpu"] + self.s["cpu"] * settings["cpu"] + self.s["memory_gib"] * settings["mem"]
         code, reply, err = self.call("rates", {}, timeout=120)
         rates = reply.get("rates") if code == 0 else None
         if not rates:
             return Price(round(estimate, 4), f"estimate: the settings' rates (Modal's rates did not answer, exit {code}: "
                          f"{err.strip()[-200:]})")
-        card = self.s["gpu"].rstrip("!").lower()
-        gpu = 0.0 if card == "none" else self._rate(rates, card)
-        cpu, mem = self._rate(rates, "cpu"), self._rate(rates, "mem")
-        if gpu is None or cpu is None or mem is None:
-            return Price(round(estimate, 4), f"estimate: the settings' rates (Modal's rates name no single key of "
-                         f"{card!r}, cpu and memory among {sorted(rates)})")
-        return Price(round(gpu + self.s["cpu"] * cpu + self.s["memory_gib"] * mem, 4),
-                     "Modal's rates (Workspace.billing.rates)")
+        found, absent = {"gpu": 0.0}, []
+        for what, key in self.rate_keys().items():
+            if key is None:
+                continue
+            try:
+                found[what] = float(rates[key])
+            except (KeyError, TypeError, ValueError):
+                found[what] = float(settings[what])
+                absent.append(f"{key} (the settings' {what}_dph)")
+        dph = found["gpu"] + self.s["cpu"] * found["cpu"] + self.s["memory_gib"] * found["mem"]
+        source = "Modal's rates (Workspace.billing.rates)"
+        if absent:
+            source += f"; absent from them: {', '.join(absent)}"
+        return Price(round(dph, 4), source)
 
     def credits(self, month_used: float) -> float:
         """The month's credits left: `credits_usd` less the cycle's metered cost (Modal's summary, where it answers),

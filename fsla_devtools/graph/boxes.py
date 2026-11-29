@@ -279,6 +279,59 @@ XML_PROGRAM = "tools/test/generate-xml.sh"
 XML_SECS = 300
 STEP_TIMEOUT = STEP_TIMEOUT.replace("@XML@", XML_PROGRAM).replace("@XML_SECS@", str(XML_SECS))
 
+#: THE BOX'S END (T140): the placer places a step on a box when its EXPECTED run fits the box's life
+#: (fsla_devtools.graph.placement), so a step whose timeout runs past the box's end is killed there, like any step past
+#: its deadline: as a timeout, its result, never a lost worker placed again. The box's end -- its start's cap, the
+#: epoch second of its state's `created` plus its `minutes`, the end the placer fits within -- is written on the box at
+#: each start (`END_FILE`, `end_line`: fsla_devtools.graph.gpu.start), and every action's entrypoint on a box runs its
+#: step under `DEADLINE` (`box_end`): the sooner of its own timeout and the box's end less `END_MARGIN_SECS`, counted
+#: when the step begins, after the locks it waited for; killed at the box's end, the step says so on its stderr. A box
+#: whose start wrote no end runs every step under its own timeout alone.
+END_FILE = "/etc/fsla-box/end"
+#: how long before the box's end a step on it is killed: the kill's grace (`timeout --kill-after=30`) and its result's
+#: upload, before the box powers off; the placer fits a step's expected run within the same
+END_MARGIN_SECS = 90
+#: the step's deadline on a box, installed beside the action's entrypoint
+DEADLINE_BIN = "/usr/local/bin/fsla-box-deadline"
+DEADLINE = """#!/bin/bash
+# THE STEP'S DEADLINE ON A BOX (fsla_devtools.graph.boxes.DEADLINE): `fsla-box-deadline OWN CMD...` runs CMD under the
+# sooner of its own timeout OWN (empty: none) and the box's end (@END@, less @MARGIN@ s), counted from now; killed at
+# the box's end it says so on stderr; the exit code is CMD's, 124 a timeout -- also one that needed the kill after its
+# grace, whose `timeout` the kill to its process group ends too (137, seen on the desk lab, T140)
+own=$1; shift
+end=$(cat @END@ 2>/dev/null || true)
+case "$end" in
+  ''|*[!0-9]*) if [ -z "$own" ]; then exec "$@"; fi; limit=$own; cut="" ;;
+  *) left=$(( end - @MARGIN@ - $(date +%s) )); [ "$left" -ge 1 ] || left=1
+     if [ -n "$own" ] && [ "${own%.*}" -le "$left" ] 2>/dev/null; then limit=$own; cut=""; else limit=$left; cut=1; fi ;;
+esac
+began=$(date +%s)
+rc=0; timeout --kill-after=30 "$limit" "$@" || rc=$?
+if [ "$rc" = 137 ] && [ $(( $(date +%s) - began )) -ge "${limit%.*}" ]; then rc=124; fi
+if [ "$rc" = 124 ] && [ -n "$cut" ]; then
+  at=$(date -u -d "@$end" +%FT%TZ)
+  echo "fsla-box: the step was killed at the box's end, $limit s after it began (the box ends $at," \\
+    "less @MARGIN@ s; its own timeout ${own:-none})" >&2
+fi
+exit "$rc"
+"""
+
+
+def deadline_script(end_file: str = END_FILE) -> str:
+    """`DEADLINE` reading the box's end from `end_file`."""
+    return DEADLINE.replace("@END@", end_file).replace("@MARGIN@", str(END_MARGIN_SECS))
+
+
+def box_end(deadline: str = DEADLINE_BIN, end_file: str = END_FILE) -> str:
+    """The entrypoint's lines after `STEP_TIMEOUT` on a box (bash): where the box's end is written, the step runs under
+    its deadline (`DEADLINE`, at `deadline`), its own timeout handed to it."""
+    return f'if [ -r {end_file} ]; then step_timeout=({deadline} "${{FSLA_STEP_TIMEOUT_S:-}}"); fi\n'
+
+
+def end_line(end: float, end_file: str = END_FILE) -> str:
+    """The shell line that writes the box's end, the epoch second `end`, on the box (`END_FILE`)."""
+    return f"mkdir -p {Path(end_file).parent} && echo {int(end)} > {end_file}"
+
 
 def step_run(command: str, lock: str = "") -> str:
     """The entrypoint's last lines: `command` under the step's own timeout (`STEP_TIMEOUT`) inside the locks it holds
@@ -609,8 +662,9 @@ def arm_watchdog(script: str, seconds: int, log: Path) -> int:
     return proc.pid
 
 
-__all__ = ["BOOK_SETTINGS", "COLD_STARTS", "HOLD_FILE", "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD",
-           "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS", "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book",
-           "Box", "Price", "Provider", "Setting", "Status", "arm_watchdog", "attribute", "book", "filled", "hold",
-           "idle_guard", "invalid_settings", "labelled", "median", "owner", "provider", "schemas", "step_run", "withheld",
-           "OWNER", "OWNER_ENV", "box_name"]
+__all__ = ["BOOK_SETTINGS", "COLD_STARTS", "DEADLINE", "DEADLINE_BIN", "END_FILE", "END_MARGIN_SECS", "HOLD_FILE",
+           "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD", "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS",
+           "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book", "Box", "Price", "Provider",
+           "Setting", "Status", "arm_watchdog", "attribute", "book", "box_end", "deadline_script", "end_line",
+           "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "owner", "provider", "schemas",
+           "step_run", "withheld", "OWNER", "OWNER_ENV", "box_name"]

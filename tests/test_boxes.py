@@ -652,17 +652,28 @@ class StepTimeout(unittest.TestCase):
     """A STEP'S OWN TIMEOUT on a box (boxes.STEP_TIMEOUT, step_run): a device action's stated timeout bounds its run,
     and its end past it is the worker's timeout (its side channel), never a fault."""
 
-    def run_step(self, command: str, timeout: str | None) -> tuple[int, str]:
+    def run_step(self, command: str | list[str], timeout: str | None, left: float | None = None) -> tuple[int, str]:
+        """The step under a box's entrypoint (`STEP_TIMEOUT`, `box_end`, `step_run`): its exit code and its side
+        channel; with `left`, the box ends that many seconds from now (its end file, `boxes.END_FILE`), else none
+        written."""
         import subprocess
 
         with tempfile.TemporaryDirectory() as tmp:
-            channel = Path(tmp) / "side"
+            channel, end, deadline = Path(tmp) / "side", Path(tmp) / "end", Path(tmp) / "deadline"
+            deadline.write_text(boxes.deadline_script(str(end)))
+            deadline.chmod(0o755)
+            if left is not None:
+                end.write_text(f"{int(time.time() + boxes.END_MARGIN_SECS + left)}\n")
             env = {**os.environ, "FSLA_SIDE_CHANNEL": str(channel)}
             env.pop("FSLA_STEP_TIMEOUT_S", None)
             if timeout:
                 env["FSLA_STEP_TIMEOUT_S"] = timeout
-            script = "set -euo pipefail\n" + boxes.STEP_TIMEOUT + boxes.step_run('"$@"')
-            done = subprocess.run(["bash", "-c", script, "step", *command.split()], env=env, timeout=60)
+            script = ("set -euo pipefail\n" + boxes.STEP_TIMEOUT + boxes.box_end(str(deadline), str(end))
+                      + boxes.step_run('"$@"'))
+            argv = command.split() if isinstance(command, str) else command
+            done = subprocess.run(["bash", "-c", script, "step", *argv], env=env, timeout=90,
+                                  capture_output=True, text=True)
+            self.said = done.stderr
             return done.returncode, channel.read_text() if channel.exists() else ""
 
     def test_a_step_past_its_stated_timeout_ends_as_a_timeout(self):
@@ -673,6 +684,35 @@ class StepTimeout(unittest.TestCase):
     def test_a_step_within_it_or_with_none_keeps_its_own_exit(self):
         self.assertEqual(self.run_step("true", "30"), (0, ""))
         self.assertEqual(self.run_step("false", None), (1, ""))
+        #: and under a box's end far off
+        self.assertEqual(self.run_step("false", "30", left=600), (1, ""))
+        self.assertEqual(self.run_step("true", None, left=600), (0, ""))
+
+    def test_a_step_still_running_at_its_box_s_end_is_killed_there_as_a_timeout_and_says_so(self):
+        #: T140: placed by its expected run, a step whose timeout (or, a test's, the worker's) runs past the box's end
+        for timeout in ("600", None):
+            began = time.monotonic()
+            rc, said = self.run_step("sleep 30", timeout, left=1)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertEqual((rc, json.loads(said)), (124, {"failure": "timeout"}))
+            self.assertIn("fsla-box: the step was killed at the box's end, 1 s after it began", self.said)
+            self.assertIn(f"its own timeout {timeout or 'none'}", self.said)
+        #: a step that ignores the TERM is killed after the 30 s grace, its `timeout` with it (exit 137, the desk lab's
+        #: first run, T140): a timeout all the same
+        rc, said = self.run_step(["bash", "-c", "trap '' TERM; sleep 60"], None, left=1)
+        self.assertEqual((rc, json.loads(said)), (124, {"failure": "timeout"}), self.said)
+        self.assertIn("killed at the box's end", self.said)
+        #: its own timeout first: killed by that, saying nothing of the box
+        rc, said = self.run_step("sleep 30", "1", left=600)
+        self.assertEqual((rc, json.loads(said)), (124, {"failure": "timeout"}))
+        self.assertNotIn("box's end", self.said)
+
+    def test_every_box_s_entrypoint_runs_its_step_under_its_deadline(self):
+        script = gpu.prepare_script(set())
+        self.assertIn(f"cat > {boxes.DEADLINE_BIN} <<'FSLA_EOF'", script)
+        self.assertIn(f"$(cat {boxes.END_FILE} 2>/dev/null || true)", script)
+        self.assertIn(boxes.box_end(), script)
+        self.assertLess(script.index(boxes.STEP_TIMEOUT), script.index(boxes.box_end()))
 
     def test_the_worker_takes_its_longest_step_from_the_box_s_lifetime_and_hands_the_stated_timeout_on(self):
         from fsla_devtools.graph import router as routes
@@ -794,10 +834,13 @@ class Lifecycle(_Box):
         self.assertEqual((state["state"], state["box"]["id"], state["tunnel"]), ("running", "vm-1", os.getpid()))
         self.assertEqual(self.fake.calls[0], ("start", "fsla-box", 30))
         self.assertTrue(gpu.up())
-        #: the box's own backstop at the cap, its own idle guard's hold (the provider's declared cold start, none booked
-        #: yet), then its worker's config over ssh
+        #: the box's own backstop at the cap and its end, which its steps are killed before (boxes.END_FILE: its
+        #: creation plus its minutes, the end the placer fits within), its own idle guard's hold (the provider's
+        #: declared cold start, none booked yet), then its worker's config over ssh
         commands = [c.args[2] for c in self.ssh.call_args_list]
-        self.assertIn("shutdown -h +30 >/dev/null 2>&1 || true", commands)
+        end = int(state["box"]["created"] + 30 * 60)
+        self.assertIn(f"shutdown -h +30 >/dev/null 2>&1 || true; mkdir -p /etc/fsla-box && echo {end} > {boxes.END_FILE}",
+                      commands)
         self.assertIn(f"mkdir -p /etc/fsla-box && echo 320 > {boxes.HOLD_FILE}", commands)
         self.assertTrue(any(gpu.BOX_CONFIG in c for c in commands))
         with mock.patch.object(gpu, "close_tunnel"):

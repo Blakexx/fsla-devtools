@@ -16,7 +16,9 @@ timeout); under a router of boxes alone (no default route) an action of Bazel's 
 
 A STEP'S TIME on a box: its own timeout, which the worker enforces (a test's REAPI timeout; a device action's
 `action_timeout_s`, by the entrypoint: `boxes.STEP_TIMEOUT`), and at most the box's lifetime, its start's `minutes`
-(the worker's `max_action_timeout_s`) -- never a constant of its own.
+(the worker's `max_action_timeout_s`) -- never a constant of its own -- and never past the box's end: the placer places a
+step by its expected run, so the entrypoint kills one still running at the box's end, less `boxes.END_MARGIN_SECS`, as a
+timeout (`boxes.DEADLINE`, the end each start writes on the box, `boxes.END_FILE`).
 
 THE TUNNEL is ssh from this machine, the box needing no port but ssh: `-R <worker_port>`, so the worker reaches the
 router's server at 127.0.0.1 on the box, and on the first, `-L <own_port>`, so the router reaches the box's own disk
@@ -373,8 +375,9 @@ def prepare_script(grants: set[str]) -> str:
         "fi\n"
         f"cat {box_sandbox.BOX_OPTS}\n"
         "step units\n"
+        + heredoc(boxes.DEADLINE_BIN, boxes.deadline_script(), "0755")
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
-            "@STEP@", boxes.STEP_TIMEOUT + boxes.QUIET_HOLD + boxes.step_run(
+            "@STEP@", boxes.STEP_TIMEOUT + boxes.box_end() + boxes.QUIET_HOLD + boxes.step_run(
                 _DOCKER, boxes.QUIET_LOCK.replace("@AGENT@", str(agent.INSTALLED)))).replace(
             "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
             "@SECURITY@", f"$(cat {box_sandbox.BOX_OPTS})"), "0755")
@@ -1023,8 +1026,11 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
         if not reach(settings, box.address):
             raise SystemExit(f"gpu: the box {box.id} took no ssh key: `bazel --gpu --provider {kind} destroy` ends it")
         _mark(state, "reached")
-        #: THE BOX'S OWN BACKSTOP: a guest power-off at the cap (a stopped box, never restarted)
-        ssh(settings, box.address, f"shutdown -h +{minutes} >/dev/null 2>&1 || true", 60)
+        #: THE BOX'S OWN BACKSTOP: a guest power-off at the cap (a stopped box, never restarted); and THE BOX'S END, the
+        #: end the placer fits a step's expected run within, which every step on the box is killed before
+        #: (`boxes.END_FILE`, `boxes.DEADLINE`)
+        end = box.created + (state.get("minutes") or minutes) * 60
+        ssh(settings, box.address, f"shutdown -h +{minutes} >/dev/null 2>&1 || true; {boxes.end_line(end)}", 60)
         if getattr(provider, "volume", None) and state.get("start") and state.get("cold") is None:
             listed = ssh(settings, box.address, f"ls -A {provider.volume}/cas/d2 2>/dev/null | head -1", 60)
             state["start"]["volume_warm"] = bool(listed.returncode == 0 and listed.stdout.strip())
