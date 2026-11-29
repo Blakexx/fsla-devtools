@@ -983,6 +983,27 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 | `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}`, which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 | `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
+| `devtools` | the fsla-devtools commit (40 hex digits) whose code runs the router: [the router's owner](#the-routers-owner) |
+
+**<a id="the-routers-owner"></a>The router's owner** (T52, 2026-11-29: one router config for every repository). The
+router is one process a machine, shared by every workspace's front door, and its config, supervisor, placer and desk
+scripts are fsla-devtools code; each workspace's front door runs the commit that workspace pins, so two front doors of
+different pins would generate two configs and restart the router under each other's builds. Where `host.router.devtools`
+names a commit, every front door -- whatever its workspace pins, a devtools worktree's own included -- starts the router
+from that commit's checkout under the build cache (`router.owner_checkout`: the stub's `checkout`, fetched once from
+`router.REMOTE`, read-only) by `bazel --router start` there, and the in-process start runs only where its own code is the
+owner's: NativeLink's config is the machine config's alone. Moving the router to newer code is a machine config edit
+(an owner that predates the key refuses the config). Each front door still writes its own rc (the endpoint, the uploads,
+the fallback), from the same machine config. Unset, each front door runs its own (a test's or a scratch dev config).
+
+**<a id="the-direct-view"></a>The direct view** (T52): a commit built by ITS OWN pins (a [bundle](#bundles)'s
+reference commit, `FSLA_GRAPH_OWN_PINS`) runs an fsla-devtools commit that may predate this machine config's keys, and a
+key its dev config reader does not declare is refused -- an old pin refuses `host.router`'s `desk`. The bundle build
+asks the pinned devtools to read the machine's host section (`router.config_for`, in a process of its own); where it
+refuses, every command of that build reads the direct view instead (`router.direct_view`, the router state's
+`direct-config/`): every section as it is, `host`'s `remote`, `router` and `gpu_platforms` gone and the path before the
+router in their place -- BuildBuddy's executor direct where the router has its entry, no upload of a local result. Off
+the router, and for a pin that reads the machine config, the build reads the machine config itself.
 
 **The stores** are derived from [the reach table](#the-reach-table) (`fsla_devtools.graph.cache_reach`): Bazel's CAS is
 the desk's tiers nearest first, a union, a read filling this machine's tiers; its AC the local AC tier over

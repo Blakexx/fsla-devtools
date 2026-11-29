@@ -973,3 +973,100 @@ class Executors(Machine):
         self.assertIn("none of which the desk reads", router.invalid(value) or "")
         self.assertIn("the desk runs the platforms", router.invalid(
             {**self.everyone(), "desk": {**self.everyone()["desk"], "platforms": ["h100"]}}) or "")
+
+
+#: a commit the router's owner names (any 40 hex digits: its checkout is made under the test's build cache)
+OWNER = "0123456789abcdef0123456789abcdef01234567"
+
+
+class Owner(Machine):
+    """THE ROUTER'S OWNER (`host.router.devtools`, T52): every front door starts the router from the owner commit's
+    checkout, so NativeLink's config is the machine config's alone and no workspace's pin restarts it; and THE DIRECT
+    VIEW: a commit built by its own pins whose devtools would refuse the router's keys reads the machine config without
+    them, on the path before the router."""
+
+    stop, start, configure = Lifecycle.stop, Lifecycle.start, Lifecycle.configure
+
+    def setUp(self):
+        super().setUp()
+        binary = self.root / "tools" / pinned.read_pin("nativelink")["archive_root"] / "nativelink"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(FAKE.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
+        binary.chmod(0o755)
+        self.port = free_port()
+        self.addCleanup(self.stop)
+
+    def owned(self) -> Path:
+        """The owner's checkout under the build cache, as the stub makes one (files copied, its mark written)."""
+        import shutil
+
+        tree = self.root / "cache" / "devtools" / OWNER
+        for part in ("fsla_devtools", "bazel", "pins"):
+            shutil.copytree(front_door.CHECKOUT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
+        (tree.parent / f"{OWNER}.complete").touch()
+        return tree
+
+    def test_the_owner_is_a_commit(self):
+        self.assertIsNone(router.invalid(self.routed(devtools=OWNER)))
+        self.assertIn("devtools is the fsla-devtools commit", router.invalid(self.routed(devtools="abc123")) or "")
+        self.host(remote="router", router=self.routed(devtools=OWNER))
+        self.assertEqual(router.settings()["devtools"], OWNER)
+        self.host(remote="router", router=self.routed())
+        self.assertNotIn("devtools", router.settings())
+        self.assertIsNone(router.owner_checkout(router.settings()))
+
+    def test_another_commit_s_front_door_starts_the_owner_s_router_and_never_restarts_it(self):
+        tree = self.owned()
+        self.configure(devtools=OWNER)
+        self.start()
+        state = json.loads((router.state_dir() / "state.json").read_text())
+        environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
+        self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
+        #: the supervisor runs the owner's code, never this checkout's
+        cmdline = Path(f"/proc/{state['supervisor']}/cmdline").read_bytes().split(b"\0")
+        self.assertIn(b"fsla_devtools.graph.router", cmdline)
+        self.start()
+        self.assertEqual(json.loads((router.state_dir() / "state.json").read_text())["nativelink"], state["nativelink"])
+
+    def test_a_start_in_the_owner_that_would_hand_it_on_again_refuses(self):
+        self.owned()
+        self.configure(devtools=OWNER)
+        with mock.patch.dict(os.environ, {router.OWNER_RUN: "1"}), self.assertRaises(SystemExit) as refused:
+            self.start()
+        self.assertIn("is not the code it runs", str(refused.exception))
+
+    def test_the_direct_view_is_the_machine_config_before_the_router(self):
+        (self.root / "config" / "clock.json").write_text('{"levels": {}}')
+        self.host(remote="router", router=self.routed(devtools=OWNER), remote_upload=True, gpu_platforms=[H100],
+                  worktree_cap=7)
+        (self.root / "keys" / "x.json").write_text("{}")
+        view = router.direct_view()
+        host = json.loads((view / "host.json").read_text())
+        self.assertFalse({"remote", "router", "gpu_platforms"} & set(host))
+        self.assertEqual((host["remote_executor"], host["remote_upload"], host["worktree_cap"]),
+                         (router.BUILDBUDDY, False, 7))
+        self.assertEqual((view / "clock.json").read_text(), '{"levels": {}}')
+        self.assertEqual(sorted(p.name for p in view.iterdir()), ["clock.json", "host.json"])
+        #: a view an old pin reads is a config it reads as the path before the router
+        with mock.patch.dict(os.environ, {config.POINTER: str(view)}):
+            config.reload()
+            self.assertEqual(router.mode(), "local")
+            self.assertEqual(router.executor(), router.BUILDBUDDY)
+        config.reload()
+        self.host(remote="router", router=self.routed(executors=[]))
+        self.assertNotIn("remote_executor", json.loads((router.direct_view() / "host.json").read_text()))
+
+    def test_a_commit_built_by_its_own_pins_reads_the_view_only_where_its_devtools_refuses_the_machine_config(self):
+        self.assertEqual(router.config_for(self.root), config.directory())
+        self.host(remote="router", router=self.routed())
+        stub = mock.Mock()
+        stub.pin.return_value = (OWNER, router.REMOTE)
+        stub.checkout.return_value = self.root
+        for code, want in ((0, config.directory()), (1, router.state_dir() / "direct-config")):
+            with self.subTest(code), mock.patch.object(router, "_stub", return_value=stub), \
+                    mock.patch.object(router.subprocess, "run", return_value=mock.Mock(returncode=code)) as run:
+                self.assertEqual(router.config_for(self.root), want)
+                self.assertEqual(run.call_args.kwargs["env"]["PYTHONPATH"], str(self.root))
+        stub.pin.side_effect = SystemExit("pins no fsla-devtools commit")
+        with mock.patch.object(router, "_stub", return_value=stub):
+            self.assertEqual(router.config_for(self.root), router.state_dir() / "direct-config")

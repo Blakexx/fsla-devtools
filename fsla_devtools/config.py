@@ -115,7 +115,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                       "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform and "
                       "placed among the executors serving it (the desk where it names \"platforms\": [\"host\"], "
                       "BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's name to "
-                      "its copy rate"),
+                      "its copy rate; \"devtools\": the fsla-devtools commit whose code runs the router, whatever commit a "
+                      "workspace pins (fsla_devtools.graph.router.REMOTE)"),
         "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
                                    "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
                                    "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "
