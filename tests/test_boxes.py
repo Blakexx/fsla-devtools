@@ -5,8 +5,10 @@ through the tunnel for its worker API, CAS and AC, and offers each platform's pr
 platforms register only while it is up, and under a router of boxes alone Bazel's host platform keeps its actions
 here; the lifecycle through a fake provider starts, stops, resumes and destroys a box and books it; the Nebius
 implementation counts a box gone only when its record and a listing agree, and the prepared image's recipe carries the
-pins and the guards its platforms grant. No test rents, downloads or reaches a host: the provider's CLI is a fake
-script."""
+pins and what its platforms grant (the counters at boot, a sudoers rule for the clock lock, never a clock locked at
+boot); the idle hold is the median of the provider's last cold starts, its declared one until it has any, and the
+machine config overrides and caps it; the minder records a start's cold start and stops an idle box. No test rents,
+downloads or reaches a host: the provider's CLI is a fake script."""
 from __future__ import annotations
 
 import json
@@ -22,10 +24,10 @@ from fsla_devtools.graph import box_nebius, boxes, gpu, platforms, router
 
 IDENT = "NVIDIA H100 80GB HBM3 / 580"
 SHARED = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [],
-          "exec_properties": {"gpu-identity": IDENT, "resources:gpu_share": "1"}}
+          "exec_properties": {"gpu-identity": IDENT, "gpu_slots": "1"}}
 EXCLUSIVE = {"name": "h100_exclusive", "arch": "sm_90a", "backend": "executor",
              "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
-             "exec_properties": {"gpu-identity": IDENT, "resources:gpu_share": "4"}}
+             "exec_properties": {"gpu-identity": IDENT, "gpu_slots": "4"}}
 
 
 class _Box(unittest.TestCase):
@@ -114,6 +116,175 @@ class Book(_Box):
             boxes.Book(self.root / "absent.json").spent()
 
 
+class Hold(_Box):
+    def resumes(self, *secs: float, env: str = "e1", **labels) -> list[dict]:
+        return [{"kind": "resume_stopped", "secs": x, "env": env, **labels} for x in secs]
+
+    def test_the_hold_is_the_median_of_the_last_five(self):
+        self.assertEqual(boxes.hold([100.0, 300.0, 200.0], 320), 200)
+        self.assertEqual(boxes.hold([100.0, 300.0, 200.0, 400.0], 320), 250)
+        #: the last five alone: a start that came down brings the hold down
+        self.assertEqual(boxes.hold([900.0, 900.0, 900.0, 60.0, 70.0, 80.0, 90.0, 100.0], 320), 80)
+
+    def test_until_three_samples_exist_the_hold_is_the_provider_s_declared_one(self):
+        self.assertEqual(boxes.hold([], 320), 320)
+        self.assertEqual(boxes.hold([100.0, 120.0], 320), 320)
+        self.assertEqual(boxes.hold([100.0, 120.0, 110.0], 320), 110)
+        self.assertEqual(boxes.Book(self.book).hold(175, {}, {"kind": "sandbox"}), 175)
+
+    def test_the_hold_is_clamped_to_thirty_seconds_and_the_machine_s_most(self):
+        self.assertEqual(boxes.hold([5.0, 6.0, 7.0], 320), boxes.HOLD_MIN_SECS)
+        self.assertEqual(boxes.hold([900.0, 1000.0, 1100.0], 320), 600)
+        self.assertEqual(boxes.hold([900.0, 1000.0, 1100.0], 320, idle_max_secs=240), 240)
+        self.assertIsNone(boxes.invalid_settings(boxes.schemas()["nebius"], self.settings(idle_max_secs=900)))
+        self.assertIn("idle_max_secs is a positive int",
+                      boxes.invalid_settings(boxes.schemas()["nebius"], self.settings(idle_max_secs=0)))
+
+    def test_the_machine_config_s_hold_replaces_it_and_the_budget_and_lifetime_bound_every_hold(self):
+        self.assertEqual(boxes.hold([100.0, 110.0, 120.0], 320, idle_secs=15), 15)
+        self.assertEqual(boxes.hold([100.0, 110.0, 120.0], 320, idle_secs=900, idle_max_secs=240), 900)
+        self.assertEqual(boxes.hold([300.0, 310.0, 320.0], 320, bound=42.4), 42)
+        self.assertEqual(boxes.hold([], 320, idle_secs=900, bound=60), 60)
+
+    def test_the_budget_left_and_the_box_s_lifetime_bound_the_hold(self):
+        fake, now = FakeProvider(), time.time()
+        box = {"created": now - 600, "running_since": now - 600, "running_secs": 0.0}
+        #: $10 ceiling, nothing spent: the lifetime's 20 minutes left bind
+        self.assertAlmostEqual(gpu.hold_bound(fake, {}, boxes.Book(self.book), box, 30, now), 1200, delta=1)
+        #: $9.50 spent: 50 cents less this box's ten minutes (42 cents) buy about 114 s at $2.52 an hour
+        boxes.Book(self.book).record({"vm": "a", "dollars": 9.50})
+        left = 10.0 - 9.50 - fake.cost(10, 10)
+        self.assertAlmostEqual(gpu.hold_bound(fake, {}, boxes.Book(self.book), box, 30, now),
+                               left / (fake.cost(1, 1) / 60), delta=1)
+        boxes.Book(self.book).record({"vm": "b", "dollars": 0.4})
+        self.assertEqual(gpu.hold_bound(fake, {}, boxes.Book(self.book), box, 30, now), 0.0)
+
+    def test_the_hold_reads_the_sessions_samples_of_the_kind_it_avoids_and_never_a_new_environment(self):
+        book = boxes.Book(self.book)
+        book.record({"vm": "a", "dollars": 0.1, "cold_starts": [
+            *self.resumes(100.0, 110.0), {"kind": "from_image", "secs": 900.0, "env": "e1"}]})
+        book.record({"vm": "b", "dollars": 0.1, "cold_starts": self.resumes(800.0, env="e2", new_environment=True)})
+        self.assertEqual([c["secs"] for c in book.samples()], [100.0, 110.0, 900.0, 800.0])
+        avoids = {"kind": "resume_stopped"}
+        #: two of the kind, the third the open session's: the median of 100, 110, 120
+        self.assertEqual(book.hold(320, {}, avoids), 320)
+        self.assertEqual(book.hold(320, {}, avoids, pending=self.resumes(120.0)), 110)
+        #: Modal's hold counts a sandbox on a warm Volume alone
+        warm = {"kind": "sandbox", "volume_warm": True}
+        book.record({"vm": "c", "dollars": 0.1, "cold_starts": [
+            {"kind": "sandbox", "secs": s, "volume_warm": w} for s, w in ((150, True), (400, False), (160, True),
+                                                                         (170, True))]})
+        self.assertEqual(book.hold(175, {}, warm), 160)
+
+    def test_a_sample_of_another_environment_is_labelled_new(self):
+        before = self.resumes(100.0, env="e1")
+        self.assertFalse(boxes.labelled({"kind": "resume_stopped", "env": "e1"}, before)["new_environment"])
+        self.assertTrue(boxes.labelled({"kind": "resume_stopped", "env": "e2"}, before)["new_environment"])
+        self.assertFalse(boxes.labelled({"kind": "resume_stopped", "env": "e2"}, [])["new_environment"])
+        self.assertFalse(boxes.labelled({"kind": "resume_stopped", "env": None}, before)["new_environment"])
+
+    def test_a_cold_start_is_the_request_to_the_worker_plus_its_first_action_s_staging(self):
+        now = time.time()
+        marks = gpu.read_marks(f"{int(now) - 10} 150\n{int(now) - 10}\n\n{int(now)}\n")
+        self.assertEqual(marks["first"][1], 150.0)
+        self.assertFalse(marks["busy"])
+        state = {"start": {"kind": "resume_stopped", "asked": now - 400}, "registered_at": now - 325}
+        self.assertAlmostEqual(gpu.cold_start(state, marks), 225.0)
+        none = gpu.read_marks(f"\n\nop-1\n{int(now)}\n")
+        self.assertIsNone(gpu.cold_start(state, none))
+        self.assertTrue(none["busy"])
+
+
+class SpendBook(_Box):
+    def test_two_writers_at_once_lose_no_session(self):
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        code = ("import sys\nfrom fsla_devtools.graph import boxes\nb = boxes.Book(sys.argv[1])\n"
+                "for i in range(40):\n    b.record({'vm': sys.argv[2] + str(i), 'dollars': 0.01})\n")
+        writers = [subprocess.Popen([sys.executable, "-c", code, str(self.book), w], env={**os.environ,
+                                    "PYTHONPATH": str(root)}) for w in ("a", "b")]
+        self.assertEqual([w.wait(timeout=60) for w in writers], [0, 0])
+        vms = sorted(s["vm"] for s in json.loads(self.book.read_text())["sessions"])
+        self.assertEqual(vms, sorted(f"{w}{i}" for w in ("a", "b") for i in range(40)))
+
+    def test_the_new_book_is_synced_before_it_replaces_the_old_and_the_directory_after(self):
+        calls = []
+        real_fsync, real_replace = os.fsync, Path.replace
+
+        def fsync(fd):
+            calls.append(("fsync", os.path.realpath(f"/proc/self/fd/{fd}")))
+            real_fsync(fd)
+
+        def replace(path, target):
+            calls.append(("rename", str(target)))
+            return real_replace(path, target)
+        with mock.patch.object(boxes.os, "fsync", fsync), mock.patch.object(Path, "replace", replace):
+            boxes.Book(self.book).record({"vm": "a", "dollars": 1.0})
+        self.assertEqual([c[0] for c in calls], ["fsync", "rename", "fsync"])
+        self.assertTrue(calls[0][1].endswith(".tmp"))
+        self.assertEqual(calls[2][1], os.path.realpath(self.root))
+        self.assertEqual(json.loads(self.book.read_text())["sessions"][0]["vm"], "a")
+        self.assertEqual([p.name for p in self.root.glob(".book.json.*.tmp")], [])
+
+    def test_a_provider_with_no_book_has_one_in_the_dev_config_made_with_its_ceiling(self):
+        made = boxes.book("nebius", {"ceiling": 12.5})
+        self.assertEqual(made.path, self.root / "books" / "nebius.json")
+        self.assertEqual(made.read(), {"ceiling": 12.5, "sessions": []})
+        made.record({"vm": "a", "dollars": 1.0})
+        #: an existing book keeps its own ceiling
+        self.assertEqual(boxes.book("nebius", {"ceiling": 99.0}).read()["ceiling"], 12.5)
+        with self.assertRaisesRegex(SystemExit, "ceiling"):
+            boxes.book("modal", {}).spent()
+        self.assertEqual(boxes.book("nebius", {"book": str(self.book)}).path, self.book)
+
+    def test_a_closed_session_s_book_is_committed_and_pushed_where_it_is_in_a_checkout(self):
+        import subprocess
+
+        self.assertEqual(boxes.Book(self.book).publish("a session"), "not in a git checkout")
+        repo, remote = self.root / "scratch", self.root / "remote.git"
+
+        def git(*args, where=repo):
+            subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        git("config", "user.email", "test@example.invalid")
+        git("config", "user.name", "test")
+        (repo / "other.txt").write_text("another's change, never committed by the book\n")
+        book = boxes.Book(repo / "book.json")
+        (repo / "book.json").write_text(json.dumps({"ceiling": 5.0, "sessions": []}))
+        self.assertEqual(book.publish("a session"), "committed; not pushed (no upstream)")
+        git("remote", "add", "origin", str(remote))
+        git("push", "-q", "-u", "origin", "main")
+        book.record({"vm": "a", "dollars": 1.0})
+        self.assertEqual(book.publish("a session"), "committed and pushed")
+        shown = subprocess.run(["git", "-C", str(remote), "show", "main:book.json"], capture_output=True, text=True)
+        self.assertEqual(json.loads(shown.stdout)["sessions"][0]["vm"], "a")
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+        self.assertIn("?? other.txt", status.stdout)
+
+    def test_the_entrypoint_marks_its_first_action_once_and_every_action_s_start(self):
+        import subprocess
+
+        marks = self.root / "marks"
+        op = self.root / "box" / "work" / "op-1" / "exec"
+        op.mkdir(parents=True)
+        text = boxes.ACTION_MARKS.replace(boxes.MARKS, str(marks)).replace("@ROOT@", str(self.root / "box"))
+        for _ in range(2):
+            subprocess.run(["bash", "-euo", "pipefail", "-c", text], cwd=op, check=True)
+        began, staged = (marks / "first-action").read_text().split()
+        self.assertGreaterEqual(int(staged), 0)
+        self.assertLessEqual(abs(int(began) - time.time()), 5)
+        self.assertTrue((marks / "last-action").is_file())
+        #: a mark that cannot be written never fails the action
+        (self.root / "ro").write_text("")
+        bad = boxes.ACTION_MARKS.replace(boxes.MARKS, str(self.root / "ro" / "marks")).replace("@ROOT@", "/x")
+        done = subprocess.run(["bash", "-euo", "pipefail", "-c", bad + "echo ran"], cwd=op, check=True,
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout, "ran\n")
+
+
 class Configs(_Box):
     def test_the_box_s_worker_reads_the_router_through_the_tunnel_and_offers_each_platform(self):
         entry = gpu.provider_entry(router.settings())
@@ -134,7 +305,7 @@ class Configs(_Box):
         #: the exclusive platform asks the whole capacity, so it runs alone; the shared one a quarter; the routing
         #: properties (architecture, grants) are the router's
         props = worker["platform_properties"]
-        self.assertEqual(props["resources:gpu_share"], {"values": ["4"]})
+        self.assertEqual(props["gpu_slots"], {"values": ["4"]})
         self.assertEqual(props["gpu-identity"], {"values": [IDENT]})
         self.assertEqual(props["gpu_arch"], {"values": ["sm_90a"]})
         self.assertEqual(props["gpu_exclusive"], {"values": ["granted"]})
@@ -150,13 +321,26 @@ class Configs(_Box):
         script = gpu.prepare_script({"gpu_clock_lock", "gpu_counters"})
         self.assertIn(f"docker pull -q {base['image']}@{base['digest']}", script)
         self.assertIn(nl["asset_sha256"], script)
-        self.assertIn("fsla-box-clock.service", script)
         self.assertIn("NVreg_RestrictProfilingToAdminUsers=0", script)
         self.assertIn("--network none", script)
         self.assertNotIn("SYS_ADMIN", script)
+        #: the clock lock is a sudoers rule of exactly two commands, never a lock at boot: an earlier recipe's boot guard
+        #: is removed and the clock reset
+        self.assertIn("root ALL=(root) NOPASSWD: $n -lgc *, $n -rgc\n", script)
+        self.assertIn("visudo -cqf /etc/sudoers.d/fsla-box-clock.new", script)
+        self.assertIn("systemctl disable --now fsla-box-clock.service", script)
+        self.assertNotIn("enable --now fsla-box-clock", script)
+        self.assertNotIn("-lgc \"$f", script)
+        #: the actions on the box count one clock lock: the machine's lock directory mounted at its own path
+        self.assertIn("-v /tmp/fsla-locks:/tmp/fsla-locks", script)
         bare = gpu.prepare_script(set())
-        self.assertNotIn("fsla-box-clock.service", bare)
+        self.assertNotIn("NOPASSWD", bare)
+        self.assertIn("rm -f /etc/sudoers.d/fsla-box-clock\n", bare)
         self.assertNotIn("NVreg_RestrictProfilingToAdminUsers", bare)
+        #: a box holds the digest of the recipe that prepared it; another recipe's is prepared again
+        self.assertTrue(script.endswith(f"echo {gpu.recipe_digest_of({'gpu_clock_lock', 'gpu_counters'})} > "
+                                        f"{gpu.RECIPE_MARK}\n"))
+        self.assertNotEqual(gpu.recipe_digest_of(set()), gpu.recipe_digest_of({"gpu_clock_lock", "gpu_counters"}))
 
 
 class Registration(_Box):
@@ -194,7 +378,8 @@ class Registration(_Box):
 
 
 class FakeProvider:
-    kind, stops = "nebius", True
+    kind, stops, cold_start_secs = "nebius", True, 320
+    avoids = {"kind": "resume_stopped"}
 
     def __init__(self):
         self.calls = []
@@ -203,7 +388,7 @@ class FakeProvider:
         self.calls.append(("start", image, minutes))
         now = time.time()
         return boxes.Box(kind="nebius", id="vm-1", name="fsla-box-x", address="203.0.113.7", created=now - 60,
-                         running_since=now - 30, phases={})
+                         running_since=now - 30, phases={}, start_kind="from_image")
 
     def status(self, box):
         return boxes.Status("RUNNING", box.address, True)
@@ -216,7 +401,7 @@ class FakeProvider:
 
     def resume(self, box):
         self.calls.append(("resume", box.id))
-        box.address, box.running_since = "203.0.113.8", time.time()
+        box.address, box.running_since, box.start_kind = "203.0.113.8", time.time(), "resume_stopped"
         return box
 
     def destroy(self, box):
@@ -237,7 +422,7 @@ class Lifecycle(_Box):
         self.fake = FakeProvider()
         done = mock.Mock(returncode=0, stdout="", stderr="")
         for target, value in ((boxes, "provider"), (gpu, "reach"), (gpu, "ssh"), (gpu, "open_tunnel"),
-                              (gpu, "registered"), (router, "ensure")):
+                              (gpu, "registered"), (router, "ensure"), (gpu, "_arm_minder")):
             patcher = mock.patch.object(target, value)
             m = patcher.start()
             self.addCleanup(patcher.stop)
@@ -247,6 +432,7 @@ class Lifecycle(_Box):
         self.ssh.return_value = done
         self.open_tunnel.return_value = os.getpid()
         self.registered.return_value = True
+        self._arm_minder.return_value = 4343
 
     def test_start_stop_resume_destroy_books_the_session(self):
         self.assertEqual(gpu.start(30), 0)
@@ -275,6 +461,68 @@ class Lifecycle(_Box):
         self.assertTrue(session["gone"])
         self.assertGreater(session["running_minutes"], 9.9)
 
+    def test_the_minder_records_the_cold_start_and_stops_the_box_after_its_hold(self):
+        self.assertEqual(gpu.start(30), 0)
+        self._arm_minder.assert_called_once_with("nebius")
+        state = gpu.read_state()
+        self.assertEqual((state["start"]["kind"], state["cold"]), ("from_image", None))
+        state["start"]["asked"] = state["registered_at"] - 75
+        gpu.write_state(state)
+        now = int(time.time())
+        #: the first action staged 150 s and began; nothing ran since, past the 320 s hold the book holds (no samples)
+        self.ssh.return_value = mock.Mock(returncode=0, stdout=f"{now - 1000} 150\n{now - 1000}\n\n{now}\n", stderr="")
+        clock = iter(range(now, now + 10**6, 400))
+        with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
+                mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.mind(), 0)
+        self.assertIn(("stop", "vm-1"), self.fake.calls)
+        state = gpu.read_state()
+        self.assertEqual(state["state"], "stopped")
+        self.assertEqual([(c["kind"], c["secs"], c["new_environment"]) for c in state["cold_starts"]],
+                         [("from_image", 225.0, False)])
+        self.assertGreater(state["idle_secs"], 0)
+        #: the session books its cold starts and its idle time, and the hold reads them from there
+        with mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.destroy(), 0)
+        session = json.loads(self.book.read_text())["sessions"][-1]
+        self.assertEqual(session["cold_starts"][0]["secs"], 225.0)
+        self.assertIn("idle_minutes", session)
+        self.assertEqual([c["secs"] for c in boxes.Book(self.book).samples()], [225.0])
+
+    def test_a_resume_is_its_own_kind_and_a_reused_worker_records_nothing(self):
+        self.assertEqual(gpu.start(30), 0)
+        with mock.patch.object(gpu, "close_tunnel"):
+            gpu.stop()
+        self.assertEqual(gpu.start(30), 0)
+        self.assertEqual(gpu.read_state()["start"]["kind"], "resume_stopped")
+        #: a live box whose tunnel dropped: the same worker, no new cold start
+        state = gpu.read_state()
+        state["cold"], state["tunnel"] = 99.0, None
+        gpu.write_state(state)
+        before = gpu.read_state()["registered_at"]
+        self.assertEqual(gpu.start(30), 0)
+        self.assertEqual(gpu.read_state()["registered_at"], before)
+
+    def test_the_minder_leaves_a_busy_box_running_and_ends_with_it(self):
+        self.assertEqual(gpu.start(30), 0)
+        now = int(time.time())
+        busy = mock.Mock(returncode=0, stdout=f"\n{now - 5000}\nop-1\n{now}\n", stderr="")
+        replies = iter([busy, busy])
+
+        def ssh(*a, **k):
+            try:
+                return next(replies)
+            except StopIteration:
+                state = gpu.read_state()
+                state["state"] = "stopped"
+                gpu.write_state(state)
+                return busy
+        self.ssh.side_effect = ssh
+        with mock.patch.object(gpu.time, "sleep"):
+            self.assertEqual(gpu.mind(), 0)
+        self.assertNotIn(("stop", "vm-1"), self.fake.calls)
+        self.assertNotIn("cold_starts", gpu.read_state())
+
     def test_a_start_past_the_ceiling_rents_nothing(self):
         self.book.write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
         with self.assertRaises(SystemExit):
@@ -282,8 +530,9 @@ class Lifecycle(_Box):
         self.assertEqual(self.fake.calls, [])
 
     def test_an_unprepared_image_stops_before_the_tunnel(self):
+        #: a box of no recipe, or of an earlier one, holds no digest of this one
         self.ssh.side_effect = lambda s, a, command, *rest, **kw: mock.Mock(
-            returncode=1 if command.startswith("test -x") else 0, stdout="", stderr="")
+            returncode=1 if command.startswith("test \"$(cat /etc/fsla-box/recipe") else 0, stdout="", stderr="")
         self.assertEqual(gpu.start(30), 3)
         self.open_tunnel.assert_not_called()
         #: prepared, the next start takes the same box, never a second one

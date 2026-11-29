@@ -54,10 +54,16 @@ from fsla_devtools.graph import devices
 #: architecture, the capabilities a platform may grant, and the backend kinds a dev config may name
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
 GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive")
+#: a need that needs another (gpu.bzl's `REQUIRES`): a step that locks the clock needs the device to itself
+REQUIRES = {"gpu_clock_lock": "gpu_exclusive"}
 #: the router's routing property of a platform's architecture (`fsla_devtools.graph.router.ARCH_PROPERTY`), and the
 #: property of this machine's devices on `local`: they and the grants' names are no entry's own exec properties
 ROUTING_ARCH = "gpu_arch"
 DEVICES_PROPERTY = "gpu_devices"
+#: Bazel's reserved exec property prefix (`resources:<name>`: its own resource manager's request) and the GPU-sharing
+#: property a platform names instead (`fsla_devtools.graph.router.SLOTS`)
+BAZEL_RESOURCES = "resources:"
+SLOTS = "gpu_slots"
 BACKENDS = ("executor",)
 #: a `host.gpu_platforms` entry's keys: the required ones, then the optional ones
 REQUIRED = ("name", "arch", "backend")
@@ -136,6 +142,11 @@ def invalid(value: object) -> str | None:
         if not isinstance(props, dict) or not all(isinstance(k, str) and "=" not in k and isinstance(v, str)
                                                   for k, v in props.items()):
             return f"{name}: exec_properties is an object of strings, got {props!r}"
+        bazels = sorted(k for k in props if k.startswith(BAZEL_RESOURCES))
+        if bazels:
+            return (f"{name}: exec_properties {bazels} are under Bazel's reserved {BAZEL_RESOURCES!r} prefix, which Bazel "
+                    "reads as its own resource manager's request, also for a remote action, and refuses where it tracks "
+                    f"no such resource; a GPU platform's share of its box is {SLOTS!r} (a count)")
         reserved = sorted(set(props) & {ROUTING_ARCH, DEVICES_PROPERTY, *GRANTS})
         if reserved:
             return (f"{name}: exec_properties {reserved} are the routing properties and the devices', written from arch, "
@@ -215,12 +226,15 @@ def need_set(needs: list[str]) -> str:
 
 
 def served(platforms: list[dict]) -> list[str]:
-    """Every need set one of `platforms` satisfies: each non-empty subset of a platform's architecture and grants."""
+    """Every need set one of `platforms` satisfies: each non-empty subset of a platform's architecture and grants that
+    a test may declare (none holding a need without the need it needs, `REQUIRES`)."""
     out = set()
     for p in platforms:
         values = ([p["arch"]] if p["arch"] else []) + list(p["grants"])
         for bits in range(1, 1 << len(values)):
-            out.add(need_set([v for i, v in enumerate(values) if bits & (1 << i)]))
+            subset = [v for i, v in enumerate(values) if bits & (1 << i)]
+            if all(REQUIRES[n] in subset for n in subset if n in REQUIRES):
+                out.add(need_set(subset))
     return sorted(out)
 
 

@@ -25,13 +25,13 @@ from fsla_devtools.graph import box_modal, box_modal_sdk, boxes, gpu, platforms,
 
 IDENT = "NVIDIA H100 80GB HBM3 / 620"
 SHARED = {"name": "modal_h100", "arch": "sm_90a", "backend": "executor", "grants": [],
-          "exec_properties": {"gpu-identity": IDENT, "resources:gpu_share": "1"}}
+          "exec_properties": {"gpu-identity": IDENT, "gpu_slots": "1"}}
 EXCLUSIVE = {"name": "modal_h100_exclusive", "arch": "sm_90a", "backend": "executor",
              "grants": ["gpu_counters", "gpu_exclusive"],
-             "exec_properties": {"gpu-identity": IDENT, "resources:gpu_share": "4"}}
+             "exec_properties": {"gpu-identity": IDENT, "gpu_slots": "4"}}
 BOX = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_clock_lock",
                                                                           "gpu_exclusive"],
-       "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "4"}}
+       "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "gpu_slots": "4"}}
 
 #: Modal's client, faked: `python -I <sdk> VERB JSON`, its sandboxes in state.json beside it, every call in calls.txt
 FAKE_SDK = r'''#!/usr/bin/env python3
@@ -289,7 +289,7 @@ class End(unittest.TestCase):
                 path.write_bytes(b"x" * size)
                 os.utime(path, (old - age * 86400, old - age * 86400))
             script = Path(tmp) / "end.py"
-            script.write_text(box_modal.end_script({"idle_minutes": 10, "cache_max_gb": 0}, str(root), str(vol),
+            script.write_text(box_modal.end_script({"cache_max_gb": 0}, str(root), str(vol),
                                                    worker="true"))
             done = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -305,13 +305,13 @@ class End(unittest.TestCase):
             (vol / "cas" / "d2").mkdir(parents=True)
             (vol / "cas" / "d2" / "bbbb-20-1").write_bytes(b"b" * 20)
             script = Path(tmp) / "end.py"
-            script.write_text(box_modal.end_script({"idle_minutes": 10, "cache_max_gb": 1}, str(root), str(vol),
+            script.write_text(box_modal.end_script({"cache_max_gb": 1}, str(root), str(vol),
                                                    worker="true"))
             done = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=60)
             self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1])["evicted"], 0, done.stderr)
 
     def test_the_setup_writes_the_sandbox_s_programs_with_its_settings(self):
-        text = box_modal.setup_script({"idle_minutes": 7, "cache_max_gb": 50}, "/var/lib/fsla-box")
+        text = box_modal.setup_script({"idle_hold_secs": 420, "cache_max_gb": 50}, "/var/lib/fsla-box")
         for program in ("fsla-box-action", "fsla-box-worker", "fsla-box-idle", "fsla-box-end"):
             self.assertIn(f"cat > /usr/local/bin/{program} <<'FSLA_EOF'", text)
         self.assertIn('-ge 420 ]', text)
@@ -361,6 +361,7 @@ class Lifecycle(_Modal):
                                     (gpu, "open_tunnel", lambda *a, **k: os.getpid()),
                                     (router, "ensure", lambda *a, **k: None),
                                     (box_modal, "arm_watchdog", lambda *a, **k: 1),
+                                    (gpu, "_arm_minder", lambda *a, **k: 1),
                                     (box_modal.time, "sleep", lambda *a: None)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
@@ -369,6 +370,11 @@ class Lifecycle(_Modal):
     def test_start_sets_the_sandbox_up_and_destroy_ends_its_session_and_books_it(self):
         self.assertEqual(gpu.start(15), 0)
         self.assertTrue((self.root / "cache" / "gpu" / "modal.json").is_file())
+        #: a sandbox's cold start is its own kind, labelled with whether the Volume held the cache
+        start = gpu.read_state("modal")["start"]
+        self.assertEqual((start["kind"], start["volume_warm"]), ("sandbox", True))
+        #: its idle end holds the provider's declared cold start until three of its kind exist
+        self.assertIn(f"-ge {box_modal.COLD_START_SECS} ]", [s for c, s in self.commands if c == "bash -s"][0])
         self.assertEqual(gpu.up_platforms(), {"modal_h100", "modal_h100_exclusive"})
         setup = [stdin for command, stdin in self.commands if command == "bash -s"]
         self.assertTrue(setup and "fsla-box-end" in setup[0])
@@ -421,6 +427,13 @@ class Sample(unittest.TestCase):
         routes = cfg["schedulers"][0]["platform_router"]["routes"]
         self.assertEqual([r["scheduler"] for r in routes], ["MODAL_0", "MODAL_0", "NEBIUS_1"])
         self.assertEqual([r["match"].get("gpu_clock_lock") for r in routes], [None, None, "granted"])
+
+
+class Withheld(_Modal):
+    def test_a_modal_platform_granting_the_clock_lock_is_refused(self):
+        self.host([{"modal": self.settings(), "platforms": ["h100"]}], [BOX])
+        with self.assertRaisesRegex(SystemExit, r"grants \['gpu_clock_lock'\]: a modal box cannot offer it"):
+            router.providers(router.settings())
 
 
 class Providers(_Modal):

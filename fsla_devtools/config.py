@@ -126,7 +126,7 @@ MACHINE: dict[str, dict[str, Key]] = {
         "gpu_platforms": Key("gpu_platforms?", None, "the remote GPU pools a device test may run on, each one more "
                              "execution platform: {\"name\", \"arch\" (sm_86, sm_90a or sm_100a), \"backend\" "
                              "(\"executor\"), \"grants\" (of gpu_counters, gpu_clock_lock, gpu_exclusive), "
-                             "\"exec_properties\" (the pool's: e.g. Pool, container-image, resources:gpu_share)}, "
+                             "\"exec_properties\" (the pool's: e.g. Pool, container-image, gpu_slots)}, "
                              "registered while Bazel has an executor (`remote_executor`, or the router's). Null or "
                              "[]: this machine's own platform alone"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel

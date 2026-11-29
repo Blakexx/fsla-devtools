@@ -30,7 +30,7 @@ KEY = "dummy-router-key-0123456789"
 #: a provider's platform (every grant, its pool and a resource) and a BuildBuddy pool's
 H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
         "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
-        "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
+        "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
 #: a Nebius box's settings beside its key file (fsla_devtools.graph.box_nebius.SETTINGS' required ones)
@@ -224,7 +224,7 @@ class NativeLinkConfig(Machine):
             "Pool": "h100"}, "scheduler": "NEBIUS_0"}], "default_scheduler": "BUILDBUDDY"})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
-            "gpu_exclusive": "exact", "resources:gpu_share": "minimum"})
+            "gpu_exclusive": "exact", "gpu_slots": "minimum"})
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
         #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's)
@@ -239,7 +239,7 @@ class NativeLinkConfig(Machine):
 
     def test_a_box_s_worker_declares_what_its_platforms_carry(self):
         shared = {**H100, "name": "h100_shared"}
-        exclusive = {**H100, "name": "h100_exclusive", "exec_properties": {"Pool": "h100", "resources:gpu_share": "4"}}
+        exclusive = {**H100, "name": "h100_exclusive", "exec_properties": {"Pool": "h100", "gpu_slots": "4"}}
         self.host(gpu_platforms=[shared, exclusive])
         value = self.boxed(executors=[self.routed()["executors"][0],
                                       {"nebius": {**NEBIUS, "key_file": "/n"},
@@ -250,7 +250,7 @@ class NativeLinkConfig(Machine):
         self.assertEqual(router.worker_properties(box), {
             "Pool": {"values": ["h100"]}, "gpu_arch": {"values": ["sm_90a"]}, "gpu_clock_lock": {"values": ["granted"]},
             "gpu_counters": {"values": ["granted"]}, "gpu_exclusive": {"values": ["granted"]},
-            "resources:gpu_share": {"values": ["4"]}})
+            "gpu_slots": {"values": ["4"]}})
         #: two platforms of one box may differ by their resources alone: both routes go to its scheduler
         self.assertEqual({r["scheduler"] for r in router.routes(router.expanded(value))}, {"NEBIUS_0"})
 
@@ -290,7 +290,7 @@ class NativeLinkConfig(Machine):
         with self.assertRaises(SystemExit) as refused:
             router.nativelink_config(router.expanded(self.boxed()))
         self.assertIn("does not declare", str(refused.exception))
-        self.host(gpu_platforms=[{**H100, "exec_properties": {"resources:gpu_share": "all"}}])
+        self.host(gpu_platforms=[{**H100, "exec_properties": {"gpu_slots": "all"}}])
         with self.assertRaises(SystemExit) as refused:
             router.providers(router.expanded(self.boxed()))
         self.assertIn("each a count", str(refused.exception))
@@ -354,7 +354,7 @@ class MachineRc(Machine):
         #: a provider's platform registers while its box is up (fsla_devtools.graph.gpu, tests/test_boxes.py)
         with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}):
             got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
-        self.assertEqual(got["h100"], {"Pool": "h100", "resources:gpu_share": "1", "gpu_arch": "sm_90a",
+        self.assertEqual(got["h100"], {"Pool": "h100", "gpu_slots": "1", "gpu_arch": "sm_90a",
                                        "gpu_counters": "granted", "gpu_clock_lock": "granted",
                                        "gpu_exclusive": "granted"})
         self.assertEqual(got["a100"], {**POOL["exec_properties"], "gpu_arch": "sm_90a"})

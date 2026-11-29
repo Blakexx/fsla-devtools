@@ -443,8 +443,14 @@ acquire in the same process or a child is a no-op, so an outer tool that locks c
 shared GPU holder and the quiet lock's CLI command lower their own priority (`host.nice`); an exclusive holder, a
 measurement, never does. `with fsla_devtools.locks.clock.held():` holds the machine's clock lock the host declares: its
 first holder on the machine runs the lock command and its last runs the unlock, each holder a locked file under
-`host.lock_dir`, so one process exiting never unlocks the clock under another's session; the caller proves the lock with
-the device's own reading (`within`).
+`host.lock_dir` holding its pid and boot, so one process exiting never unlocks the clock under another's session; the
+caller proves the lock with the device's own reading (`within`). Each step that needs a fixed clock takes it itself, on
+every platform, and no host keeps its clock locked between steps (Blake, 2026-11-29). A holder that died holding is
+found dead by the next count (its file unlocked), and where it held in this boot and no holder lives the unlock (the
+reset, `-rgc`) runs at once: every GPU lock's holder runs that check (`clock.reset_orphaned`), so no step runs on a
+clock a dead one left locked. On Linux `clock.json` is `sudo -n nvidia-smi -lgc F,F` and `sudo -n nvidia-smi -rgc`,
+which a platform's `gpu_clock_lock` grant allows ([GPU routing](#gpu-routing)); a lock the host refuses fails the step
+naming the rule.
 
 ## The build graph
 
@@ -840,9 +846,9 @@ from there and writes its outputs and results there, none of it written through 
 the CAS and AC, whose fast tiers they are. Every GPU platform carries the routing properties beside its own exec properties
 (`router.routing_properties`, written by `fsla_devtools.graph.platforms`, its pass's key: [GPU routing](#gpu-routing)):
 `gpu_arch` = its architecture and each grant it declares `= granted`. A provider's platform's route matches all of them
-but the consumable resources (`resources:*`, the simple scheduler's minimum properties, against the box's capacity); a
-box's worker declares the same (`router.worker_properties`). A route that would take another platform's actions,
-another provider's or a pool's the default serves (the same properties, or a subset of the other's), is refused; two platforms of one provider may differ by their resources alone (a shared and an exclusive one).
+but the GPU-sharing one (`gpu_slots`, `router.SLOTS`: the simple scheduler's minimum property, against the box's
+capacity); a box's worker declares the same (`router.worker_properties`). A route that would take another platform's actions,
+another provider's or a pool's the default serves (the same properties, or a subset of the other's), is refused; two platforms of one provider may differ by their `gpu_slots` alone (a shared and an exclusive one).
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -869,15 +875,21 @@ GPU work is routed by Bazel execution platforms and constraints (Blake, 2026-11-
 needs, never where: `pytest_tier(..., needs = ["sm_90a"])`, `device_lane(..., needs = ["sm_90a", "gpu_counters"])`.
 A need is a constraint value of `//platforms` (`bazel/private/build/gpu.bzl`'s `NEEDS`): an architecture (`sm_86`,
 `sm_90a`, `sm_100a`; one a target, so a tier wanted on two is two targets) or a capability granted (`gpu_counters`,
-the profiler reads the counters; `gpu_clock_lock`, the machine's guard holds the SM clock; `gpu_exclusive`, one action
-at a time on the device). The needs constrain the test's `test` exec group, which runs its test action (Bazel 9.3.1
+the profiler reads the counters; `gpu_clock_lock`, a step there may lock the SM clock -- a sudoers rule allowing exactly
+`nvidia-smi -lgc *` and `nvidia-smi -rgc`, never a clock held locked, since each step that needs a fixed clock locks and
+unlocks it itself through the counted lock (`fsla_devtools.locks.clock`: the first holder locks, the last one out
+resets, a dead holder's clock is reset before the next GPU holder runs); `gpu_exclusive`, one action at a time on the
+device). A need may need another (gpu.bzl's `REQUIRES`): `gpu_clock_lock` needs `gpu_exclusive`, since the clock a step
+locks is every action's on its device, and a test declaring the lock without exclusivity is refused at its loading. The needs constrain the test's `test` exec group, which runs its test action (Bazel 9.3.1
 runs a test's action on that group, never on the target's default one), and the backend toolchain resolved there gives
 the action how it runs: a platform's `gpu_backend` is `local` (this machine's, written into `@host_platforms` with its
 platform) or `executor` (`//platforms:executor`: the remote executor's action in its own isolation, the platform's
 `exec_properties` its Command's platform). Neither gives a requirement, so no device test opts out of the sandbox or the
 executor (the hermetic check's `opt_outs` names none: [the hermetic check](#the-hermetic-check)). A tier without needs is a CPU
-tier, which sees no device. Every device test takes `resources:gpu:1`, which only this machine's scheduling reads; an
-executor's own resource is its platform's exec property (`resources:gpu_share=N`).
+tier, which sees no device. Every device test takes `resources:gpu:1`, which only this machine's scheduling reads; a
+box's share of its GPU is its platform's exec property `gpu_slots=N`, never under Bazel's reserved `resources:` prefix:
+Bazel reads a `resources:<name>` exec property as its own resource manager's request, also for a remote action, and
+refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix in `host.gpu_platforms`.
 
 <a id="the-local-sandbox"></a>**On this machine a device test runs in the workspace's hermetic sandbox, which mounts
 the device and nothing else of the host** (`fsla_devtools.graph.platforms.sandbox_lines`, written into the workspace rc
@@ -930,7 +942,7 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
 | `local` | `host.devices`, `host.device_grants` | this machine's device: the architecture of its compute capability, the grants `host.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; its exec properties its architecture, grants and devices (`gpu_devices`), which key only the device tests that run on it |
-| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), and one a router's provider serves only while its box is up ([GPU boxes](#gpu-boxes)) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`, and the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself, nor `gpu_devices` |
+| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), and one a router's provider serves only while its box is up ([GPU boxes](#gpu-boxes)) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "gpu_slots": "1"}`, and the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself, nor `gpu_devices` |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.
@@ -955,14 +967,15 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 |---|---|
 | `key_file`, `profile` | the CLI profile's credentials file (checked by existence and mode, never read) and the profile the calls act as |
 | `image`, `policy`, `project`, `subnet` | the image family the box boots from (the project's own: the prepared image), the spot pricing policy, where the box lives |
-| `book`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices) and the API log |
+| `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices; by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
+| `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
 | `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
 | `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap (90 min), the CLI |
 
 **The box's worker** (`gpu.worker_config`) is written from the router's contract (`router.providers`,
 `router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its
-platforms asks, so a shared platform's `resources:gpu_share=1` runs four correctness actions at once and an exclusive
-one's `=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnel the front door
+platforms asks, so a shared platform's `gpu_slots=1` runs four correctness actions at once and an exclusive one's
+`=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnel the front door
 opens (`gpu.tunnel_argv`: ssh `-R <worker_port>`, so the box needs no port but ssh) for the worker API and the router's
 own copy as its CAS and AC. The CAS it executes from lives on the box -- a filesystem store over the router's copy,
 seeded by the prepared image -- so a blob it already holds never crosses the home link; what it lacks it reads from the
@@ -978,16 +991,18 @@ repository's canonical name, and it binds only the tests routed to `local`: Baze
 for `local` left a test routed to a pool's platform where it was (2026-11-29). A line naming `@host_platforms//:local`,
 an apparent name, matches no platform (Modal's trial of 2026-11-29 ran its remote tiers here beside one, for a cause
 not yet placed).
-Bazel reads a platform's `resources:<name>` exec property as a request of its own resource manager, also for a
-remote test, so a command runs with `--local_resources=<name>=<capacity>` until the rc declares it.
 
 **The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
 FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
 (`fsla-box-action`, the worker's entrypoint: the action's directory at its own path, its environment, the GPU's
-libraries and devices mounted read-only by the runtime, no network), the pinned NativeLink, the worker's unit, and the
-guards its platforms grant at boot: the SM clock held at its maximum (`gpu_clock_lock`, `fsla-box-clock.service`) and
-the driver's counters open to every user (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`). No action gets a
-privilege. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
+libraries and devices mounted read-only by the runtime, no network, the machine's lock directory at its own path so
+its actions count one clock lock and one GPU lock), the pinned NativeLink, the worker's unit, and what its platforms
+grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`) and
+a sudoers rule allowing the worker's user exactly `nvidia-smi -lgc *` and `nvidia-smi -rgc` (`gpu_clock_lock`,
+`/etc/sudoers.d/fsla-box-clock`, checked by `visudo`). Nothing locks the clock at boot: a box an earlier recipe
+prepared (the boot guard `fsla-box-clock.service`) has it removed and its clock reset. No action gets another
+privilege. A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
+worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
 own disk.
 
 **Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/host.json`; measured 2026-11-29 in
@@ -1006,8 +1021,8 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
   stops its worker, records the last use of every Volume blob its disk holds (its mtime), evicts the least recently
   used until the Volume's CAS is under the cap, and syncs. No in-flight read loses a blob: the worker is stopped
   first, and another sandbox sees no delete until a reload, which Modal refuses while a file is open;
-- **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after `idle_minutes` with no action; it is
-  never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
+- **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after the idle hold with no action
+  (the idle hold, below: its cold starts' median, 175 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
   at a GPU's fraction of the price;
 - **the money**: every running minute at the settings' rates (`gpu_dph`, `cpu_dph` a core, `mem_dph` a GiB: Modal's
   sandbox rates), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
@@ -1015,15 +1030,47 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
 | setting | what it is |
 |---|---|
 | `key_file` | Modal's token file (its client's config; checked by existence and mode, never read) |
-| `book`, `log`, `ssh_key` | the spend book, the call log, the key root in the sandbox takes |
+| `book` or `ceiling`, `log`, `ssh_key` | the spend book (its path, or the ceiling of the default one), the call log, the key root in the sandbox takes |
+| `idle_secs`, `idle_max_secs` | the idle hold in place of its cold starts' median, its most (600 s) |
 | `app`, `volume`, `cache_max_gb` | the Modal app the sandboxes belong to (`fsla-box`), the Volume (`fsla-box-cas`), its bound |
 | `gpu`, `cpu`, `memory_gib` | the sandbox's shape (`H100!`, 4, 32) |
 | `gpu_dph`, `cpu_dph`, `mem_dph` | the booked rates ($3.95, $0.1419, $0.024 an hour) |
-| `minutes`, `idle_minutes`, `run_usd`, `month_usd` | a start's cap (15), its idle end (10), its own dollar cap ($2), the month's ($30) |
+| `minutes`, `run_usd`, `month_usd` | a start's cap (15), its own dollar cap ($2), the month's ($30) |
 | `python` | the interpreter of Modal's own client |
 
+**The spend book** (`boxes.Book`, `boxes.book`): each provider entry's `book` path (an explicit one, such as a book in
+a scratch checkout, keeps working), or by default `books/<kind>.json` in the dev config's directory, made on first use
+with the entry's `ceiling` -- a start with no book and no ceiling is refused. Every read-modify-write holds the book's own
+file lock (`.<book>.lock`), so two worktrees booking at once lose no session, and its new text is synced, renamed over
+it and its directory synced. When `bazel --gpu destroy` books a session, the book is committed in the git checkout that
+holds it (that file alone) and pushed where that commit is the branch's only one ahead of its upstream; a book in no
+checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
+ceiling, the box by its path).
+
+**The idle hold** (Blake, 2026-11-29: a box holds idle about its measured cold start, and as that start comes down the
+hold comes down too). A start is COLD exactly when the provider's `start` or `resume` runs (a live worker reused, a
+tunnel reopened, records nothing), and its cold start is the time from the start's request to its first action
+beginning its command: its boot, its worker registered, then the time that action's inputs took to stage (the age of
+its directory when the action's entrypoint began, marked on the box under `/run/fsla-box`) -- never the action's own
+run, nor the wait for work after a start by hand. Each is labelled by its kind, which the provider's `start` and
+`resume` return (`Box.start_kind`, `boxes.START_KINDS`: a Nebius box `from_image`, `fresh` where this recipe had not
+prepared its image, `resume_stopped`; a Modal `sandbox`, with whether its Volume held the cache, `volume_warm`), and by
+the digest of the locks of the workspace it ran in (`gpu.environment_digest`): one whose digest differs from its
+provider's previous one is `new_environment` and never counted. The minder (`gpu.mind`, armed by every start, logged
+beside the box's state) records it in the box's state, and its session's record in the book carries it
+(`cold_starts`), with the time the box was held idle (`idle_minutes`, booked as running time). The hold is the median
+of the last five cold starts of the kind it avoids (the provider's `avoids`: a Nebius box's is a resume, since an idle
+one is stopped; Modal's a sandbox on the warm Volume), its provider's declared cold start until three exist
+(`cold_start_secs`: Modal 175 s, about 23 s to its worker registered and 150 s of staging from the Volume; a Nebius box
+320 s, a resume's 75 s and a first run's 245 s over a warm one), clamped to [30 s, `idle_max_secs`, 600 by default];
+the entry's `idle_secs` replaces it; and no hold passes what is left of the box's lifetime (its start's `minutes`) or
+of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
+second: `gpu.hold_bound`). The minder stops a box that does not end itself -- its disk kept -- once no action is in
+flight and none began for the hold; a Modal sandbox is given its hold at its start and ends itself at it. Modal offers
+no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants it is refused.
+
 **The lifetime** (`fsla_devtools.graph.gpu`, one box a provider entry, the router's first unless `--provider KIND`
-names one; starting on demand and the idle hold are the front door's next part):
+names one; starting on demand is the front door's next part):
 
 ```bash
 bazel --gpu [--provider KIND] start [--minutes N]   # rent (or resume) the box, reach it, open the tunnel, start its worker
@@ -1033,6 +1080,7 @@ bazel --gpu image FAMILY          # stop the box and save its disk as an image o
 bazel --gpu stop                  # close the tunnel, stop the box (its disk kept); `start` resumes it
 bazel --gpu destroy               # end its session, close the tunnel, destroy the box and its disk, book it
 bazel --gpu ssh COMMAND           # a command on the box as root
+bazel --gpu mind                  # (armed by start) record the cold start, stop the box after its idle hold
 ```
 
 A start is refused when the book plus its worst case (the cap's minutes at the cap price) passes the ceiling, or a

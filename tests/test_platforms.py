@@ -18,7 +18,7 @@ from fsla_devtools.graph import devices, front_door, platforms
 CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680", "driver": "610.88", "compute_cap": "8.6",
         "memory_mib": 12288}
 H100 = {"name": "h100_shared", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_clock_lock"],
-        "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
+        "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -113,6 +113,10 @@ class Platforms(_Config):
                     config.machine("host.gpu_platforms")
         self.assertIsNotNone(platforms.invalid([H100, H100]))
         self.assertIsNone(platforms.invalid([H100]))
+        #: Bazel's reserved prefix, which it reads as its own resource manager's request even for a remote action
+        why = platforms.invalid([{**H100, "exec_properties": {"resources:gpu_share": "1"}}])
+        self.assertIn("Bazel's reserved 'resources:' prefix", why)
+        self.assertIn("'gpu_slots'", why)
 
     def test_the_build_file_holds_the_machine_s_platforms_each_keyed_by_its_exec_properties(self):
         self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
@@ -120,7 +124,7 @@ class Platforms(_Config):
         names = re.findall(r'platform\(\n    name = "([^"]+)"', text)
         self.assertEqual(names, ["local", "h100_shared"])
         self.assertIn('"Pool": "h100"', text)
-        self.assertIn('"resources:gpu_share": "1"', text)
+        self.assertIn('"gpu_slots": "1"', text)
         #: this machine's own platform is keyed on its devices, as the config names them, its architecture and grants
         own = platforms.local([CARD])["exec_properties"]
         self.assertEqual(own, {"gpu_devices": devices.encoded([CARD]), "gpu_arch": "sm_86", "gpu_exclusive": "granted"})
@@ -140,8 +144,14 @@ class Platforms(_Config):
         self.assertEqual(platforms.served([platforms.local([])]), [])
         self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
         sets = platforms.served([platforms.local([CARD]), *platforms.remote()])
-        self.assertIn("sm_90a+gpu_counters+gpu_clock_lock", sets)
+        self.assertIn("sm_90a+gpu_counters", sets)
         self.assertIn("gpu_counters", sets)
+        #: a need set holding the clock lock without exclusivity is none a test may declare (gpu.bzl's `REQUIRES`)
+        self.assertNotIn("sm_90a+gpu_counters+gpu_clock_lock", sets)
+        self.assertFalse([s for s in sets if "gpu_clock_lock" in s])
+        whole = {**H100, "grants": ["gpu_clock_lock", "gpu_exclusive"]}
+        self.assertEqual(platforms.served([whole]), ["gpu_clock_lock+gpu_exclusive", "gpu_exclusive", "sm_90a",
+                                                     "sm_90a+gpu_clock_lock+gpu_exclusive", "sm_90a+gpu_exclusive"])
         #: no platform has sm_90a with the GPU lock's exclusivity, nor sm_86 with the counters
         self.assertNotIn("sm_90a+gpu_exclusive", sets)
         self.assertNotIn("sm_86+gpu_counters", sets)
@@ -168,7 +178,7 @@ class Platforms(_Config):
         registered = next(line for line in lines if "--extra_execution_platforms=" in line).split("=", 1)[1].split(",")
         self.assertEqual(registered, [platforms.HOST, "@host_platforms//:local", "@host_platforms//:h100_shared"])
         served = next(line for line in lines if "platforms:served=" in line)
-        self.assertTrue(served.startswith("common --@fsla_devtools//platforms:served=gpu_clock_lock,"))
+        self.assertTrue(served.startswith("common --@fsla_devtools//platforms:served=gpu_counters,"))
         self.assertIn(",sm_86+gpu_exclusive,", served)
         injected = Path(next(line for line in lines if "--inject_repository=" in line).split("=", 2)[2])
         self.assertTrue((injected / "BUILD.bazel").is_file() and (injected / "REPO.bazel").is_file())

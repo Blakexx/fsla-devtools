@@ -27,7 +27,8 @@ SETTINGS = {
     "profile": Setting("str", None, "the CLI profile the calls act as"),
     "project": Setting("str", None, "the project (its id) the box, its disk and the images live in"),
     "subnet": Setting("str", None, "the subnet (its id) the box's interface joins"),
-    "book": Setting("path", None, "the spend book (fsla_devtools.graph.boxes.Book): its ceiling and sessions"),
+    "book": Setting("path?", None, "the spend book (fsla_devtools.graph.boxes.Book): its ceiling and sessions; by "
+                    "default books/<kind>.json in the dev config's directory, made with `ceiling`"),
     "log": Setting("path", None, "the API log: every CLI call, its arguments, exit code and reply"),
     "ssh_key": Setting("path", None, "the ssh key root on the box takes (its `.pub` beside it goes into cloud-init)"),
     "platform": Setting("str", "gpu-h100-sxm", "the compute platform"),
@@ -67,6 +68,12 @@ def user_data(public_key: str) -> str:
 class Nebius:
     kind = "nebius"
     stops = True
+    #: THE MEASURED COLD START (T53's trial, 2026-11-29, fsla-scratch workflows/c7074ef4/gpu-t1-progress.md): a resume
+    #: 75 s from the ask to the worker registered, then its first run about 245 s longer than a warm one (288 s against
+    #: 43 s: the worker staging the environment's tree from its own disk) -- the idle hold until the book records one
+    cold_start_secs = 320
+    #: its idle hold avoids a resume: an idle box is stopped, and the next start resumes it
+    avoids = {"kind": "resume_stopped"}
 
     def __init__(self, settings: dict):
         self.s = settings
@@ -161,7 +168,8 @@ class Nebius:
                       None)
         if not vm:
             raise SystemExit(f"the create gave no VM (exit {code}): {(out + err)[:600]}")
-        box = Box(kind=self.kind, id=vm, name=name, created=started, phases={"created": round(time.time() - started, 1)})
+        box = Box(kind=self.kind, id=vm, name=name, created=started, phases={"created": round(time.time() - started, 1)},
+                  start_kind="from_image")
         box.phases["watchdog pid"] = arm_watchdog(self.watchdog_script(box), (minutes + 5) * 60,
                                                   Path(self.s["log"]).with_name("watchdog.log"))
         return self._running(box, started, "running")
@@ -212,6 +220,7 @@ class Nebius:
     def resume(self, box: Box) -> Box:
         asked = time.time()
         self.cli("compute", "instance", "start", "--id", box.id, timeout=WAIT_SECS)
+        box.start_kind = "resume_stopped"
         return self._running(box, asked, f"resumed {round(asked - box.created)}")
 
     def save_image(self, box: Box, family: str) -> str:

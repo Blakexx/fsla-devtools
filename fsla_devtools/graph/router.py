@@ -32,7 +32,7 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
   route takes the actions of the platforms the entry serves, by the properties the router gives such a platform
   (`routing_properties`, written into its `exec_properties` by `fsla_devtools.graph.platforms`): its architecture
   (`gpu_arch`: sm_90a) and each capability it grants, with the platform's own exec properties but its consumable
-  resources (`resources:*`); a box's worker declares the same (`worker_properties`).
+  one (`gpu_slots`, `SLOTS`); a box's worker declares the same (`worker_properties`).
 """
 from __future__ import annotations
 
@@ -73,9 +73,13 @@ HOST_PLATFORM = "host"
 #: (`fsla_devtools.graph.platforms.GRANTS`) by its own name with this value
 ARCH_PROPERTY = platforms.ROUTING_ARCH
 GRANTED = "granted"
-#: a platform's consumable exec properties (`resources:<name>`, a count): a box's worker holds a capacity, so they are
-#: its simple scheduler's minimum properties and no route's match
-RESOURCE = "resources:"
+#: THE GPU-SHARING PROPERTY, a platform's consumable exec property (a count): a box's worker holds a capacity of it, so
+#: it is its simple scheduler's minimum property and no route's match -- a shared platform asks 1, an exclusive one the
+#: whole capacity, so it runs alone. Never under Bazel's reserved `resources:` prefix, which Bazel reads as a request of
+#: its own resource manager, also for a remote action, and refuses a resource it does not track
+#: (`fsla_devtools.graph.platforms.invalid` refuses the prefix)
+SLOTS = platforms.SLOTS
+CONSUMABLE = (SLOTS,)
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
 #: the router's own copy of the CAS (its local tiers) and its AC's local tier, served to a provider's boxes
@@ -292,7 +296,7 @@ def routing_properties(platform: dict) -> dict[str, str]:
 
 def _match(props: dict[str, str]) -> dict[str, str]:
     """A route's match of a platform's properties: all but its consumable resources (a box holds a capacity of them)."""
-    return {k: v for k, v in props.items() if not k.startswith(RESOURCE)}
+    return {k: v for k, v in props.items() if k not in CONSUMABLE}
 
 
 def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dict]:
@@ -317,8 +321,14 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, which host.gpu_platforms does not "
                                  "declare (README.md#gpu-routing)")
             platform = declared[name]
+            from fsla_devtools.graph import boxes
+
+            withheld = sorted(set(platform.get("grants", [])) & set(boxes.withheld(kind)))
+            if withheld:
+                raise SystemExit(f"the {kind} executor serves platform {name!r}, which grants {withheld}: a {kind} box "
+                                 "cannot offer it (README.md#gpu-boxes)")
             props = {**platform.get("exec_properties", {}), **routing_properties(platform)}
-            counts = [k for k, v in props.items() if k.startswith(RESOURCE) and not v.isdigit()]
+            counts = [k for k, v in props.items() if k in CONSUMABLE and not v.isdigit()]
             if counts:
                 raise SystemExit(f"platform {name!r}: {counts} are consumable resources, each a count, got "
                                  f"{ {k: props[k] for k in counts} }")
@@ -356,7 +366,7 @@ def worker_properties(provider: dict) -> dict[str, dict]:
         for k, v in p["properties"].items():
             if v not in values.setdefault(k, []):
                 values[k].append(v)
-    return {k: {"values": [str(max(int(v) for v in vs))] if k.startswith(RESOURCE) else vs}
+    return {k: {"values": [str(max(int(v) for v in vs))] if k in CONSUMABLE else vs}
             for k, vs in sorted(values.items())}
 
 
@@ -447,7 +457,7 @@ def nativelink_config(router: dict) -> dict:
         for box in boxes:
             keys = {k for p in box["platforms"] for k in p["properties"]}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
-                k: "minimum" if k.startswith(RESOURCE) else "exact" for k in sorted(keys)}}})
+                k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
                             "services": {"worker_api": {"scheduler": box["scheduler"]},

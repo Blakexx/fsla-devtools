@@ -23,6 +23,14 @@ NEEDS = {
 _ARCHS = [n for n in NEEDS if n.startswith("sm_")]
 _GRANTS = [n for n in NEEDS if not n.startswith("sm_")]
 
+#: A NEED THAT NEEDS ANOTHER: a step that locks the clock also needs the device to itself (Blake, 2026-11-29), since a
+#: clock it locks is every action's on that device (fsla_devtools.locks.clock)
+REQUIRES = {"gpu_clock_lock": "gpu_exclusive"}
+
+def _whole(needs):
+    """Whether a need set holds every need its needs need (`REQUIRES`)."""
+    return not [n for n in needs if n in REQUIRES and REQUIRES[n] not in needs]
+
 #: THE NEED SETS THE MACHINE SERVES (`//platforms:served`, set by the front door): each set some one of its execution
 #: platforms satisfies, by its name (`need_set`)
 SERVED = Label("//platforms:served")
@@ -33,17 +41,22 @@ def need_set(needs):
     return "+".join([n for n in NEEDS if n in needs])
 
 def need_sets():
-    """Every need set a test may declare: at most one architecture and any grants, never none."""
+    """Every need set a test may declare: at most one architecture and any grants, never none, each whole
+    (`REQUIRES`)."""
     grant_sets = [[g for i, g in enumerate(_GRANTS) if bits & (1 << i)] for bits in range(1 << len(_GRANTS))]
     return [need_set(([arch] if arch else []) + grants) for arch in [None] + _ARCHS for grants in grant_sets
-            if arch or grants]
+            if (arch or grants) and _whole(grants)]
 
 def needs_constraints(name, needs):
     """The test exec group's constraints for `needs` (`exec_group_compatible_with`'s `test` entry); a word that is no need
-    is refused."""
+    is refused, and a need without the need it needs (`REQUIRES`)."""
     unknown = [n for n in needs if n not in NEEDS]
     if unknown:
         fail("%s: %s is no need; a need is one of %s (@fsla_devtools//platforms)" % (name, unknown, sorted(NEEDS)))
+    for n in needs:
+        if n in REQUIRES and REQUIRES[n] not in needs:
+            fail("%s needs %s without %s: a step that locks the clock needs the device to itself, since the clock it " % (
+                name, n, REQUIRES[n]) + "locks is every action's on that device; add %s" % REQUIRES[n])
     archs = [n for n in needs if n.startswith("sm_")]
     if len(archs) > 1:
         fail("%s needs %s: one architecture a target (a tier wanted on two is two targets)" % (name, archs))

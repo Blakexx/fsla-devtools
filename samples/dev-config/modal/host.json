@@ -6,9 +6,9 @@
       {"path": "~/.cache/fsla/nativelink", "size_gb": 60}
     ],
     "executors": [
-      {"modal": {"key_file": "~/.modal.toml", "book": "~/.config/fsla/modal_spend.json",
+      {"modal": {"key_file": "~/.modal.toml", "ceiling": 30.0,
                  "log": "~/.cache/fsla/modal_api.log", "ssh_key": "~/.ssh/fsla_box", "cache_max_gb": 200,
-                 "minutes": 15, "run_usd": 2.0, "month_usd": 30.0},
+                 "minutes": 15, "run_usd": 2.0, "month_usd": 30.0, "idle_max_secs": 300},
        "platforms": ["modal_h100", "modal_h100_exclusive"]},
       {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
                   "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
@@ -19,11 +19,11 @@
   },
   "gpu_platforms": [
     {"name": "modal_h100", "arch": "sm_90a", "backend": "executor", "grants": [],
-     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 620", "resources:gpu_share": "1"}},
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 620", "gpu_slots": "1"}},
     {"name": "modal_h100_exclusive", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_exclusive"],
-     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 620", "resources:gpu_share": "4"}},
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 620", "gpu_slots": "4"}},
     {"name": "h100_exclusive", "arch": "sm_90a", "backend": "executor",
      "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
-     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "4"}}
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "gpu_slots": "4"}}
   ]
 }

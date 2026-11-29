@@ -10,7 +10,8 @@ tests/unit/test_locks_accounting.py and test_lock_priority.py).
 - A shared GPU holder lowers its priority, so a child it starts runs at nice 10, unless `host.nice` is false; an
   exclusive holder (a measurement) never does.
 - The clock lock is the machine's: the first holder engages it, a second process leaving does not release it, the last
-  one out does, and a holder that died is not counted.
+  one out does, and a holder that died is not counted: its clock is reset (`-rgc`) before the next GPU holder runs,
+  unless it held in an earlier boot; a lock the host does not grant is refused naming the sudoers rule.
 - The dev config reader refuses an undeclared key and an undeclared file, and takes a missing key's default.
 `python -m unittest tests.test_locks`"""
 from __future__ import annotations
@@ -253,6 +254,45 @@ class ClockLock(Configured):
         self.release(alive)
         #: the dead holder never released; the next holder counted nobody, engaged, and was the last one out
         self.assertEqual(self.lines(ledger), ["lock", "lock", "unlock"])
+
+    def test_a_killed_holders_clock_is_reset_before_the_next_gpu_holder_runs(self):
+        env, ledger = self.clock_env()
+        dead = self.spawn(HOLD_CLOCK, env)
+        self.assertEqual(self.line(dead, TIMEOUT_S), "ACQUIRED\n")
+        dead.kill()
+        dead.wait(timeout=TIMEOUT_S)
+        #: a GPU holder that never locks the clock: its acquire resets the clock the dead holder left locked
+        gpu = self.spawn(HOLD_GPU_LOCK, env, str(self.tmp / "locks" / "gpu.lock"), "shared")
+        self.assertEqual(self.line(gpu, TIMEOUT_S), "ACQUIRED\n")
+        self.assertEqual(self.lines(ledger), ["lock", "unlock"])
+        self.assertIn(f"holder pid {dead.pid} died holding the clock lock", gpu.stderr.readline())
+        self.release(gpu)
+        self.assertEqual(list((self.tmp / "locks" / "fsla_clock").glob("holder.*")), [])
+
+    def test_a_dead_holder_of_an_earlier_boot_is_removed_and_its_clock_left_to_the_boot(self):
+        env, ledger = self.clock_env()
+        where = self.tmp / "locks" / "fsla_clock"
+        where.mkdir(parents=True)
+        (where / "holder.1").write_text(json.dumps({"pid": 1, "boot": "an-earlier-boot"}))
+        done = subprocess.run([sys.executable, "-c", "from fsla_devtools.locks import clock\n"
+                               "print(clock.reset_orphaned())\n"], env=env, capture_output=True, text=True,
+                              timeout=TIMEOUT_S, check=True)
+        self.assertEqual(done.stdout.strip(), "[]")
+        self.assertEqual(self.lines(ledger), [])
+        self.assertFalse((where / "holder.1").exists())
+
+    def test_a_lock_the_host_does_not_grant_is_refused_naming_the_rule(self):
+        refuse = [sys.executable, "-c", "import sys; sys.stderr.write('sudo: a password is required'); sys.exit(1)"]
+        env = self.env(host={"lock_dir": str(self.tmp / "locks"), "nice": False},
+                       clock={"ghz": 1.98, "lock": refuse, "unlock": refuse})
+        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=env, input="\n", capture_output=True,
+                              text=True, timeout=TIMEOUT_S)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("ACQUIRED", done.stdout)
+        self.assertIn("sudo: a password is required", done.stderr)
+        self.assertIn("a sudoers rule allowing the step's user exactly `nvidia-smi -lgc *` and `nvidia-smi -rgc`",
+                      done.stderr)
+        self.assertEqual(list((self.tmp / "locks" / "fsla_clock").glob("holder.*")), [])
 
     def test_a_host_without_a_clock_holds_nothing(self):
         env = self.env(host={"lock_dir": str(self.tmp / "locks"), "nice": False})

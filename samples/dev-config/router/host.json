@@ -24,6 +24,6 @@
   "gpu_platforms": [
     {"name": "h100", "arch": "sm_90a", "backend": "executor",
      "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
-     "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
+     "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
   ]
 }

@@ -34,6 +34,9 @@ neither's answer. `mode="exclusive"` (default) holds the reader/writer file excl
 shared holder. `mode="shared"` holds it shared plus one of `host.gpu_shared_slots` slot files, so that many correctness
 runs proceed concurrently: the reader/writer lock of `fsla_devtools.locks.host` (`rw_lock`), plus a fixed pool.
 
+**NO HOLDER RUNS ON A DEAD STEP'S CLOCK.** A holder resets the clock a clock lock's holder that died left locked
+(`fsla_devtools.locks.clock.reset_orphaned`) before its block runs.
+
 **A MEASUREMENT RUNS AT ITS OWN PRIORITY.** A shared holder lowers its own CPU and IO priority (`host.nice`), so a
 correctness run yields to the host's other work; an exclusive holder never does: a measured process that host work can
 preempt carries that work inside its samples.
@@ -48,7 +51,7 @@ import sys
 import time
 
 from ..config import machine
-from . import host
+from . import clock, host
 
 #: Set to this process's pid on acquire, cleared on release. Presence alone (not an
 #: exact pid match) is what a nested acquire checks -- a marker inherited from an
@@ -112,6 +115,8 @@ def gpu_lock(path: str | None = None, *, mode: str = "exclusive"):
                     if slot is None:
                         time.sleep(0.01)
             os.environ[HELD_MARKER] = str(os.getpid())
+            #: no GPU work runs on a clock a dead step left locked (fsla_devtools.locks.clock)
+            clock.reset_orphaned()
             if mode == "shared":
                 host.lower_priority("gpu_lock")
             try:

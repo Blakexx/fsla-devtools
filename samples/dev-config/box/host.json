@@ -15,9 +15,9 @@
   },
   "gpu_platforms": [
     {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [],
-     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "1"}},
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "gpu_slots": "1"}},
     {"name": "h100_exclusive", "arch": "sm_90a", "backend": "executor",
      "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
-     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "4"}}
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "gpu_slots": "4"}}
   ]
 }
