@@ -30,6 +30,7 @@
   "opt_outs": {
     "kind:_tier_test": "a test tier or device lane takes the machine's locks in host.lock_dir and reads the dev config through the checkout's .bazel/dev-config, neither of which the sandbox holds; a device tier opens the GPU",
     "kind:_checkout_test": "a check of the commit reads the checkout's git state, which is no file set",
+    "kind:_declarations_test": "the declarations check reads the checkout's tracked files, which git lists, in place",
     "kind:_docrefs_test": "the doc references read the checkout's tracked files and their history in place"
   }
 }

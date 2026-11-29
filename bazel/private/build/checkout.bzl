@@ -1,5 +1,5 @@
-"""THE CHECKS OF THE COMMIT, run in the checkout, never cached: a command (`checkout_test`) and the doc references
-(`docrefs_test`).
+"""THE CHECKS OF THE COMMIT, run in the checkout, never cached: a command (`checkout_test`), the doc references
+(`docrefs_test`) and the declarations (`declarations_test`).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -116,3 +116,47 @@ def docrefs_test(name, **kwargs):
     the content it was read against, in the lock it names. A check of the checkout -- its tracked files and their
     history -- so it runs there, outside the sandbox, never cached; `bazel run` of it takes the tool's commands."""
     _docrefs_test(name = name, tags = ["external", "local"], **kwargs)
+
+_DECLARATIONS_TEST = """\
+#!/bin/bash
+# the declarations (fsla_devtools' declarations_test): fsla_devtools.mirror --check on the repository's interpreter, in
+# the checkout it is made from: every tracked path is under a `ships` entry of `.github/declarations.json`; never cached
+set -euo pipefail
+python="$TEST_SRCDIR/_main/{python}"
+tool="$(readlink -f "$TEST_SRCDIR/_main/{tool}")"
+cd "$(dirname "$(readlink -f "$TEST_SRCDIR/_main/{anchor}")")"
+exec "$python" -B "$tool" --check "$@"
+"""
+
+def _declarations_test_impl(ctx):
+    runtime = ctx.attr.python[DefaultInfo]
+    python = runtime.files_to_run.executable
+    if python == None:
+        found = runtime.files.to_list()
+        if len(found) != 1:
+            fail("%s: python names %d files, not one interpreter" % (ctx.label, len(found)))
+        python = found[0]
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, _DECLARATIONS_TEST.format(python = python.short_path, tool = ctx.file.tool.short_path,
+                                                        anchor = ctx.file.anchor.short_path), is_executable = True)
+    runfiles = ctx.runfiles(files = [ctx.file.anchor, ctx.file.tool, python]).merge(runtime.default_runfiles)
+    return [DefaultInfo(executable = script, runfiles = runfiles)]
+
+_declarations_test = rule(
+    implementation = _declarations_test_impl,
+    test = True,
+    attrs = {
+        "python": attr.label(mandatory = True, allow_files = True, doc = "the interpreter: an environment's " +
+                                                                         "`:python`, or an executable that runs one"),
+        "anchor": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel"),
+        "tool": attr.label(mandatory = True, allow_single_file = True, doc = "the tool: the environment extension's " +
+                                                                           "`declarations` repository's `:mirror.py`"),
+    },
+)
+
+def declarations_test(name, **kwargs):
+    """THE DECLARATIONS of a repository (`fsla_devtools.mirror --check`): every tracked path under a `ships` entry of its
+    `.github/declarations.json`. A check of the checkout's tracked files -- what git lists -- so it runs there, outside
+    the sandbox, never cached, on the interpreter it names (a workspace with no environment of this module's: rules_python's
+    `@rules_python//python/bin:python`), the tool the environment extension's `declarations` repository's."""
+    _declarations_test(name = name, tags = ["external", "local"], **kwargs)

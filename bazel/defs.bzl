@@ -7,7 +7,7 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
   `private/python/environment.bzl`
 - the environment by label (`VENV_ATTR`, `environment`, `venv_line`): `private/build/common.bzl`
 - a check over the tree (`tree_test`) and a package's part of it (`tree_part`): `private/build/tree.bzl`
-- the checks of the commit (`checkout_test`, `docrefs_test`): `private/build/checkout.bzl`
+- the checks of the commit (`checkout_test`, `docrefs_test`, `declarations_test`): `private/build/checkout.bzl`
 - a tree tool as a test or a run target (`tool_test`, `tool_run`): `private/build/tool.bzl`
 - the pytest tiers and device lanes (`pytest_tier`, `device_lane`, `GPU`): `private/build/tier.bzl`
 - a workspace's Bazel release (`bazel_version_test`): `private/build/bazel_version.bzl`
@@ -21,7 +21,12 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
 
 load("//bazel/private/build:bazel_version.bzl", _bazel_version_test = "bazel_version_test")
 load("//bazel/private/build:cell.bzl", _CellInfo = "CellInfo", _cell = "cell")
-load("//bazel/private/build:checkout.bzl", _checkout_test = "checkout_test", _docrefs_test = "docrefs_test")
+load(
+    "//bazel/private/build:checkout.bzl",
+    _checkout_test = "checkout_test",
+    _declarations_test = "declarations_test",
+    _docrefs_test = "docrefs_test",
+)
 load("//bazel/private/build:common.bzl", _VENV_ATTR = "VENV_ATTR", _environment = "environment", _venv_line = "venv_line")
 load("//bazel/private/build:diff.bzl", _diff_test = "diff_test", _diff_verdict = "diff_verdict")
 load(
@@ -73,6 +78,7 @@ tree_test = _tree_test
 tree_part = _tree_part
 checkout_test = _checkout_test
 docrefs_test = _docrefs_test
+declarations_test = _declarations_test
 tool_test = _tool_test
 tool_run = _tool_run
 GPU = _GPU

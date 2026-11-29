@@ -49,6 +49,12 @@ reads HEAD whole. A refusal is a line `TRIPWIRE REFUSED: path:line: the check`.
 python -m fsla_devtools.mirror --check       # every tracked path declared
 ```
 
+A workspace gates it with a `declarations_test` (`bazel/defs.bzl`), which runs `fsla_devtools/mirror.py --check` (standard
+library only) on the interpreter it names, in the checkout, outside the sandbox and never cached: `python` (an
+environment's `:python`, or for a workspace with no environment of this module's rules_python's
+`@rules_python//python/bin:python`), `tool` (the environment extension's `declarations` repository's `:mirror.py`) and
+`anchor` (the workspace's `MODULE.bazel`).
+
 ## The doc references
 
 A doc that cites the tree is a claim about it; `fsla_devtools.docrefs` pins each citation to the content it was last
@@ -483,13 +489,14 @@ is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
 | `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins through the front door (`bazel --bundle`) and read from the bundle cache by the workspace's pointer (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`; `:packages` and `requirements.lock`, which `environment` composes): a commit (`commit`, `remote`) or a local checkout (`worktree_env`), read on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`), [above](#bundles) |
 | `docrefs` | the doc references' tool as `@<name>//:docrefs.py`, a copy of `fsla_devtools/docrefs.py` a workspace's `docrefs_test` runs ([below](#the-doc-references)) |
+| `declarations` | the declarations check as `@<name>//:mirror.py`, a copy of `fsla_devtools/mirror.py` (standard library only) a workspace's `declarations_test` runs on its own interpreter ([above](#the-declarations-and-the-tripwire)) |
 | `hermetic` | the hermetic check's and the layout lint's code as `@<name>//:check`, a copy of `fsla_devtools.hermetic` and `fsla_devtools.starlark_layout` (standard library only) a workspace with no environment of this module's runs its `hermetic_test` and `starlark_layout_test` with ([below](#the-hermetic-check)) |
 | `host_toolchain` | the host C++ toolchain a workspace that compiles C++ registers (`register_toolchains("@<name>//:toolchain")`, and nvcc's `-ccbin`): PyTorch's own -- its manylinux_2_28 builder's gcc-toolset (GCC 13) on that builder's AlmaLinux 8 sysroot (glibc 2.28) -- from `pin`'s RPMs by digest, unpacked (`fsla_devtools/graph/rpm_root.py`) on `python`, a standard-library interpreter (rules_python's `@python_<version>_host//:python`); every library the toolset's programs load is the root's, linked into its `libs/` (`fsla_devtools/graph/elf_needs.py`), the C library alone the machine's, and a library the root lacks fails the fetch |
 
 `python`, `pinned`, `cuda_toolkit` and `data` are REPRODUCIBLE repositories (`repo_metadata(reproducible = True)`: their result
 is fixed by their pins and the files they read), so Bazel unpacks each once into the repo contents cache
 (`host.build_cache`'s `repository/contents`) and every checkout's output base links it; `host_gpu` reads the dev config's
-`host.devices` and `tree` the workspace, `cells` and `docrefs` are made from this module's source, `bundle` is another
+`host.devices` and `tree` the workspace, `cells`, `docrefs` and `declarations` are made from this module's source, `bundle` is another
 workspace's build read from the bundle cache, and each is made per checkout.
 
 <a id="the-hermetic-check"></a>**The hermetic check** (`hermetic_test`, `fsla_devtools.hermetic`):
