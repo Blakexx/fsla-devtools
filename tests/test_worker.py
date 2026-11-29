@@ -64,6 +64,9 @@ class Action(unittest.TestCase):
         held = (self.layer / "held.log").read_text()
         self.assertIn("hold --dir /agent --quiet shared --", held)
         self.assertNotIn("--gpu", held)
+        #: the action's own PWD is no part of it (a compile's is the fixed /proc/self/cwd)
+        done = self.run_action(["bash", "-c", "pwd -P > where"], [], PWD="/proc/self/cwd")
+        self.assertEqual((done.returncode, (self.action / "where").read_text().strip()), (0, str(self.action)), done.stderr)
         outside = subprocess.run([str(self.layer / "bin" / "fsla-action"), "true"], cwd=self.root,
                                  capture_output=True, text=True)
         self.assertEqual(outside.returncode, 125)

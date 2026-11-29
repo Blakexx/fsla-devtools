@@ -72,7 +72,7 @@ exit "$rc"
 def _action() -> str:
     from fsla_devtools.graph import boxes
 
-    marks = boxes.ACTION_MARKS.replace("@ROOT@/work", "$FSLA_WORK")
+    marks = boxes.ACTION_MARKS.replace("@ROOT@/work", "$FSLA_WORK").replace("${PWD#", "${here#")
     return (r"""#!/bin/bash
 # EVERY ACTION'S ENTRYPOINT (fsla_devtools.graph.worker, NativeLink's `entrypoint` on every provider): the action's
 # command in its own directory, HOME and TMPDIR, in a process group killed whole at its end, under its step's timeout,
@@ -80,8 +80,10 @@ def _action() -> str:
 set -euo pipefail
 . @ETC@/action.env
 work=$FSLA_WORK
-case "$PWD" in "$work"/*) ;; *) echo "fsla-action: $PWD is outside $work" >&2; exit 125 ;; esac
-rel=${PWD#"$work"/}; root="$work/${rel%%/*}"
+# the directory itself, never the action's own PWD (a compile's is the fixed /proc/self/cwd)
+here=$(pwd -P)
+case "$here" in "$work"/*) ;; *) echo "fsla-action: $here is outside $work" >&2; exit 125 ;; esac
+rel=${here#"$work"/}; root="$work/${rel%%/*}"
 if [ "${FSLA_MARKS:-}" = 1 ]; then
 """ + marks + r"""fi
 mkdir -p "$root/home" "$root/tmp"
@@ -101,7 +103,7 @@ lock+=(--quiet "$quiet_mode" --)
 sandbox=()
 case " ${FSLA_SANDBOX:-} " in
   *" filesystem "*)
-    sandbox=(@LAYER@/bin/linux-sandbox -h "$root" -W "$PWD" -w "$PWD" -w "$root/tmp" -w "$root/home" -H)
+    sandbox=(@LAYER@/bin/linux-sandbox -h "$root" -W "$here" -w "$here" -w "$root/tmp" -w "$root/home" -H)
     for d in @IMAGE_DIRS@; do
       if [ -e "$d" ]; then sandbox+=(-M "$d" -m "$d"); fi
     done
@@ -122,7 +124,7 @@ case " ${FSLA_SANDBOX:-} " in
     export HOME=/home TMPDIR=/tmp ;;
   *)
     export HOME="$root/home" TMPDIR="$root/tmp"
-    if [[ " ${FSLA_SANDBOX:-} " == *" network "* ]]; then sandbox=(@LAYER@/bin/linux-sandbox -W "$PWD"); fi ;;
+    if [[ " ${FSLA_SANDBOX:-} " == *" network "* ]]; then sandbox=(@LAYER@/bin/linux-sandbox -W "$here"); fi ;;
 esac
 if [[ " ${FSLA_SANDBOX:-} " == *" network "* ]]; then sandbox+=(-N); fi
 if [ ${#sandbox[@]} -gt 0 ]; then sandbox+=(--); fi

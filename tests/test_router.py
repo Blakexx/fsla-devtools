@@ -978,7 +978,8 @@ class Executors(Machine):
             self.assertEqual(r["place"][-1], "DESK")
         #: the need sets the cards serve that no declared platform holds are routed too (the desk's alone)
         names = [p["name"] for p in router.gpu_platforms_of(router.settings())]
-        self.assertEqual(names, ["h100", "a100", "sm_86", "sm_86_gpu_exclusive", "sm_90a", "sm_90a_gpu_exclusive"])
+        #: the desk's first: a test whose needs a card serves resolves onto the card, never a box to be started
+        self.assertEqual(names, ["sm_86", "sm_86_gpu_exclusive", "sm_90a", "sm_90a_gpu_exclusive", "h100", "a100"])
         sm86 = [r for r in gpu_routes if r["match"].get("gpu_arch") == "sm_86"]
         self.assertEqual([r["match"] for r in sm86],
                          [{"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()},

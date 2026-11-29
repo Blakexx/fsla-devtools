@@ -450,10 +450,11 @@ def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms:
 
 
 def gpu_platforms_of(router: dict | None) -> list[dict]:
-    """Every GPU platform Bazel registers under `router`: the declared ones (`host.gpu_platforms`), then the desk's cards'
-    need sets they lack (`desk_platforms`)."""
+    """Every GPU platform Bazel registers under `router`: the desk's cards' need sets the declared ones lack
+    (`desk_platforms`), then the declared ones (`host.gpu_platforms`) -- the desk's first, so a test whose needs a desk
+    card serves (`gpu_device`) resolves onto the card at 0, never onto a provider's box Bazel would ask to be started."""
     declared = list(config.machine("host.gpu_platforms") or [])
-    return declared + (desk_platforms(router) if router else [])
+    return (desk_platforms(router) if router else []) + declared
 
 
 def desk_served(router: dict) -> dict[str, list[str]]:
