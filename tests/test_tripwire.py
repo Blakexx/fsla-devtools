@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from fsla_devtools import mirror, tripwire
+from fsla_devtools.graph import front_door
 
 AUTHOR = "author" + "@" + "lab.example.org"
 OTHER = "someone" + "@" + "mail.test.org"
@@ -76,6 +77,15 @@ class Tripwire(unittest.TestCase):
             self.assertEqual(code, 1, shape)
             self.assertIn(f"src/a.py:2: {shape}", out)
             self.git("rm", "-q", "--cached", "src/a.py")
+
+    def test_the_front_door_runs_the_hooks_checks_as_its_tripwire_mode(self):
+        self.write("src/a.py", PLANTED[1][1] + "\n")
+        self.git("add", "src/a.py")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = front_door.main(["--tripwire", "--staged"], self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("src/a.py:1: a personal email address", out.getvalue())
 
     def test_a_clean_change_and_the_authors_address_pass(self):
         self.write("src/a.py", CLEAN)

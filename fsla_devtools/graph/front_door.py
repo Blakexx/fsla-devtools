@@ -324,10 +324,15 @@ def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--commit-gate`, the commit hook's run
     of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--router ...`, the
     router's status, start and stop (`fsla_devtools.graph.router`); `--gpu ...`, the GPU box's
-    (`fsla_devtools.graph.gpu`); `--bootstrap ...`, the machine's one step before `bazel` exists
-    (`fsla_devtools.pinned`), run by the machine's `python3`."""
+    (`fsla_devtools.graph.gpu`); `--tripwire ...`, the hooks' content checks (`fsla_devtools.tripwire`) in the current
+    repository; `--bootstrap ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by the
+    machine's `python3`."""
     if argv[:1] == ["--bootstrap"]:
         return pinned.main(argv[1:])
+    if argv[:1] == ["--tripwire"]:
+        from fsla_devtools import tripwire
+
+        return tripwire.main(argv[1:])
     if argv == ["--commit-gate"]:
         return commit_gate(workspace)
     if argv[:1] == ["--worktree"]:

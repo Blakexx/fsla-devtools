@@ -18,7 +18,7 @@
   {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "0a11a6cd880ca535", "target": "README.md#the-router"},
   {"doc": "README.md", "pinned_at": "0dd5ff268775", "reviewed": true, "sha256": "3f9b69eddedfbc22", "target": "README.md#the-shell-layer"},
   {"doc": "README.md", "pinned_at": "0dd5ff268775", "reviewed": true, "sha256": "eb6b9b5407381633", "target": "README.md#the-starlark-layout"},
-  {"doc": "README.md", "pinned_at": "0dd5ff268775", "reviewed": true, "sha256": "0424de1cf2e2cfd6", "target": "README.md#the-stub"},
+  {"doc": "README.md", "pinned_at": "36caf425dc62", "reviewed": true, "sha256": "0a8e083019127322", "target": "README.md#the-stub"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "5c682958a6652c8e", "target": "README.md#timing"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "bazel"},
   {"doc": "README.md", "pinned_at": "eb83074961e5", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json"},

@@ -471,6 +471,8 @@ checkout it names (a worktree of this repository) runs instead, and the front do
 In this repository the checkout runs its own front door, whatever the override. A repository's copy is this file byte for
 byte, and `stub_test(name, stub = "bazel/bazel")` in its gate fails a copy that differs from the pinned commit's
 (`@fsla_devtools//bazel:bazel`); a stub change is made here, then each repository takes it with its pin.
+`bazel/bazel --tripwire ARGS` is a mode of the front door the stub runs, not of the stub: it runs the hooks' content checks
+(`fsla_devtools.tripwire`) from the pinned commit, in the repository the command is run in.
 It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
