@@ -1,7 +1,7 @@
 """fsla-devtools' root package: the files the module's environment extension reads of this checkout (the Python
 package's project file and the files its install reads), and this workspace's own checks and gate."""
 
-load("//bazel:defs.bzl", "bazel_version_test")
+load("//bazel:defs.bzl", "bazel_version_test", "stub_test")
 load("//bazel:workspace.bzl", "docrefs_test", "hermetic_test", "starlark_layout_test", "tool_run", "tree_part", "tree_test")
 
 exports_files([
@@ -50,6 +50,13 @@ bazel_version_test(
     name = "bazelversion",
     size = "small",
     version = ".bazelversion",
+)
+
+#: THE STUB (`bazel/bazel`, every repository's copy of which holds `stub_test`): this workspace's is the module's own file
+stub_test(
+    name = "stub",
+    size = "small",
+    stub = "//bazel:bazel",
 )
 
 tree_test(
@@ -136,6 +143,7 @@ hermetic_test(
         ":ruff",
         ":ruff_e3",
         ":starlark_layout",
+        ":stub",
         ":tests",
         "//tests/rules:memory",
         "//tests/rules:planted_test",
@@ -155,6 +163,7 @@ test_suite(
         ":ruff",
         ":ruff_e3",
         ":starlark_layout",
+        ":stub",
         ":tests",
     ],
 )

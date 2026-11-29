@@ -11,6 +11,7 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
 - a tree tool as a test or a run target (`tool_test`, `tool_run`): `private/build/tool.bzl`
 - the pytest tiers and device lanes (`pytest_tier`, `device_lane`, `GPU`): `private/build/tier.bzl`
 - a workspace's Bazel release (`bazel_version_test`): `private/build/bazel_version.bzl`
+- a workspace's front door stub (`stub_test`): `private/build/stub.bzl`
 - the hermetic check (`hermetic_test`): `private/build/hermetic.bzl`
 - the Starlark layout lint (`starlark_layout_test`): `private/build/layout.bzl`
 - the measurement rules: a cell (`cell.bzl`), bundles and entries (`timing.bzl`), sessions (`session.bzl`), instruments
@@ -44,6 +45,7 @@ load(
     _workspace_stamp = "workspace_stamp",
 )
 load("//bazel/private/build:session.bzl", _interleaved_timing = "interleaved_timing", _measure_memory = "measure_memory")
+load("//bazel/private/build:stub.bzl", _stub_test = "stub_test")
 load("//bazel/private/build:tier.bzl", _GPU = "GPU", _device_lane = "device_lane", _pytest_tier = "pytest_tier")
 load(
     "//bazel/private/build:timing.bzl",
@@ -85,6 +87,7 @@ GPU = _GPU
 pytest_tier = _pytest_tier
 device_lane = _device_lane
 bazel_version_test = _bazel_version_test
+stub_test = _stub_test
 
 HermeticInfo = _HermeticInfo
 hermetic_actions = _hermetic_actions

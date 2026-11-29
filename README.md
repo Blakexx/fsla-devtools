@@ -468,8 +468,9 @@ remote, made once under a lock beside it, its files read-only, and marked comple
 is made again. A move of this repository's master changes no other repository's graph: a repository runs a new commit
 when its pin moves. THE OVERRIDE is the dev config's `workspace.devtools`, for developing fsla-devtools itself: the
 checkout it names (a worktree of this repository) runs instead, and the front door hands it to the graph as the module.
-In this repository the checkout runs its own front door, whatever the override. `bazel/bazel --tripwire ARGS` runs the
-hooks' content checks (`fsla_devtools.tripwire`) from the same checkout.
+In this repository the checkout runs its own front door, whatever the override. A repository's copy is this file byte for
+byte, and `stub_test(name, stub = "bazel/bazel")` in its gate fails a copy that differs from the pinned commit's
+(`@fsla_devtools//bazel:bazel`); a stub change is made here, then each repository takes it with its pin.
 It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
@@ -597,8 +598,8 @@ in its gate. A `pinned` tag fetches a `.tar.gz`, a `.tar.xz`, a wheel or a bare 
 
 **The generic rules** (`bazel/defs.bzl`): a check over the tracked tree (`tree_test`), a check of the commit
 (`checkout_test`), the doc references ([`docrefs_test`](#the-doc-references)), a tree tool as a test (`tool_test`) or a
-run target (`tool_run`), a package's part of the tree (`tree_part`), the pytest tiers (`pytest_tier`, `device_lane`)
-and the Bazel release check (`bazel_version_test`). Each takes the workspace's environment as an
+run target (`tool_run`), a package's part of the tree (`tree_part`), the pytest tiers (`pytest_tier`, `device_lane`),
+the Bazel release check (`bazel_version_test`) and the front door stub check (`stub_test`). Each takes the workspace's environment as an
 argument; a workspace wraps them once with its own. A check over the tree or a tier that reads another repository's
 files names it in `repos` (a label of it -> a variable): its files join the runfiles and its root is exported as that
 variable (`{"@fsla_data//:records": "FSLA_DATA"}`, the pinned data). **The results store's rules**: the records'

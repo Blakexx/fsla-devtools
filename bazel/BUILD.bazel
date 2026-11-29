@@ -1,10 +1,12 @@
 """The module's Starlark, in the standard layout: the public build rules re-exported (defs.bzl, each family a file of
 `private/build/`), the public environment extension (extensions.bzl, each repository rule a file of `private/repo/`),
-the interpreter's rule (`private/python/`), the hermetic check's default allowlist (hermetic.json), and the data
-repository's BUILD file in a graph that pins it (data.BUILD). This package loads nothing of this repository's own
+the interpreter's rule (`private/python/`), the hermetic check's default allowlist (hermetic.json), the data
+repository's BUILD file in a graph that pins it (data.BUILD), and the front door stub (`bazel`), which `stub_test` holds
+every repository's copy to. This package loads nothing of this repository's own
 graph, so a workspace's targets can depend on its files (the hermetic check reads them)."""
 
 exports_files([
+    "bazel",
     "data.BUILD",
     "defs.bzl",
     "extensions.bzl",

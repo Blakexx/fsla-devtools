@@ -28,11 +28,6 @@ def main(argv, workspace):
     print(MARK, Path(__file__).resolve(), workspace, *argv)
     return 0
 '''
-TRIPWIRE = '''from fsla_devtools.graph.front_door import MARK
-def main(argv):
-    print("tripwire", MARK, *argv)
-    return 0
-'''
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -62,7 +57,6 @@ class Stub(unittest.TestCase):
         (self.origin / "fsla_devtools" / "graph").mkdir(parents=True)
         (self.origin / "fsla_devtools" / "__init__.py").write_text("")
         (self.origin / "fsla_devtools" / "graph" / "__init__.py").write_text("")
-        (self.origin / "fsla_devtools" / "tripwire.py").write_text(TRIPWIRE)
         self.commits = {}
         for mark in ("A", "B"):
             (self.origin / "fsla_devtools" / "graph" / "front_door.py").write_text(FRONT_DOOR.format(mark=mark))
@@ -116,9 +110,6 @@ git_override(
         self.pin("B")
         self.assertEqual(self.ran(self.run_stub("version")), ("B", self.cache / "devtools" / self.commits["B"]))
         self.assertEqual(git(self.cache / "devtools" / self.commits["A"], "rev-parse", "HEAD"), self.commits["A"])
-
-    def test_the_hooks_content_checks_run_from_the_same_checkout(self):
-        self.assertEqual(self.run_stub("--tripwire", "--staged").stdout.split(), ["tripwire", "A", "--staged"])
 
     def test_the_dev_config_s_workspace_devtools_is_the_override_that_wins(self):
         front = self.machine / "fsla_devtools" / "graph" / "front_door.py"
