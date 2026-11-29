@@ -102,15 +102,24 @@ _ACTION = """#!/bin/bash
 """
 
 _WORKER = """#!/bin/bash
-# THE SANDBOX'S WORKER (fsla_devtools.graph.box_modal): NativeLink on the config the front door wrote, detached
+# THE SANDBOX'S WORKER (fsla_devtools.graph.box_modal): NativeLink on the config the front door wrote, detached; the
+# providers' BuildBuddy key (the sandbox's secret, @KEY_ENV@) filled into a copy in memory (/dev/shm), never on disk
 set -u
-pid() { pgrep -f '^/opt/fsla-box/nativelink /etc/fsla-box/worker.json' || true; }
+pid() { pgrep -f '^/opt/fsla-box/nativelink @CONFIG@' || true; }
 case "$1" in
   restart)
     p=$(pid); [ -n "$p" ] && kill $p && sleep 1
-    mkdir -p @ROOT@/cas @ROOT@/tmp-cas @ROOT@/work @MOUNT@/cas @MOUNT@/tmp-cas
+    mkdir -p @ROOT@/cas @ROOT@/tmp-cas @ROOT@/work @MOUNT@/cas @MOUNT@/tmp-cas /dev/shm/fsla-box
+    [ "$(stat -f -c %T /dev/shm)" = tmpfs ] || { echo "no tmpfs at /dev/shm: the key is not written" >&2; exit 9; }
+    (umask 077 && python3 -I -c 'import json, os, sys
+key = os.environ.get(sys.argv[1], "")
+text = open(sys.argv[2]).read()
+if sys.argv[3] in text and not key:
+    sys.exit("the config needs the key and the sandbox holds no " + sys.argv[1])
+sys.stdout.write(text.replace(json.dumps(sys.argv[3]), json.dumps(key)))' @KEY_ENV@ /etc/fsla-box/worker.json \
+      @KEY_PLACE@ > @CONFIG@) || exit 9
     # detached, no stream of the caller's held (else the caller's ssh waits on them)
-    RUST_LOG=info NO_COLOR=1 setsid nohup /opt/fsla-box/nativelink /etc/fsla-box/worker.json >> @LOG@ 2>&1 < /dev/null &
+    RUST_LOG=info NO_COLOR=1 setsid nohup /opt/fsla-box/nativelink @CONFIG@ >> @LOG@ 2>&1 < /dev/null &
     if ! pgrep -f '^/bin/bash /usr/local/bin/fsla-box-idle' >/dev/null; then
       setsid nohup /usr/local/bin/fsla-box-idle >> @LOG@ 2>&1 < /dev/null &
     fi
@@ -198,8 +207,17 @@ print(json.dumps({"used_local": len(used), "volume_blobs": len(on_vol), "touched
 BIN = "/usr/local/bin"
 
 
+#: THE PROVIDERS' KEY IN THE SANDBOX: Modal's secret, this variable of the sandbox's environment (made from the key file
+#: by Modal's client, `box_modal_sdk`), filled into the worker's config in memory (`CONFIG`)
+KEY_ENV = "FSLA_BUILDBUDDY_PROVIDERS_KEY"
+CONFIG = "/dev/shm/fsla-box/worker.json"
+
+
 def _fill(text: str, settings: dict, root: str, mount: str, worker: str) -> str:
+    from fsla_devtools.graph import gpu
+
     return (text.replace("@ROOT@", root).replace("@MOUNT@", mount).replace("@LOG@", LOG).replace("@WORKER@", worker)
+            .replace("@KEY_ENV@", KEY_ENV).replace("@CONFIG@", CONFIG).replace("@KEY_PLACE@", gpu.KEY_PLACE)
             .replace("@IDLE@", str(settings.get("idle_hold_secs", COLD_START_SECS)))
             .replace("@CAP@", str(settings["cache_max_gb"])))
 
@@ -246,6 +264,10 @@ class Modal:
     withholds = ("gpu_clock_lock",)
     #: the sandbox ends itself after the idle hold (`_IDLE`)
     ends_idle = True
+    #: the providers' key reaches the sandbox as Modal's secret, not over ssh (fsla_devtools.graph.gpu._worker_up)
+    key_env = KEY_ENV
+    #: the router's BuildBuddy tier for the workers (`router.direct`), set by `bazel --gpu start` before `start`
+    direct: dict | None = None
 
     def __init__(self, settings: dict):
         self.s = settings
@@ -301,7 +323,9 @@ class Modal:
             "app": self.s["app"], "name": name, "image": image_spec(),
             "gpu": None if self.s["gpu"] == "none" else self.s["gpu"], "cpu": self.s["cpu"],
             "memory_mib": self.s["memory_gib"] * 1024, "timeout_s": minutes * 60, "volume": self.s["volume"],
-            "mount": MOUNT, "pubkey": pub})
+            "mount": MOUNT, "pubkey": pub,
+            **({"buildbuddy": {"endpoint": self.direct["endpoint"], "key_file": self.direct["key_file"],
+                               "env": KEY_ENV}} if self.direct else {})})
         if code != 0 or not reply.get("id"):
             raise SystemExit(f"modal: the sandbox was not created (exit {code}): {err[-800:]}")
         box = Box(kind=self.kind, id=reply["id"], name=name, address=f"{reply['host']}:{reply['port']}", created=now,

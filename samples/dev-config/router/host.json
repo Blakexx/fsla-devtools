@@ -5,7 +5,8 @@
     "cache": [
       {"path": "~/.cache/fsla/nativelink", "size_gb": 20},
       {"path": "/mnt/wsl/fslacache/nativelink", "size_gb": 100},
-      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}}
+      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
+                      "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
     ],
     "executors": [
       {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"]},

@@ -822,7 +822,9 @@ compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote obj
 ## <a id="the-router"></a>The router
 
 The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `Blakexx/nativelink`
-v1.9.0-fsla.1, upstream v1.9.0 plus the `platform_router` scheduler, by its digest, installed under `host.tools_dir` by
+v1.9.0-fsla.2, upstream v1.9.0 plus the `platform_router` scheduler and its `child_timeout_s` (a child that does not
+answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
+listens and Bazel's fallback runs them here), by its digest, installed under `host.tools_dir` by
 `fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
 (`fsla_devtools.graph.router`). Under `host.remote` `"router"` the front door, before any command that may reach a
 remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
@@ -844,7 +846,7 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 
 | key | what it is |
 |---|---|
-| `cache` | the tiers, fastest first: `{"path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"buildbuddy": {"key_file"}}` last, BuildBuddy's cache, written through. The slowest local tier also holds the AC's 1 GiB |
+| `cache` | the tiers, fastest first: `{"path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, written through, and beside box providers the read-only key their workers read BuildBuddy with ([the presence rule](#the-presence-rule): required there). The slowest local tier also holds the AC's 1 GiB |
 | `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name; none served twice): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, and any provider's, `{"modal": {"key_file", ...its settings}, "platforms": ["modal_h100"]}` or `{"nebius": {...}, "platforms": ["h100"]}`, which never serves `"host"`. With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 
@@ -857,15 +859,42 @@ the fork's `platform_router`, which sends each action by its platform properties
 (`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes, so the host platform's (the
 CPU work) and a GPU platform the BuildBuddy entry serves as a pool. Each provider entry gets a simple scheduler whose
 workers are its boxes, and their server on `127.0.0.1:<port + 10 + i>` (`i` the entry's index among the providers),
-which a box's worker dials through the tunnel its provider opens: the worker API, and the router's own copy (its local
+which a box's worker dials through the tunnels its provider opens: the worker API, and the router's own copy (its local
 tiers, `LOCAL_CAS`, and the AC's local tier, `LOCAL_AC`) as the box's CAS and AC. A box reads the inputs Bazel uploaded
-from there and writes its outputs and results there, none of it written through to BuildBuddy; Bazel reads them from
-the CAS and AC, whose fast tiers they are. Every GPU platform carries the routing properties beside its own exec properties
+from there and writes its outputs and results there (under the BuildBuddy tier its outputs also written through to
+BuildBuddy, [the presence rule](#the-presence-rule)); Bazel reads them from the CAS and AC, whose fast tiers they are. Every GPU platform carries the routing properties beside its own exec properties
 (`router.routing_properties`, written by `fsla_devtools.graph.platforms`, its pass's key: [GPU routing](#gpu-routing)):
 `gpu_arch` = its architecture and each grant it declares `= granted`. A provider's platform's route matches all of them
 but the GPU-sharing one (`gpu_slots`, `router.SLOTS`: the simple scheduler's minimum property, against the box's
 capacity); a box's worker declares the same (`router.worker_properties`). A route that would take another platform's actions,
 another provider's or a pool's the default serves (the same properties, or a subset of the other's), is refused; two platforms of one provider may differ by their `gpu_slots` alone (a shared and an exclusive one).
+
+<a id="the-presence-rule"></a>**The presence rule** (Blake, 2026-11-29; the lab in fsla-scratch
+`workflows/c7074ef4/cold-inputs-progress.md`): every blob the router reports present, every executor it dispatches to
+reaches. The router's CAS answers FindMissingBlobs from BuildBuddy alone (NativeLink's fast_slow never asks its fast
+tier beside a writable slow one), so:
+- **a box reads BuildBuddy itself, last**: its CAS is its disk, [its Volume,] the router's copy, then BuildBuddy's CAS
+  directly, read-only, on the tier's `providers_key_file` (`router.direct`, `gpu.worker_config`), what it reads there
+  never copied into the router. Without it any blob BuildBuddy holds -- an output a BuildBuddy action made, even a
+  directory node Bazel uploaded for another action -- is present to Bazel and absent to the box, and its action fails
+  "not found in either fast or slow store";
+- **a box's outputs are written through to BuildBuddy** (`router.PROVIDER_CAS`: the router's copy, then BuildBuddy
+  behind an update-only tier over nothing, so a box's read never reaches BuildBuddy through the router): a BuildBuddy
+  action reading one finds it there. Without it Bazel, building without the bytes, holds no copy to upload and
+  rewinds the box's action without end;
+- a local action's output (`remote_upload` off) is reported missing, and Bazel, which holds it, uploads it.
+
+The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
+(`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
+from the key file by Modal's client), filled into a copy of the config in `/dev/shm`; its outbound network then lets
+BuildBuddy's addresses out beside the loopback. What a box read from BuildBuddy is counted (`gpu.buildbuddy_egress`:
+the blobs its CAS took since its worker started that neither the router's copy nor its Volume held) at `bazel --gpu
+status`, `stop` and `destroy`, appended to `gpu/<kind>-buildbuddy.log` and booked with the session.
+
+**No lock-in**: under a router of executors the machine rc adds `--remote_local_fallback`, so an action whose remote
+execution fails runs here -- but only while no box's platform is registered: Bazel 9.3.1 runs a fallen-back action
+here whatever its platform (an H100 test on this machine's card, its result under the H100's key), and refusing local
+execution to that platform crashes it.
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -1006,9 +1035,11 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 **The box's worker** (`gpu.worker_config`) is written from the router's contract (`router.providers`,
 `router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its
 platforms asks, so a shared platform's `gpu_slots=1` runs four correctness actions at once and an exclusive one's
-`=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnel the front door
-opens (`gpu.tunnel_argv`: ssh `-R <worker_port>`, so the box needs no port but ssh) for the worker API and the router's
-own copy as its CAS and AC. The CAS it executes from lives on the box -- a filesystem store over the router's copy,
+`=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnels the front door
+opens (`gpu.tunnel_argv`: ssh `-R <port>:127.0.0.1:<worker_port>`, so the box needs no port but ssh) for the worker API
+and the router's own copy as its CAS and AC. The tunnels are `gpu.TUNNELS` ssh connections, each one TCP flow, the
+worker's stores dialing all of them (`gpu.tunnel_ports`): one flow carried ~10 MB/s at Modal's 77 ms whatever the
+cipher, sixteen ~18 MB/s, and the line ~50 MB/s to a near edge (2026-11-29). The CAS it executes from lives on the box -- a filesystem store over the router's copy,
 seeded by the prepared image -- so a blob it already holds never crosses the home link; what it lacks it reads from the
 router, and its outputs and action results it writes there. A provider's platforms register only while its box is up
 (`gpu.up`: started by this machine and its tunnel open); a test that needs one while it is down fails its analysis

@@ -271,6 +271,44 @@ class FakeModule(unittest.TestCase):
             box_modal_sdk.create({"app": "a", "name": "n", "image": spec, "gpu": None, "cpu": 4, "memory_mib": 1024,
                                   "timeout_s": 60, "volume": "v", "mount": "/vol", "pubkey": "k"})
         self.assertIsNone(made["kw"]["gpu"])
+        #: the presence rule's last tier: the providers' key read here into Modal's secret, BuildBuddy let out
+        key = Path(tempfile.mkdtemp()) / "providers.key"
+        key.write_text("dummy-providers-key-888\n")
+        fake.Secret = types.SimpleNamespace(from_dict=lambda d: ("secret", d))
+        with mock.patch.dict(sys.modules, {"modal": fake}), \
+                mock.patch.object(box_modal_sdk, "addresses", return_value={"192.0.2.10"}):
+            box_modal_sdk.create({"app": "a", "name": "n", "image": spec, "gpu": None, "cpu": 4, "memory_mib": 1024,
+                                  "timeout_s": 60, "volume": "v", "mount": "/vol", "pubkey": "k",
+                                  "buildbuddy": {"endpoint": "grpcs://bb.example", "key_file": str(key),
+                                                 "env": box_modal.KEY_ENV}})
+        self.assertEqual(made["kw"]["secrets"], [("secret", {box_modal.KEY_ENV: "dummy-providers-key-888"})])
+        self.assertEqual(made["kw"]["outbound_cidr_allowlist"], ["127.0.0.1/32", "192.0.2.10/32"])
+        self.assertNotIn("dummy-providers-key", json.dumps(made["args"]))
+
+
+class KeyInMemory(unittest.TestCase):
+    """The sandbox's launcher fills the providers' key from Modal's secret into a copy of the worker's config."""
+
+    def fill(self, config: str, env: dict) -> subprocess.CompletedProcess:
+        script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
+        code = script.split("python3 -I -c '", 1)[1].split("'", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "worker.json"
+            path.write_text(config)
+            return subprocess.run([sys.executable, "-I", "-c", code, box_modal.KEY_ENV, str(path), gpu.KEY_PLACE],
+                                  capture_output=True, text=True, env={**env, "PATH": os.environ["PATH"]}, timeout=60)
+
+    def test_the_key_is_filled_from_the_secret_and_refused_without_it(self):
+        config = json.dumps({"headers": {"x-buildbuddy-api-key": gpu.KEY_PLACE}})
+        done = self.fill(config, {box_modal.KEY_ENV: "dummy-providers-key-999"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {"headers": {"x-buildbuddy-api-key": "dummy-providers-key-999"}})
+        self.assertNotEqual(self.fill(config, {}).returncode, 0)
+        #: a config with no place for it is copied as it is
+        self.assertEqual(self.fill('{"stores": []}', {}).stdout, '{"stores": []}')
+        script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
+        self.assertIn(f"/opt/fsla-box/nativelink {box_modal.CONFIG}", script)
+        self.assertTrue(box_modal.CONFIG.startswith("/dev/shm/"))
 
 
 class End(unittest.TestCase):
@@ -330,9 +368,12 @@ class Worker(_Modal):
         #: the Volume is bounded by its provider's sweep, never by NativeLink
         self.assertEqual(middle["fast"]["filesystem"]["eviction_policy"], {"max_bytes": 0})
         self.assertEqual(middle["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
-        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"], [{"address": "grpc://127.0.0.1:50361"}])
-        #: a blob it lacks costs a round trip to the desk: many in flight, over several connections
-        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["connections_per_endpoint"], gpu.TUNNEL_CONNECTIONS)
+        grpc = stores["ROUTER_CAS"]["grpc"]
+        self.assertEqual(grpc["endpoints"][0], {"address": "grpc://127.0.0.1:50361"})
+        #: a blob it lacks costs a round trip to the desk: many in flight, over several connections, each tunnel its own
+        #: TCP flow
+        self.assertEqual(len(grpc["endpoints"]), gpu.TUNNELS)
+        self.assertGreaterEqual(len(grpc["endpoints"]) * grpc["connections_per_endpoint"], gpu.TUNNEL_CONNECTIONS)
         #: a box with no Volume reads its disk, then the router
         plain = {s["name"]: s for s in gpu.worker_config(entry)["stores"]}
         self.assertEqual(plain["BOX_CAS"]["fast_slow"]["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
@@ -358,7 +399,7 @@ class Lifecycle(_Modal):
             return mock.Mock(returncode=0, stdout=out, stderr="")
 
         for target, name, value in ((gpu, "ssh", ssh), (gpu, "reach", lambda *a, **k: True),
-                                    (gpu, "open_tunnel", lambda *a, **k: os.getpid()),
+                                    (gpu, "open_tunnel", lambda *a, **k: [os.getpid()]),
                                     (router, "ensure", lambda *a, **k: None),
                                     (box_modal, "arm_watchdog", lambda *a, **k: 1),
                                     (gpu, "_arm_minder", lambda *a, **k: 1),

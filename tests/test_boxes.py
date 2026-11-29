@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -295,7 +297,9 @@ class Configs(_Box):
                   for s in router.nativelink_config(router.settings())["servers"]}
         self.assertIn("worker_api", served[f"127.0.0.1:{port}"])
         stores = {s["name"]: s for s in out["stores"]}
-        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"], [{"address": f"grpc://127.0.0.1:{port}"}])
+        #: one endpoint a tunnel, the worker API's port first
+        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"][0], {"address": f"grpc://127.0.0.1:{port}"})
+        self.assertEqual(len(stores["ROUTER_CAS"]["grpc"]["endpoints"]), gpu.TUNNELS)
         self.assertEqual(stores["BOX_CAS"]["fast_slow"]["slow"], {"ref_store": {"name": "ROUTER_CAS"}})
         self.assertTrue(stores["BOX_CAS"]["fast_slow"]["fast"]["filesystem"]["content_path"].startswith(gpu.BOX_ROOT))
         worker = out["workers"][0]["local"]
@@ -309,6 +313,90 @@ class Configs(_Box):
         self.assertEqual(props["gpu-identity"], {"values": [IDENT]})
         self.assertEqual(props["gpu_arch"], {"values": ["sm_90a"]})
         self.assertEqual(props["gpu_exclusive"], {"values": ["granted"]})
+
+    def test_the_worker_reads_buildbuddy_last_read_only_and_never_copies_it_to_the_router(self):
+        key = self.root / "providers.key"
+        key.write_text("dummy-providers-key-777")
+        key.chmod(0o600)
+        bb = {"buildbuddy": {"key_file": str(key), "providers_key_file": str(key)}}
+        self.host(executors=[{"buildbuddy": {"key_file": str(key)}, "platforms": ["host"]},
+                             {"nebius": self.settings(), "platforms": ["h100", "h100_exclusive"]}],
+                  cache=[{"path": str(self.root / "tier"), "size_gb": 4}, bb])
+        entry = gpu.provider_entry(router.settings())
+        stores = {s["name"]: s for s in gpu.worker_config(entry)["stores"]}
+        last = stores["BOX_CAS"]["fast_slow"]["slow"]["fast_slow"]
+        #: the router's copy first, then BuildBuddy; what is read there streams past the router (update-only), and no
+        #: output is written to BuildBuddy (read-only)
+        self.assertEqual(last, {"fast": {"ref_store": {"name": "ROUTER_CAS"}}, "fast_direction": "update",
+                                "slow": {"ref_store": {"name": "BUILDBUDDY_CAS"}}, "slow_direction": "read_only"})
+        direct = stores["BUILDBUDDY_CAS"]["grpc"]
+        self.assertEqual(direct["endpoints"], [{"address": router.BUILDBUDDY, "tls_config": {"use_native_roots": True}}])
+        #: the key's place holds its file's path, never the key
+        self.assertEqual(direct["headers"], {router.HEADER: f"@@KEY:{key}@@"})
+        self.assertNotIn("dummy-providers-key", json.dumps(stores))
+        #: a router of no BuildBuddy tier: the worker reads the router alone
+        self.host()
+        plain = {s["name"]: s for s in gpu.worker_config(gpu.provider_entry(router.settings()))["stores"]}
+        self.assertNotIn("BUILDBUDDY_CAS", plain)
+
+    def test_the_providers_key_reaches_the_box_s_memory_alone(self):
+        key = self.root / "providers.key"
+        key.write_text("dummy-providers-key-777\n")
+        key.chmod(0o600)
+        bb = {"buildbuddy": {"key_file": str(key), "providers_key_file": str(key)}}
+        self.host(executors=[{"buildbuddy": {"key_file": str(key)}, "platforms": ["host"]},
+                             {"nebius": self.settings(), "platforms": ["h100", "h100_exclusive"]}],
+                  cache=[{"path": str(self.root / "tier"), "size_gb": 4}, bb])
+        entry = gpu.provider_entry(router.settings())
+        seen = []
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(gpu, "ssh", side_effect=lambda *a, **k: seen.append((a[2], k["stdin"])) or done):
+            gpu._worker_up({"ssh_key": "/k"}, "203.0.113.7", entry)
+            gpu._worker_up({"ssh_key": "/k"}, "203.0.113.7", entry, mock.Mock(key_env="KEY_VAR", volume=None,
+                                                                                 worker=boxes.WORKER))
+        (command, stdin), (theirs, their_stdin) = seen
+        #: filled here, written only into the box's tmpfs (refused without one), the worker's path a link to it
+        self.assertIn('"dummy-providers-key-777"', stdin)
+        self.assertIn("stat -f -c %T /run/fsla-box", command)
+        self.assertIn(f"cat > {gpu.BOX_MEMORY_CONFIG}", command)
+        self.assertIn(f"ln -sfn {gpu.BOX_MEMORY_CONFIG} {gpu.BOX_CONFIG}", command)
+        self.assertNotIn(f"cat > {gpu.BOX_CONFIG}", command)
+        self.assertNotIn("dummy-providers-key", command)
+        #: a box holding the key itself (Modal's secret) gets the config with the place for it alone
+        self.assertNotIn("dummy-providers-key", their_stdin)
+        self.assertIn(json.dumps(gpu.KEY_PLACE), their_stdin)
+        self.assertNotIn(str(key), their_stdin)
+
+    def test_each_tunnel_is_an_ssh_of_its_own(self):
+        entry = gpu.provider_entry(router.settings())
+        ports = gpu.tunnel_ports(entry)
+        self.assertEqual((ports[0], len(ports), len(set(ports))), (entry["worker_port"], gpu.TUNNELS, gpu.TUNNELS))
+        argv = gpu.tunnel_argv({"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], ports[1])
+        self.assertIn(f"{ports[1]}:127.0.0.1:{entry['worker_port']}", argv)
+        stores = {s["name"]: s for s in gpu.worker_config(entry)["stores"]}
+        self.assertEqual([e["address"] for e in stores["ROUTER_CAS"]["grpc"]["endpoints"]],
+                         [f"grpc://127.0.0.1:{p}" for p in ports])
+
+    def test_the_buildbuddy_count_is_what_neither_the_router_nor_a_volume_held(self):
+        root, vol, started = self.root / "box", self.root / "vol", self.root / "started"
+        for d in (root / "cas" / "d2", vol / "cas" / "d2", self.root / "tier" / "cas" / "d2"):
+            d.mkdir(parents=True)
+        started.touch()
+        then = started.stat().st_mtime
+        old = then - 3600
+        #: on the box since the worker started: A (the router has it), B (the Volume had it), C (BuildBuddy's alone);
+        #: D on the box from before
+        for name, size in (("aaaa-10-3", 10), ("bbbb-20-3", 20), ("cccc-30-3", 30), ("dddd-40-3", 40)):
+            (root / "cas" / "d2" / name).write_bytes(b"x" * size)
+        os.utime(root / "cas" / "d2" / "dddd-40-3", (old, old))
+        (vol / "cas" / "d2" / "bbbb-20-1").write_bytes(b"x" * 20)
+        os.utime(vol / "cas" / "d2" / "bbbb-20-1", (old, old))
+        (self.root / "tier" / "cas" / "d2" / "aaaa-10-9").write_bytes(b"x" * 10)
+        here = subprocess.run([sys.executable, "-I", "-", str(root), str(vol), str(started)], input=gpu._EGRESS,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(here.stdout), {"aaaa-10": 10, "cccc-30": 30})
+        with mock.patch.object(gpu, "ssh", return_value=mock.Mock(returncode=0, stdout=here.stdout, stderr="")):
+            self.assertEqual(gpu.buildbuddy_egress({}, "203.0.113.7"), {"blobs": 1, "bytes": 30})
 
     def test_the_tunnel_forwards_the_provider_s_server_to_the_box_s_loopback(self):
         argv = gpu.tunnel_argv({"ssh_key": "/k"}, "203.0.113.7", 50161)
@@ -417,7 +505,8 @@ class Registration(_Box):
         key.chmod(0o600)
         bb = {"buildbuddy": {"key_file": str(key)}}
         self.host(executors=[{**bb, "platforms": ["host"]}, {"nebius": self.settings(), "platforms": ["h100"]}],
-                  cache=[{"path": str(self.root / "tier"), "size_gb": 4}, bb])
+                  cache=[{"path": str(self.root / "tier"), "size_gb": 4},
+                         {"buildbuddy": {"key_file": str(key), "providers_key_file": str(key)}}])
         self.assertNotIn(line, platforms.rc_lines(self.root / "platforms"))
 
     def test_up_needs_the_state_running_and_the_tunnel_open(self):
@@ -479,7 +568,7 @@ class Lifecycle(_Box):
         self.provider.return_value = self.fake
         self.reach.return_value = True
         self.ssh.return_value = done
-        self.open_tunnel.return_value = os.getpid()
+        self.open_tunnel.return_value = [os.getpid()]
         self.registered.return_value = True
         self._arm_minder.return_value = 4343
 

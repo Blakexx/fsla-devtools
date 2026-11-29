@@ -2,10 +2,12 @@
 (`settings["python"]`, `python -I box_modal_sdk.py VERB JSON`): this file imports `modal`, which reads its token from
 its own config; nothing in devtools does. Each call prints one JSON object on stdout and nothing else there.
 
-- `create {app, name, image, gpu, cpu, memory_mib, timeout_s, volume, mount, pubkey}` -> `{id, app_id, host, port}`: a
-  Sandbox of the thin image (`image`: the pinned devbox_base by its digest, openssh-server added without upgrading any
-  of its packages, the pinned NativeLink under /opt/fsla-box), the Volume (v2) at `mount`, sshd on an unencrypted port
-  taking `pubkey` for root, its outbound network cut but for its loopback, ended by Modal at `timeout_s`;
+- `create {app, name, image, gpu, cpu, memory_mib, timeout_s, volume, mount, pubkey[, buildbuddy]}` -> `{id, app_id,
+  host, port}`: a Sandbox of the thin image (`image`: the pinned devbox_base by its digest, openssh-server added without
+  upgrading any of its packages, the pinned NativeLink under /opt/fsla-box), the Volume (v2) at `mount`, sshd on an
+  unencrypted port taking `pubkey` for root, its outbound network cut but for its loopback, ended by Modal at
+  `timeout_s`; with `buildbuddy` (`{endpoint, key_file, env}`: the providers' read-only key, the presence rule's last
+  tier) the key file read here into Modal's secret, the sandbox's `env` variable, and the endpoint's addresses let out;
 - `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
   the app's listing of running sandboxes names it -- two independent reads;
 - `terminate {id}` -> `{terminated}`.
@@ -38,15 +40,31 @@ def image(spec: dict):
     )
 
 
+def addresses(endpoint: str) -> set[str]:
+    """The IPv4 addresses of a grpc(s):// endpoint's host, the sandbox's only way out but its loopback."""
+    import socket
+    from urllib.parse import urlsplit
+
+    url = urlsplit(endpoint)
+    return {i[4][0] for i in socket.getaddrinfo(url.hostname, url.port or 443, socket.AF_INET, socket.SOCK_STREAM)}
+
+
 def create(a: dict) -> dict:
     import modal
 
     app = modal.App.lookup(a["app"], create_if_missing=True)
     volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
+    allowed, secrets = ["127.0.0.1/32"], []
+    if a.get("buildbuddy"):
+        bb = a["buildbuddy"]
+        with open(bb["key_file"]) as f:
+            secrets.append(modal.Secret.from_dict({bb["env"]: f.read().strip()}))
+        allowed += sorted({f"{ip}/32" for ip in addresses(bb["endpoint"])})
     sb = modal.Sandbox.create(
         "bash", "-c", BOOT, "boot", a["pubkey"], app=app, name=a["name"], image=image(a["image"]), gpu=a["gpu"] or None,
         cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume},
-        unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=["127.0.0.1/32"])
+        unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=allowed, secrets=secrets)
+    del secrets
     tunnel = sb.tunnels()[SSH_PORT]
     return {"id": sb.object_id, "app_id": app.app_id, "host": tunnel.unencrypted_host, "port": tunnel.unencrypted_port}
 

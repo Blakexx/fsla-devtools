@@ -27,12 +27,20 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
   work, its properties `host.remote_exec_properties`) and a GPU platform the entry serves as a BuildBuddy pool; with
   no BuildBuddy entry the router refuses such an action, naming its properties;
 - each provider entry's (`PROVIDERS`: modal, nebius) simple scheduler, whose workers are that provider's boxes: each dials
-  the router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnel the box's
-  provider opens), its worker API and the router's own copy as its CAS and AC, never written through to BuildBuddy. Its
-  route takes the actions of the platforms the entry serves, by the properties the router gives such a platform
+  the router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnels the box's
+  provider opens), its worker API and the router's own copy as its CAS and AC (THE PRESENCE RULE, below). Its route
+  takes the actions of the platforms the entry serves, by the properties the router gives such a platform
   (`routing_properties`, written into its `exec_properties` by `fsla_devtools.graph.platforms`): its architecture
   (`gpu_arch`: sm_90a) and each capability it grants, with the platform's own exec properties but its consumable
   one (`gpu_slots`, `SLOTS`); a box's worker declares the same (`worker_properties`).
+
+THE PRESENCE RULE (Blake, 2026-11-29; the lab: fsla-scratch workflows/c7074ef4/cold-inputs-progress.md): what the router
+reports present -- its CAS's FindMissingBlobs, whose BuildBuddy tier alone answers it (NativeLink's fast_slow never asks
+the fast tier beside a writable slow one) -- every executor it dispatches to reaches. So with the BuildBuddy tier a box
+reads, after the router's copy, BuildBuddy itself (read-only, on the tier's `providers_key_file`: `direct`, written into
+the box's worker by fsla_devtools.graph.gpu); and a box's outputs are written through to BuildBuddy
+(`PROVIDER_CAS`), since a BuildBuddy action reading one would find it neither there nor in Bazel's hands (built
+without the bytes, Bazel rewinds the box's action without end). A box's read never reaches BuildBuddy through the router.
 """
 from __future__ import annotations
 
@@ -67,6 +75,8 @@ PROVIDERS = ("modal", "nebius")
 KINDS = ("buildbuddy", *PROVIDERS)
 #: BuildBuddy's settings: the required keys, then the optional ones (a provider's are its own: `_provider_invalid`)
 SETTINGS = {"buildbuddy": (("key_file",), ("endpoint",))}
+#: the BuildBuddy cache tier's: its key, and the providers' read-only one (THE PRESENCE RULE, below)
+TIER_SETTINGS = {"buildbuddy": (("key_file",), ("endpoint", "providers_key_file"))}
 #: Bazel's own host platform as an executor's `platforms` names it: every action that needs no GPU
 HOST_PLATFORM = "host"
 #: THE ROUTING PROPERTIES a provider's platform carries (`routing_properties`): its architecture by this key, each grant
@@ -89,8 +99,15 @@ WORKER_PORT_OFFSET = 10
 #: the router's own copy of the CAS (its local tiers) and its AC's local tier, served to a provider's boxes
 LOCAL_CAS = "LOCAL_CAS"
 LOCAL_AC = "LOCAL_AC"
+#: what a provider's boxes read and write under THE PRESENCE RULE with the BuildBuddy tier: reads the router's copy
+#: alone, writes it and BuildBuddy (`nativelink_config`)
+PROVIDER_CAS = "PROVIDER_CAS"
 #: the named schedulers (the fork's platform_router takes named top-level children)
 ROUTER = "ROUTER"
+#: how long a child scheduler may take to answer the platform router (the fork's `child_timeout_s`, 1.9.0-fsla.2): past
+#: it an unreachable BuildBuddy is skipped at the router's start (else NativeLink never listens: its capabilities wait
+#: for every child) and an action for it refused UNAVAILABLE, which Bazel retries, then runs here (`FALLBACK`)
+CHILD_TIMEOUT_SECS = 10
 BUILDBUDDY_SCHEDULER = "BUILDBUDDY"
 #: the AC's local tier, on the slowest filesystem tier, in GiB (an action result is a few hundred bytes)
 AC_GB = 1
@@ -110,8 +127,8 @@ _HEADER_VALUE = re.compile(rf"({re.escape(HEADER)}[\"']?\s*[:=]\s*[\[\"']*)[^\s\
 # -- the schema ------------------------------------------------------------------------------------------------------
 
 
-def _kind_invalid(kind: str, value: Any) -> str | None:
-    required, optional = SETTINGS[kind]
+def _kind_invalid(kind: str, value: Any, settings: dict = SETTINGS) -> str | None:
+    required, optional = settings[kind]
     if not isinstance(value, dict):
         return f"{kind} is an object of its settings, got {value!r}"
     missing, unknown = [k for k in required if k not in value], sorted(set(value) - set(required + optional))
@@ -163,7 +180,7 @@ def invalid(value: Any) -> str | None:
         if isinstance(tier, dict) and sorted(tier) == ["buildbuddy"]:
             if i != len(cache) - 1:
                 return "the BuildBuddy tier is the last, the slowest"
-            why = _kind_invalid("buildbuddy", tier["buildbuddy"])
+            why = _kind_invalid("buildbuddy", tier["buildbuddy"], TIER_SETTINGS)
             if why:
                 return f"cache tier {i}: {why}"
         elif isinstance(tier, dict) and sorted(tier) == ["path", "size_gb"]:
@@ -212,6 +229,10 @@ def invalid(value: Any) -> str | None:
     if kinds.count("buildbuddy") > 1:
         return f"executors name {kinds.count('buildbuddy')} BuildBuddy entries: one, the routes' default, serves its " \
                "platforms"
+    if "buildbuddy" in cache[-1] and any(k in PROVIDERS for k in kinds) \
+            and "providers_key_file" not in cache[-1]["buildbuddy"]:
+        return "the BuildBuddy tier serves a router with box providers, so it names providers_key_file: a read-only " \
+               "BuildBuddy key the providers' workers read what only BuildBuddy holds with (README.md#the-presence-rule)"
     if port + WORKER_PORT_OFFSET + sum(k in PROVIDERS for k in kinds) > 65536:
         return f"port {port} leaves no room for the providers' worker APIs (port + {WORKER_PORT_OFFSET} + index)"
     return None
@@ -220,7 +241,7 @@ def invalid(value: Any) -> str | None:
 def expanded(value: dict) -> dict:
     """A valid router value with its paths and key files' `~` expanded, its port and executors filled in."""
     def kind(entry: dict) -> dict:
-        return {k: (str(Path(v).expanduser()) if k == "key_file" else v) for k, v in entry.items()}
+        return {k: (str(Path(v).expanduser()) if k.endswith("key_file") else v) for k, v in entry.items()}
 
     cache = [{"buildbuddy": kind(t["buildbuddy"])} if "buildbuddy" in t
              else {"path": str(Path(t["path"]).expanduser()), "size_gb": t["size_gb"]} for t in value["cache"]]
@@ -338,7 +359,7 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
                                  f"{ {k: props[k] for k in counts} }")
             served.append({"name": name, "properties": props})
         out.append({"kind": kind, "settings": e[kind], "platforms": served, "scheduler": f"{kind.upper()}_{index}",
-                    "worker_port": router["port"] + WORKER_PORT_OFFSET + index})
+                    "worker_port": router["port"] + WORKER_PORT_OFFSET + index, "buildbuddy": direct(router)})
     every = [(e["scheduler"], p["name"], p["properties"]) for e in out for p in e["platforms"]]
     #: a platform no provider serves is the default's (a BuildBuddy pool), with its routing properties too: no route
     #: may take its actions either
@@ -352,6 +373,14 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
                                  f"properties {_match(props)} are all {other!r}'s; give one an exec property the other "
                                  "lacks")
     return out
+
+
+def direct(router: dict) -> dict | None:
+    """THE PRESENCE RULE's last tier for a provider's workers: BuildBuddy itself, read-only, `{"endpoint", "key_file"}`
+    (the tier's `providers_key_file`), where the router's cache has the BuildBuddy tier; else None."""
+    bb = tier(router)
+    return {"endpoint": bb.get("endpoint", BUILDBUDDY), "key_file": bb["providers_key_file"]} \
+        if bb and "providers_key_file" in bb else None
 
 
 def routes(router: dict) -> list[dict]:
@@ -382,10 +411,25 @@ def uploads() -> bool:
     return config.machine("host.remote_upload") and not (router and tier(router))
 
 
+#: NO LOCK-IN (Blake, 2026-11-29): under a router of executors an action whose remote execution fails (BuildBuddy out,
+#: the router down) runs on this machine instead, its output then in the router's own copy for the providers -- while no
+#: box's platform is registered: Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 platform's
+#: test on this machine's card, its result under the H100's key), and refusing local execution to that platform
+#: (`--allowed_strategies_by_exec_platform`) crashes it ("A remote local fallback strategy must be set"; the lab,
+#: fsla-scratch workflows/c7074ef4/cold-inputs-progress.md)
+FALLBACK = "--remote_local_fallback"
+
+
 def rc_lines() -> list[str]:
-    """The machine rc's lines for the router's cache (the executor's are the front door's, `executor`)."""
+    """The machine rc's lines for the router's cache, and the local fallback where it serves executors and no box's
+    platform is registered (`FALLBACK`; the executor's own lines are the front door's, `executor`)."""
+    from fsla_devtools.graph import gpu
+
     router = settings()
-    return [f"common --remote_cache={endpoint(router)}"] if router else []
+    if not router:
+        return []
+    fallback = router["executors"] and not gpu.up_platforms()
+    return [f"common --remote_cache={endpoint(router)}", *([f"build {FALLBACK}"] if fallback else [])]
 
 
 # -- NativeLink's config ---------------------------------------------------------------------------------------------
@@ -411,8 +455,9 @@ def nativelink_config(router: dict) -> dict:
     BuildBuddy entry's grpc scheduler, forwarding Bazel's key header (`forward_headers`), where there is one; each
     provider a simple scheduler (its properties exact, its resources minimum) and its boxes' server on 127.0.0.1: the
     worker API, and the router's own copy as their CAS and AC (`LOCAL_CAS`, `LOCAL_AC`), so a box reads the inputs
-    Bazel uploaded and writes its outputs and results here, none of it written through to BuildBuddy; Bazel reads them
-    from the CAS and AC, whose fast tiers they are."""
+    Bazel uploaded and writes its outputs and results here; with the BuildBuddy tier its outputs written through to
+    BuildBuddy too (`PROVIDER_CAS`, THE PRESENCE RULE), its reads still the router's copy alone; Bazel reads them from
+    the CAS and AC, whose fast tiers they are."""
     local = [t for t in router["cache"] if "path" in t]
     stores: list[dict] = []
     for i, t in enumerate(local):
@@ -441,6 +486,14 @@ def nativelink_config(router: dict) -> dict:
         stores.append({"name": "AC", "fast_slow": {"fast": {"ref_store": {"name": LOCAL_AC}}, "slow": {
             "completeness_checking": {"backend": {"ref_store": {"name": "BB_AC"}},
                                       "cas_store": {"ref_store": {"name": "CAS"}}}}}})
+        #: THE PRESENCE RULE's other direction: a box's output is written through to BuildBuddy, so a BuildBuddy action
+        #: reading it finds it (Bazel, building without the bytes, cannot upload what it never downloaded: it rewinds
+        #: the box's action without end); a box's read stays on the router's copy (BuildBuddy behind an update-only
+        #: tier over nothing is never read), and presence is BuildBuddy's, which the boxes read directly
+        stores.append({"name": PROVIDER_CAS, "fast_slow": {
+            "fast": {"ref_store": {"name": LOCAL_CAS}},
+            "slow": {"fast_slow": {"fast": {"ref_store": {"name": "BB_CAS"}}, "fast_direction": "update",
+                                   "slow": {"noop": {}}}}}})
     else:
         stores.append({"name": "CAS", "ref_store": {"name": LOCAL_CAS}})
         stores.append({"name": "AC", "ref_store": {"name": LOCAL_AC}})
@@ -454,10 +507,12 @@ def nativelink_config(router: dict) -> dict:
     if router["executors"]:
         bb, boxes = buildbuddy(router), providers(router)
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
-            "routes": routes(router), **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {})}}]
+            "routes": routes(router), **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
+            "child_timeout_s": CHILD_TIMEOUT_SECS}}]
         if bb:
             out["schedulers"].append({"name": BUILDBUDDY_SCHEDULER, "grpc": {
                 "endpoint": _endpoint(bb.get("endpoint", BUILDBUDDY)), "forward_headers": [HEADER]}})
+        box_cas = PROVIDER_CAS if tier(router) else LOCAL_CAS
         for box in boxes:
             keys = {k for p in box["platforms"] for k in p["properties"]}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
@@ -465,9 +520,9 @@ def nativelink_config(router: dict) -> dict:
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
                             "services": {"worker_api": {"scheduler": box["scheduler"]},
-                                         "cas": [{"instance_name": "", "cas_store": LOCAL_CAS}],
+                                         "cas": [{"instance_name": "", "cas_store": box_cas}],
                                          "ac": [{"instance_name": "", "ac_store": LOCAL_AC}],
-                                         "bytestream": [{"instance_name": "", "cas_store": LOCAL_CAS}],
+                                         "bytestream": [{"instance_name": "", "cas_store": box_cas}],
                                          "capabilities": [{"instance_name": ""}]}})
         services["execution"] = [{"instance_name": "", "cas_store": "CAS", "scheduler": ROUTER}]
         services["capabilities"] = [{"instance_name": "", "remote_execution": {"scheduler": ROUTER}}]
@@ -480,6 +535,8 @@ def key_files(router: dict, boxes: bool = True) -> list[tuple[str, str]]:
     reads and the router never does) only with `boxes`."""
     out = [(f"cache tier {i} (buildbuddy)", t["buildbuddy"]["key_file"]) for i, t in enumerate(router["cache"])
            if "buildbuddy" in t]
+    out += [(f"cache tier {i} (buildbuddy, the providers' read-only key)", t["buildbuddy"]["providers_key_file"])
+            for i, t in enumerate(router["cache"]) if boxes and "providers_key_file" in t.get("buildbuddy", {})]
     for i, e in enumerate(router["executors"]):
         kind = kind_of(e)
         if boxes or kind not in PROVIDERS:

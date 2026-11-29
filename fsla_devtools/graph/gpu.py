@@ -71,6 +71,12 @@ BOX_HEALTH = 50081
 #: its fetches are many in flight at once over several connections, not one (measured on Modal, 2026-11-29: one
 #: connection fetched 36 blobs a second)
 TUNNEL_CONNECTIONS = 16
+#: THE TUNNELS: ssh connections, each its own TCP flow (one flow carried ~10 MB/s at Modal's 77 ms, the channels of one
+#: connection sharing it; 16 connections 18 MB/s, and the line ~50 MB/s to a near edge: fsla-scratch workflows/c7074ef4/
+#: cold-inputs-progress.md, 2026-11-29); the first forwards the worker API's port, each other its own port on the box
+TUNNELS = 16
+#: the box's loopback ports of the tunnels past the first: this plus the tunnel's index
+TUNNEL_PORT_BASE = 51100
 #: an action's longest run on the box, seconds (NativeLink's default is 20 minutes)
 ACTION_SECS = 3600
 GIB = 1024**3
@@ -96,18 +102,31 @@ def grants_of(names: list[str]) -> set[str]:
     return {g for p in config.machine("host.gpu_platforms") or [] if p["name"] in names for g in p.get("grants", [])}
 
 
+def tunnel_ports(provider: dict) -> list[int]:
+    """The box's loopback ports the tunnels forward to the provider's server, the worker API's first."""
+    return [provider["worker_port"], *(TUNNEL_PORT_BASE + i for i in range(1, TUNNELS))]
+
+
 def worker_config(provider: dict, volume: str | None = None) -> dict:
     """NativeLink's config on the box, from the router's contract: its CAS a filesystem store over the router's copy
-    (the provider's server, through the tunnel) -- with a `volume` (a filesystem that outlives the box), a filesystem
-    store there between the two, evicting nothing itself (its provider bounds it) --, its action results written to the
-    router's AC there, the worker on that server's worker API with `router.worker_properties`, each action through
-    `fsla-box-action`."""
+    (the provider's server, through the tunnels) -- with a `volume` (a filesystem that outlives the box), a filesystem
+    store there between the two, evicting nothing itself (its provider bounds it) --, and under THE PRESENCE RULE
+    (`router.direct`) BuildBuddy itself last, read-only, on the providers' key (its place, `router._key`, filled at the
+    worker's start into memory alone: `_worker_up`), what it reads there never copied to the router; its outputs and
+    action results written to the router's copy and AC, the worker on that server's worker API with
+    `router.worker_properties`, each action through `fsla-box-action`."""
     from fsla_devtools.graph import router
 
     desk = f"grpc://127.0.0.1:{provider['worker_port']}"
-    grpc = {"instance_name": "", "endpoints": [{"address": desk}], "connections_per_endpoint": TUNNEL_CONNECTIONS}
+    #: one endpoint a tunnel (`tunnel_ports`): each its own TCP flow, which one ssh connection's channels share
+    grpc = {"instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{port}"} for port in tunnel_ports(provider)],
+            "connections_per_endpoint": max(1, TUNNEL_CONNECTIONS // TUNNELS)}
     names = [p["name"] for p in provider["platforms"]]
     slow: dict = {"ref_store": {"name": "ROUTER_CAS"}}
+    direct = provider.get("buildbuddy")
+    if direct:
+        slow = {"fast_slow": {"fast": {"ref_store": {"name": "ROUTER_CAS"}}, "fast_direction": "update",
+                              "slow": {"ref_store": {"name": "BUILDBUDDY_CAS"}}, "slow_direction": "read_only"}}
     if volume:
         slow = {"fast_slow": {"fast": {"filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
                                                       "eviction_policy": {"max_bytes": 0}}},
@@ -116,6 +135,10 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
         "stores": [
             {"name": "ROUTER_CAS", "grpc": {**grpc, "store_type": "cas"}},
             {"name": "ROUTER_AC", "grpc": {**grpc, "store_type": "ac"}},
+            *([{"name": "BUILDBUDDY_CAS", "grpc": {
+                "instance_name": "", "endpoints": [router._endpoint(direct["endpoint"])], "store_type": "cas",
+                "connections_per_endpoint": TUNNEL_CONNECTIONS,
+                "headers": {router.HEADER: router._key(direct["key_file"])}}}] if direct else []),
             {"name": "BOX_CAS", "fast_slow": {
                 "fast": {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
                                         "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}},
@@ -408,35 +431,45 @@ def reach(settings: dict, address: str, tries: int = 40) -> bool:
     return False
 
 
-def tunnel_argv(settings: dict, address: str, worker_port: int) -> list[str]:
-    """The tunnel: the provider's server on the router (its worker API, CAS and AC), at the same port on the box's
-    loopback."""
+def tunnel_argv(settings: dict, address: str, worker_port: int, box_port: int | None = None) -> list[str]:
+    """A tunnel: the provider's server on the router (its worker API, CAS and AC), at `box_port` (by default the same
+    port) on the box's loopback."""
     host, port = _host_port(address)
     return ["ssh", "-i", settings["ssh_key"], *port, *SSH_OPTIONS, "-N", "-o", "ExitOnForwardFailure=yes",
-            "-R", f"{worker_port}:127.0.0.1:{worker_port}", f"root@{host}"]
+            "-R", f"{box_port or worker_port}:127.0.0.1:{worker_port}", f"root@{host}"]
 
 
-def open_tunnel(settings: dict, address: str, worker_port: int, kind: str | None = None) -> int:
+def open_tunnel(settings: dict, address: str, entry: dict, kind: str | None = None) -> list[int]:
+    """THE TUNNELS (`tunnel_ports`), each an ssh of its own; their pids, the worker API's first."""
     log = state_path(kind).with_name(f"tunnel-{_kind(kind)}.log")
     log.parent.mkdir(parents=True, exist_ok=True)
+    procs = []
     with open(log, "ab") as out:
-        proc = subprocess.Popen(tunnel_argv(settings, address, worker_port), stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=out, start_new_session=True)
+        for box_port in tunnel_ports(entry):
+            procs.append(subprocess.Popen(tunnel_argv(settings, address, entry["worker_port"], box_port),
+                                          stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True))
     time.sleep(3)
-    if proc.poll() is not None:
-        raise SystemExit(f"the tunnel to {address} closed at once (exit {proc.returncode}); {log}")
-    return proc.pid
+    closed = [p for p in procs if p.poll() is not None]
+    if closed:
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+        raise SystemExit(f"{len(closed)} of the {len(procs)} tunnels to {address} closed at once (exit "
+                         f"{closed[0].returncode}); {log}")
+    return [p.pid for p in procs]
 
 
 def close_tunnel(state: dict) -> None:
-    pid = state.get("tunnel")
-    if _alive(pid):
-        os.kill(pid, signal.SIGTERM)
+    pids = [state.get("tunnel"), *state.get("tunnels", [])]
+    for pid in pids:
+        if _alive(pid):
+            os.kill(pid, signal.SIGTERM)
+    for pid in pids:
         for _ in range(50):
             if not _alive(pid):
                 break
             time.sleep(0.1)
-    state["tunnel"] = None
+    state["tunnel"], state["tunnels"] = None, []
 
 
 # -- the lifecycle ---------------------------------------------------------------------------------------------------
@@ -470,13 +503,103 @@ def _mark(state: dict, phase: str) -> None:
     print(f"gpu: {phase} at {box['phases'][phase]:.0f} s", file=sys.stderr)
 
 
+#: THE PROVIDERS' KEY ON A BOX (Blake, 2026-11-29: in memory alone, never its disk): the filled config in a tmpfs, the
+#: worker's config path a link to it; a provider whose box holds the key itself (`key_env`, Modal's secret) gets the
+#: config with this place for it, filled there
+BOX_MEMORY_CONFIG = "/run/fsla-box/worker.json"
+KEY_PLACE = "@@BUILDBUDDY_KEY@@"
+#: the worker's start, on the box (the BuildBuddy count's epoch: `buildbuddy_egress`)
+STARTED = "/run/fsla-box/worker-started"
+
+
 def _worker_up(settings: dict, address: str, entry: dict, provider: object | None = None) -> None:
-    """The worker's config on the box and the worker restarted on it."""
+    """The worker's config on the box and the worker restarted on it; a config holding the providers' key
+    (`router.direct`) goes to the box's memory, never its disk (`BOX_MEMORY_CONFIG`, `KEY_PLACE`)."""
+    from fsla_devtools.graph import router
+
     text = json.dumps(worker_config(entry, getattr(provider, "volume", None)), indent=1)
-    done = ssh(settings, address, f"mkdir -p /etc/fsla-box && cat > {BOX_CONFIG} && {_commands(provider)['restart']}",
-               120, stdin=text)
+    restart = f"touch {STARTED} && {_commands(provider)['restart']}"
+    if not router._PLACEHOLDER.search(text):
+        command, stdin = f"mkdir -p /etc/fsla-box /run/fsla-box && cat > {BOX_CONFIG} && {restart}", text
+    elif getattr(provider, "key_env", None):
+        command = f"mkdir -p /etc/fsla-box /run/fsla-box && cat > {BOX_CONFIG} && {restart}"
+        stdin = router._PLACEHOLDER.sub(json.dumps(KEY_PLACE), text)
+    else:
+        stdin, _ = router.filled(text)
+        command = (f"mkdir -p /etc/fsla-box /run/fsla-box && [ \"$(stat -f -c %T /run/fsla-box)\" = tmpfs ] || "
+                   "{ echo 'the box has no tmpfs at /run: the key is not written' >&2; exit 9; }; "
+                   f"(umask 077 && cat > {BOX_MEMORY_CONFIG}) && ln -sfn {BOX_MEMORY_CONFIG} {BOX_CONFIG} && {restart}")
+    done = ssh(settings, address, command, 120, stdin=stdin)
+    del stdin
     if done.returncode:
         raise SystemExit(f"the worker did not start on the box: {done.stderr[-600:]}")
+
+
+#: THE BUILDBUDDY COUNT on the box: the blobs its own CAS took since the worker started (`STARTED`) that a Volume did
+#: not hold before it, by name (`<hash>-<size>-<generation>`); the router's copy is subtracted on this machine
+_EGRESS = r"""
+import json, os, sys
+root, volume, started = sys.argv[1], sys.argv[2], os.stat(sys.argv[3]).st_mtime
+def names(top, newer):
+    out = {}
+    for d, _, files in os.walk(top):
+        for f in files:
+            try:
+                st = os.stat(os.path.join(d, f))
+            except OSError:
+                continue
+            if (st.st_mtime >= started) == newer:
+                out[f.rsplit("-", 1)[0]] = st.st_size
+    return out
+taken = names(root + "/cas", True)
+held = names(volume + "/cas", False) if volume != "-" else {}
+print(json.dumps({k: v for k, v in taken.items() if k not in held}))
+"""
+
+
+def router_blobs(routing: dict) -> set[str]:
+    """The names (`<hash>-<size>`) of every blob the router's own copy holds: its tiers on this machine."""
+    out: set[str] = set()
+    for t in routing["cache"]:
+        if "path" in t:
+            with contextlib.suppress(OSError):
+                out.update(n.rsplit("-", 1)[0] for n in os.listdir(Path(t["path"]) / "cas" / "d2"))
+    return out
+
+
+def buildbuddy_egress(settings: dict, address: str, provider: object | None = None) -> dict | None:
+    """THE BUILDBUDDY COUNT (Blake, 2026-11-29: count and log what the providers read from BuildBuddy): what the box's
+    CAS took since its worker started that neither the router's copy nor a Volume held -- read from BuildBuddy
+    directly, its egress -- `{"blobs", "bytes"}`; None where the box does not answer."""
+    from fsla_devtools.graph import router
+
+    volume = getattr(provider, "volume", None) or "-"
+    done = ssh(settings, address, f"python3 -I - {BOX_ROOT} {volume} {STARTED}", 300, stdin=_EGRESS)
+    try:
+        taken = json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    held = router_blobs(router.settings())
+    direct = {k: v for k, v in taken.items() if k not in held}
+    return {"blobs": len(direct), "bytes": sum(direct.values())}
+
+
+def _log_egress(kind: str, settings: dict, state: dict, provider: object) -> None:
+    """The count, printed and appended to `gpu/<kind>-buildbuddy.log` (one JSON line a reading)."""
+    from fsla_devtools.graph import router
+
+    box = state["box"]
+    if state.get("state") != "running" or not box.get("address") or not router.direct(router.settings()):
+        return
+    count = buildbuddy_egress(settings, box["address"], provider)
+    if count is None:
+        print("gpu: the BuildBuddy count: the box did not answer", file=sys.stderr)
+        return
+    print(f"gpu: read from BuildBuddy since the worker started: {count['bytes'] / 1e6:.1f} MB in {count['blobs']} "
+          "blobs", file=sys.stderr)
+    with open(state_path(kind).with_name(f"{_kind(kind)}-buildbuddy.log"), "a") as log:
+        log.write(json.dumps({"t": round(time.time()), "box": box["id"], **count}) + "\n")
+    state["buildbuddy"] = count
 
 
 def registered(settings: dict, address: str, secs: int = 120, provider: object | None = None) -> bool:
@@ -674,6 +797,8 @@ def start(minutes: int | None, kind: str | None = None) -> int:
             _mark(state, "resumed, running")
         else:
             book.refuse(provider.cost(minutes + margin, minutes + margin), **limits)
+            #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
+            provider.direct = entry.get("buildbuddy")
             box = provider.start(settings.get("image"), minutes)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
                      "minutes": minutes, "cold": None,
@@ -707,7 +832,8 @@ def start(minutes: int | None, kind: str | None = None) -> int:
             write_state(state, kind)
             return 3
         router.ensure()
-        state["tunnel"] = open_tunnel(settings, box.address, entry["worker_port"], kind)
+        pids = open_tunnel(settings, box.address, entry, kind)
+        state["tunnel"], state["tunnels"] = pids[0], pids[1:]
         write_state(state, kind)
         _worker_up(settings, box.address, entry, provider)
         if not registered(settings, box.address, provider=provider):
@@ -740,6 +866,7 @@ def stop(kind: str | None = None) -> int:
         if not provider.stops:
             raise SystemExit(f"a {kind} box is not stopped (its provider bills a stopped one, or has none): "
                              f"bazel --gpu --provider {kind} destroy")
+        _log_egress(kind, settings, state, provider)
         close_tunnel(state)
         status = provider.stop(box)
         state["state"], state["box"] = "stopped", box.to_json()
@@ -773,6 +900,7 @@ def destroy(kind: str | None = None) -> int:
     with host.file_lock(LOCK, label="gpu destroy"):
         state = read_state(kind)
         box = _box(state)
+        _log_egress(kind, settings, state, provider)
         _end(settings, provider, box, state)
         close_tunnel(state)
         gone = provider.destroy(box)
@@ -789,7 +917,8 @@ def destroy(kind: str | None = None) -> int:
             **({"image": state["image"]} if state.get("image") else {}),
             **({"end": state["end"]} if state.get("end") else {}),
             **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
-            **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {})})
+            **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {}),
+            **({"buildbuddy": state["buildbuddy"]} if state.get("buildbuddy") else {})})
         print(f"gpu: the book {book.path}: {book.publish(f'{kind} box {box.id}: its session booked')}", file=sys.stderr)
         if not gone:
             state["box"] = box.to_json()
@@ -854,6 +983,7 @@ def status(kind: str | None = None) -> int:
         worker = ssh(settings, seen.address, f"{_commands(provider)['active']}; "
                      f"curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{BOX_HEALTH}/status", 60)
         print(f"gpu: worker {' '.join(worker.stdout.split())}")
+        _log_egress(kind, settings, state, provider)
     book = boxes.book(kind, settings)
     print(f"gpu: the book: ${book.spent():.2f} spent of ${book.read()['ceiling']:.2f}, ${book.month():.2f} this month")
     return 0

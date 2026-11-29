@@ -96,11 +96,13 @@ MACHINE: dict[str, dict[str, Key]] = {
                       "from `router` (README.md#the-router)"),
         "router": Key("router?", None, "the router's tiers and executors under `remote` \"router\" "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"path\", \"size_gb\"}..., "
-                      "{\"buildbuddy\": {\"key_file\"}}], \"executors\": [{\"buildbuddy\": {\"key_file\"}, "
-                      "\"platforms\": [...]}, {\"nebius\": {\"key_file\", ...}, \"platforms\": [...]}], "
+                      "{\"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"executors\": "
+                      "[{\"buildbuddy\": {\"key_file\"}, \"platforms\": [...]}, "
+                      "{\"nebius\": {\"key_file\", ...}, \"platforms\": [...]}], "
                       "\"port\"}: the cache tiers fastest first, BuildBuddy's last; each executor with the execution "
                       "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform: "
-                      "BuildBuddy the default, each provider's platforms to its boxes"),
+                      "BuildBuddy the default, each provider's platforms to its boxes, which read what only BuildBuddy "
+                      "holds with the read-only `providers_key_file` (README.md#the-presence-rule)"),
         "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
                                    "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
                                    "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "

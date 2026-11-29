@@ -80,6 +80,9 @@ class Machine(unittest.TestCase):
         self.direct = self.root / "keys" / "direct.key"
         self.direct.write_text(DIRECT + "\n")
         self.direct.chmod(0o600)
+        self.providers_key = self.root / "keys" / "providers.key"
+        self.providers_key.write_text("dummy-providers-key-555\n")
+        self.providers_key.chmod(0o600)
         patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root / "config")})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -97,7 +100,9 @@ class Machine(unittest.TestCase):
         executors = [{"buildbuddy": {"key_file": str(self.key)}, "platforms": ["host", "a100"]},
                      {"nebius": {**NEBIUS, "key_file": "/n", "disk_gib": 100},
                       "platforms": ["h100"]}]
-        return self.routed(executors=executors) | over
+        cache = [*self.routed()["cache"][:-1], {"buildbuddy": {"key_file": str(self.key),
+                                                               "providers_key_file": str(self.providers_key)}}]
+        return self.routed(executors=executors, cache=cache) | over
 
     def host(self, **keys):
         keys = {"build_cache": str(self.root / "cache"), "tools_dir": str(self.root / "tools"),
@@ -165,6 +170,53 @@ class Schema(Machine):
             router.mode()
 
 
+class Presence(Machine):
+    """THE PRESENCE RULE: what the router reports present a provider's workers reach -- BuildBuddy itself, read-only,
+    on the providers' own key -- so a router of the BuildBuddy tier and box providers names that key."""
+
+    def test_a_buildbuddy_tier_beside_box_providers_names_the_providers_key(self):
+        self.host(gpu_platforms=[H100, POOL])
+        value = self.boxed()
+        self.assertIsNone(router.invalid(value))
+        bare = {**value, "cache": [*value["cache"][:-1], {"buildbuddy": {"key_file": str(self.key)}}]}
+        self.assertIn("providers_key_file", router.invalid(bare))
+        #: a router with no box provider, or none of BuildBuddy's tier, needs none
+        self.assertIsNone(router.invalid(self.routed()))
+        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}],
+                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
+        self.assertIsNone(router.invalid(local))
+        self.assertIn("unknown ['nope']", router.invalid(
+            {**value, "cache": [*value["cache"][:-1], {"buildbuddy": {"key_file": "/k", "nope": "x"}}]}))
+
+    def test_a_box_s_output_is_written_through_to_buildbuddy_and_its_read_stays_on_the_router(self):
+        self.host(gpu_platforms=[H100, POOL])
+        stores = {s["name"]: s for s in router.nativelink_config(router.expanded(self.boxed()))["stores"]}
+        #: reads: the router's copy, then an update-only BuildBuddy over nothing (never read); writes: both
+        self.assertEqual(stores["PROVIDER_CAS"]["fast_slow"], {
+            "fast": {"ref_store": {"name": "LOCAL_CAS"}},
+            "slow": {"fast_slow": {"fast": {"ref_store": {"name": "BB_CAS"}}, "fast_direction": "update",
+                                   "slow": {"noop": {}}}}})
+        #: a router of no BuildBuddy tier serves its boxes its own copy
+        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}], "port": 50051,
+                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
+        cfg = router.nativelink_config(local)
+        self.assertNotIn("PROVIDER_CAS", {s["name"] for s in cfg["stores"]})
+        self.assertEqual(cfg["servers"][1]["services"]["cas"], [{"instance_name": "", "cas_store": "LOCAL_CAS"}])
+
+    def test_a_provider_reads_buildbuddy_directly_on_the_providers_key(self):
+        self.host(gpu_platforms=[H100, POOL])
+        [box] = router.providers(router.expanded(self.boxed()))
+        self.assertEqual(box["buildbuddy"], {"endpoint": router.BUILDBUDDY, "key_file": str(self.providers_key)})
+        local = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}], "port": 50051,
+                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]}
+        self.assertIsNone(router.providers(local)[0]["buildbuddy"])
+        #: the router itself never reads the providers' key: only a box's start does (the check reads its mode)
+        self.assertNotIn(str(self.providers_key), json.dumps(router.nativelink_config(router.expanded(self.boxed()))))
+        self.assertIn(str(self.providers_key), [p for _, p in router.key_files(router.expanded(self.boxed()))])
+        self.assertNotIn(str(self.providers_key),
+                         [p for _, p in router.key_files(router.expanded(self.boxed()), boxes=False)])
+
+
 class NativeLinkConfig(Machine):
     def stores(self, value: dict) -> dict:
         return {s["name"]: s for s in router.nativelink_config(router.expanded(value))["stores"]}
@@ -193,7 +245,7 @@ class NativeLinkConfig(Machine):
         text = json.dumps(cfg)
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
         self.assertEqual(schedulers["ROUTER"], {"name": "ROUTER", "platform_router": {
-            "routes": [], "default_scheduler": "BUILDBUDDY"}})
+            "routes": [], "default_scheduler": "BUILDBUDDY", "child_timeout_s": router.CHILD_TIMEOUT_SECS}})
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["endpoint"]["address"], router.BUILDBUDDY)
         self.assertEqual(cfg["servers"][0]["services"]["execution"][0]["scheduler"], "ROUTER")
@@ -221,7 +273,8 @@ class NativeLinkConfig(Machine):
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
         self.assertEqual(schedulers["ROUTER"]["platform_router"], {"routes": [{"match": {
             "gpu_arch": "sm_90a", "gpu_counters": "granted", "gpu_clock_lock": "granted", "gpu_exclusive": "granted",
-            "Pool": "h100"}, "scheduler": "NEBIUS_0"}], "default_scheduler": "BUILDBUDDY"})
+            "Pool": "h100"}, "scheduler": "NEBIUS_0"}], "default_scheduler": "BUILDBUDDY",
+            "child_timeout_s": router.CHILD_TIMEOUT_SECS})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
             "gpu_exclusive": "exact", "gpu_slots": "minimum",
@@ -229,11 +282,12 @@ class NativeLinkConfig(Machine):
             "action_timeout_s": "ignore"})
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
-        #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's)
+        #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's), the
+        #: CAS's writes through to BuildBuddy under the presence rule
         self.assertEqual(workers["services"], {"worker_api": {"scheduler": "NEBIUS_0"},
-                                               "cas": [{"instance_name": "", "cas_store": "LOCAL_CAS"}],
+                                               "cas": [{"instance_name": "", "cas_store": "PROVIDER_CAS"}],
                                                "ac": [{"instance_name": "", "ac_store": "LOCAL_AC"}],
-                                               "bytestream": [{"instance_name": "", "cas_store": "LOCAL_CAS"}],
+                                               "bytestream": [{"instance_name": "", "cas_store": "PROVIDER_CAS"}],
                                                "capabilities": [{"instance_name": ""}]})
         #: the BuildBuddy pool's platform is no route's: the default takes it
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
@@ -322,6 +376,13 @@ class MachineRc(Machine):
         self.assertIn("build --noremote_upload_local_results", text)
         self.assertRegex(text, r"common --credential_helper=localhost=\S+/credential-helper-[0-9a-f]{12}\n")
         self.assertNotIn(KEY, text)
+        #: no lock-in: an action whose remote execution fails runs here -- but never while a box's platform is
+        #: registered (Bazel would run that platform's action on this machine)
+        self.assertIn(f"build {router.FALLBACK}", text)
+        from fsla_devtools.graph import gpu
+
+        with mock.patch.object(gpu, "up_platforms", return_value={"h100"}):
+            self.assertNotIn(router.FALLBACK, self.rc())
 
     def test_a_cache_only_router_names_no_executor(self):
         self.host(remote="router", router=self.routed(executors=[]))
@@ -329,6 +390,7 @@ class MachineRc(Machine):
         self.assertIn("--remote_cache=grpc://localhost:50051", text)
         self.assertNotIn("--remote_executor", text)
         self.assertNotIn("--credential_helper=localhost", text)
+        self.assertNotIn(router.FALLBACK, text)
 
     def test_the_direct_path_s_key_goes_to_the_helper_for_buildbuddy(self):
         self.host(remote_executor="grpcs://remote.buildbuddy.io", buildbuddy_key_file=str(self.direct))
@@ -420,7 +482,7 @@ class Check(Machine):
 
     def test_an_undeclared_platform_is_named(self):
         nebius = {"nebius": {**NEBIUS, "key_file": str(self.key)}, "platforms": ["h100"]}
-        self.host(remote="router", router=self.routed(executors=[*self.routed()["executors"], nebius]))
+        self.host(remote="router", router=self.boxed(executors=[*self.routed()["executors"], nebius]))
         failing = " | ".join(self.failing())
         self.assertIn("which host.gpu_platforms does not declare", failing)
         self.assertIn("['h100'] this machine does not declare", failing)
@@ -564,7 +626,7 @@ class Lifecycle(Machine):
 
     def test_a_router_with_a_provider_starts_on_its_generated_config(self):
         #: the provider's credentials (/n) are absent: a start needs none of them
-        self.configure(executors=self.boxed()["executors"])
+        self.configure(executors=self.boxed()["executors"], cache=self.boxed()["cache"])
         self.host(**json.loads((self.root / "config" / "host.json").read_text()), gpu_platforms=[H100, POOL])
         self.start()
         seen = json.loads(self.seen.read_text())
