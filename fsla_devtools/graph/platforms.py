@@ -94,8 +94,11 @@ def local(found: list[dict]) -> dict:
 
 
 def remote() -> list[dict]:
-    """The remote GPU platforms registered: `host.gpu_platforms`' entries while `host.remote_executor` is set."""
-    if not config.machine("host.remote_executor"):
+    """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
+    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`)."""
+    from fsla_devtools.graph import router
+
+    if not router.executor():
         return []
     return [{"grants": [], "exec_properties": {}} | entry for entry in config.machine("host.gpu_platforms") or []]
 
@@ -109,12 +112,13 @@ def described(own: dict, remotes: list[dict]) -> str:
     if remotes:
         rest = "; host.gpu_platforms: " + "; ".join(one(p) for p in remotes)
     elif declared:
-        rest = f"; host.gpu_platforms' {declared} entries are not registered while host.remote_executor is null"
+        rest = (f"; host.gpu_platforms' {declared} entries are not registered while no executor is set "
+                "(host.remote_executor, or the router's)")
     else:
         rest = "; host.gpu_platforms names none"
     return (f"This machine's execution platforms: {one(own)} from host.devices{rest}. A remote GPU platform is an entry "
-            "of host.gpu_platforms in the dev config's host.json, registered while host.remote_executor names the "
-            "executor (README.md#gpu-routing)")
+            "of host.gpu_platforms in the dev config's host.json, registered while an executor is set (host.remote_executor, "
+            "or the router's) (README.md#gpu-routing)")
 
 
 def _platform(p: dict) -> str:

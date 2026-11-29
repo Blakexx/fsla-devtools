@@ -60,6 +60,26 @@ class Install(Machine):
         self.assertIn("is not the pin's", str(refused.exception))
         self.assertFalse((self.tools / "tool-1.0" / "tool").exists())
 
+    def test_a_tarball_with_no_folder_of_its_own_unpacks_into_its_pins_folder(self):
+        """NativeLink's release: the binary, its LICENSE and README at the archive's top."""
+        import tarfile
+
+        asset = self.root / "release" / "nativelink-1.9.0-x86_64-unknown-linux-musl.tar.gz"
+        asset.parent.mkdir(exist_ok=True)
+        with tarfile.open(asset, "w:gz") as tf:
+            for name, body, mode in (("nativelink", b"#!/bin/sh\necho nativelink 1.9.0\n", 0o755), ("LICENSE", b"l", 0o644)):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(body), mode
+                tf.addfile(info, io.BytesIO(body))
+        pin = {"version_string": "nativelink 1.9.0", "release_asset": asset.name, "release_url": asset.as_uri(),
+               "asset_sha256": hashlib.sha256(asset.read_bytes()).hexdigest(), "archive_root": "nativelink-1.9.0",
+               "binary_path": "nativelink"}
+        with self.pins(nativelink=pin), redirect_stdout(io.StringIO()):
+            pinned.ensure("nativelink")
+            self.assertEqual(pinned.installed("nativelink"), self.tools / "nativelink-1.9.0" / "nativelink")
+            self.assertEqual(pinned.version("nativelink", str(pinned.installed("nativelink"))), "nativelink 1.9.0")
+        self.assertTrue((self.tools / "nativelink-1.9.0" / "LICENSE").is_file())
+
     def test_ensure_installs_only_what_is_missing_or_another_version(self):
         pin = self.release(b"#!/bin/sh\necho tool 1.0\n")
         with self.pins(tool=pin), redirect_stdout(io.StringIO()) as said:

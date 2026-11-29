@@ -28,7 +28,8 @@ POINTER = "FSLA_DEV_CONFIG"
 @dataclass(frozen=True)
 class Key:
     kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices, properties (an object of
-    #: strings) or gpu_platforms (fsla_devtools.graph.platforms.invalid); a trailing ? admits null
+    #: strings), gpu_platforms (fsla_devtools.graph.platforms.invalid) or router (fsla_devtools.graph.router.invalid);
+    #: a trailing ? admits null
     default: Any
     doc: str
 
@@ -78,18 +79,37 @@ MACHINE: dict[str, dict[str, Key]] = {
         "repo_contents_max_gb": Key("int?", 20, "the bound of the repository cache's `contents/` in GiB: the front door "
                                     "deletes the least recently used extracted repositories no live Bazel server's "
                                     "output base links to until it is under, before a build; null: none"),
-        #: REMOTE EXECUTION (Blake, 2026-11-29): the front door hands the executor to every build (the machine's rc); its
-        #: credentials are the user's own rc's, never a key of this config
+        #: TWO BUILD PATHS (Blake, 2026-11-29): the default, plain local Bazel, and the router, NativeLink on this machine
+        #: (fsla_devtools.graph.router), the one endpoint every command speaks to, which the front door starts, configures
+        #: from `router` and stops. A credential is a key file's path, handed to Bazel by the credential helper
+        #: (fsla_devtools.graph.credentials) and to NativeLink through a pipe: never a value of this config
+        "remote": Key("str", "local", "the build path: \"local\", plain local Bazel (the hermetic sandbox, the disk "
+                      "cache, no account); \"router\", every command through NativeLink on this machine, configured "
+                      "from `router` (README.md#the-router)"),
+        "router": Key("router?", None, "the router's tiers and executors under `remote` \"router\" "
+                      "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"path\", \"size_gb\"}..., "
+                      "{\"buildbuddy\": {\"key_file\"}}], \"executors\": [{\"buildbuddy\": {\"key_file\"}, "
+                      "\"platforms\": [...]}, {\"nebius\": {\"key_file\", \"image\", \"policy\"}, "
+                      "\"platforms\": [...]}], \"port\"}: the cache tiers fastest first, BuildBuddy's last; each "
+                      "executor with the execution platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` "
+                      "name)"),
+        "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
+                                   "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
+                                   "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "
+                                   "by the helper alone. Null: Bazel gets no BuildBuddy key from this config"),
+        #: THE DIRECT EXECUTOR (Blake, 2026-11-29: a stopgap, deleted once the router serves BuildBuddy): the front door
+        #: hands it to every build (the machine's rc); its key is `buildbuddy_key_file`'s, by the credential helper
         "remote_executor": Key("str?", None, "the remote executor every build runs its actions on (`--remote_executor`, "
-                               "a public endpoint, `grpcs://<host>`); an action tagged `local`, `no-remote` or "
-                               "`no-remote-exec` (a test tier, a device test) runs on this machine. Null: every action "
-                               "runs on this machine"),
-        "remote_jobs": Key("int", 80, "the actions in flight under `remote_executor` (`--jobs`): the executor's cores, "
-                           "not this machine's, whose own actions stay within the build's limit"),
+                               "a public endpoint, `grpcs://<host>`), under `remote` \"local\" only; an action tagged "
+                               "`local`, `no-remote` or `no-remote-exec` (a test tier, a device test) runs on this "
+                               "machine. Null: every action runs on this machine"),
+        "remote_jobs": Key("int", 80, "the actions in flight under an executor (`remote_executor`, or the router's) "
+                           "(`--jobs`): the executor's cores, not this machine's, whose own actions stay within the "
+                           "build's limit"),
         "remote_upload": Key("bool", True, "whether a local build uploads its results to the remote cache; "
                              "false: `--noremote_upload_local_results` (the cache is still read, and a remote execution "
                              "still writes its own results), for a cache whose monthly transfer is bounded"),
-        "remote_exec_properties": Key("properties?", None, "the executor's platform under `remote_executor` "
+        "remote_exec_properties": Key("properties?", None, "the executor's platform under an executor "
                                       "(`--remote_default_exec_properties`, one a property), e.g. {\"OSFamily\": \"Linux\", "
                                       "\"container-image\": \"docker://<image>@sha256:<digest>\"}: an image with glibc >= "
                                       "2.28, the pinned host toolchain's floor. Null: the executor's default"),
@@ -184,6 +204,13 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
         if why:
             raise SystemExit(f"{where}: {why} ({key.doc})")
         return value
+    if kind == "router":
+        from fsla_devtools.graph import router  # the router's schema is its own (it reads this module)
+
+        why = router.invalid(value)
+        if why:
+            raise SystemExit(f"{where}: {why} ({key.doc})")
+        return router.expanded(value)
     if not ok[kind]:
         raise SystemExit(f"{where} must be {kind}, got {value!r} ({key.doc})")
     if kind == "paths":

@@ -19,8 +19,8 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
-| `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
@@ -402,7 +402,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
+machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](#gpu-routing), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -749,15 +749,19 @@ no remote cache they change nothing. The rc also writes `build --nobuild_runfile
 target's runfiles manifest and no tree of links; `bazel run` and `bazel test` create the tree for what they run. Never run
 a built program by its `bazel-bin` path (its runfiles tree is not there). `host.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
 remote cache and does not upload its results (remote execution is unaffected), for a cache whose monthly transfer is
-bounded. The remote cache itself, and every credential a remote takes, are the user's own
-rc's: no repository and no key here names them.
+bounded. A key a remote takes reaches Bazel only through the credential helper ([the router](#the-router)): no
+repository, rc or command line holds one.
 
-With `host.remote_executor` set, every build runs its actions on that executor:
+The machine has two build paths (Blake, 2026-11-29), `host.remote`: `"local"` (the default: plain local Bazel, the
+hermetic sandbox and the disk cache, no account) and `"router"`, every command through NativeLink on this machine
+([below](#the-router)). Under `"local"`, `host.remote_executor` is the direct executor, a stopgap deleted once the
+router serves BuildBuddy for every machine; with it set, every build runs its actions on that executor:
 
 | `host` key | default | the machine rc writes |
 |---|---|---|
 | `remote_executor` | null: every action runs on this machine | `--remote_executor=<value>`, a public endpoint (`grpcs://<host>`), and `--spawn_strategy=remote,linux-sandbox,local`: remote first, then the workspace's own hermetic sandbox, then local for an action tagged out of it |
-| `remote_jobs` | 80 | `--jobs`: the actions in flight, the executor's cores; this machine's own actions stay within the build's limit (`--local_resources`) |
+| `remote_jobs` | 80 | `--jobs`: the actions in flight, the executor's cores (the direct one or the router's); this machine's own actions stay within the build's limit (`--local_resources`) |
+| `buildbuddy_key_file` | null: no BuildBuddy key from the config | `--credential_helper=remote.buildbuddy.io=<helper>`: the helper hands Bazel the key file's key (mode 0600) for BuildBuddy, the direct executor and a user rc's BuildBuddy cache, so a user rc's `--remote_header` key line can go |
 | `remote_exec_properties` | null: the executor's default platform | `--remote_default_exec_properties=<key>=<value>`, one a property: the executor's platform, e.g. `{"OSFamily": "Linux", "container-image": "docker://<image>@sha256:<digest>"}` -- an image with glibc >= 2.28, the pinned host toolchain's floor (fsla's dev box base, so a remote action and a local one run on one glibc) |
 
 What runs here under an executor: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the
@@ -768,6 +772,59 @@ repository's `//:device_tests`; a check of the commit and the doc references are
 cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
 on its declared inputs alone, as in the hermetic sandbox: the interpreter's standard library through `python_inputs`, a
 compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote object and a local one are the same bytes.
+
+## <a id="the-router"></a>The router
+
+The router is NativeLink (`pins/nativelink_pin.json`: the official static Linux x86_64 release, by its digest, installed
+under `host.tools_dir` by `fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
+(`fsla_devtools.graph.router`). Under `host.remote` `"router"` the front door, before any command that may reach a
+remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
+
+- **starts it** where it is not running: the pinned release installed if missing, NativeLink's config generated from
+  `host.router` (`router.nativelink_config`), one supervisor a machine (the router's file lock; its state under
+  `host.build_cache`'s `router/`), the start waiting for NativeLink's health (`GET /status`); a config that changed
+  restarts it, and a start is refused, before anything runs, while a tier's directory or a key file is missing;
+- **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it forwards to an
+  executor `--remote_executor` at the same endpoint with `host.remote_jobs`, the remote-first strategies and
+  `host.remote_exec_properties`, as the direct path writes them; under the BuildBuddy tier
+  `--noremote_upload_local_results` whatever `host.remote_upload` says, since every upload is written through to
+  BuildBuddy; the GPU platforms (`host.gpu_platforms`) are registered under its executor as under the direct one;
+- **stops it** under the idle rule: once `host.server_idle_secs` (Bazel's three hours when null) passed since a
+  command last used it and no Bazel server on the machine is alive, so it outlives the last server it served by a
+  poll. `bazel --router status|start|stop` reads (the machine check's rows), starts or stops it by hand.
+
+`host.router` is `{"cache": [...], "executors": [...], "port": 50051}` (`router.invalid` refuses any other shape):
+
+| key | what it is |
+|---|---|
+| `cache` | the tiers, fastest first: `{"path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"buildbuddy": {"key_file"}}` last, BuildBuddy's cache, written through. The slowest local tier also holds the AC's 1 GiB |
+| `executors` | the upstreams the router forwards actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name; none served twice): `{"buildbuddy": {"key_file"}, "platforms": ["host"]}`, `{"nebius": {"key_file", "image", "policy"}, "platforms": ["h100"]}`. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
+| `port` | the router's port on 127.0.0.1 (default 50051) |
+
+**The stores** (the router test, NativeLink v1.9.0): the CAS is the local tiers fastest first, then BuildBuddy's CAS
+written through; the AC a local tier over a completeness check of BuildBuddy's AC (a bare grpc AC store answers no
+size, so it fills no faster tier); the scheduler forwards to the executor with the key header of Bazel's own request.
+**The seam:** NativeLink maps an instance to one scheduler and routes no action between upstreams by its platform, so
+the router serves one executor, BuildBuddy. An executors list of two, or a Nebius entry, is refused (`router.served`)
+until Blake rules how routing is done: an upstream NativeLink patch, a routing proxy of our own, or the boxes as
+BuildBuddy self-hosted pools behind BuildBuddy's scheduler.
+
+**Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
+filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
+(`nativelink /dev/fd/N`): no key is in a file, a command line, NativeLink's environment or the process list, and
+NativeLink's output is scrubbed of every key and header value before `router/nativelink.log` holds it. Bazel's keys
+come from the credential helper (`fsla_devtools.graph.credentials`): the machine rc writes
+`--credential_helper=<host>=<helper>`, a program under `host.build_cache` naming this checkout and the dev config's
+directory, which Bazel runs at a request and which answers with the key file's key for its host -- `localhost` (the
+router's BuildBuddy executor key, which NativeLink forwards on Execute: its grpc scheduler holds no header of its own)
+and BuildBuddy's host (`host.buildbuddy_key_file`, the direct path). The machine check (fsla's `bazel run //:check`,
+`router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
+existence and mode, never its bytes -- an executor past the seam, a platform this machine does not declare, the release.
+
+**The samples** (`samples/dev-config/`): `local/host.json` is the default path, `"remote": "local"`, nothing else to
+set. `router/host.json` is the router: an SSD tier (20 GiB) and the big disk's (100 GiB) before BuildBuddy's; the
+BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform (`host.gpu_platforms`), its key
+file the provider's own config's, which the router refuses until the seam is ruled -- delete it to run today.
 
 ## <a id="gpu-routing"></a>GPU routing: execution platforms
 
@@ -792,7 +849,7 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
 | `local` | `host.devices` | this machine's device: the architecture of its compute capability, `gpu_exclusive` (the GPU lock), backend `local`; no exec properties, which would key every action on it |
-| each entry of `host.gpu_platforms` | the dev config, registered only while `host.remote_executor` names the executor (with none, Bazel would run the test on this machine's device) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}` |
+| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}` |
 | `unmatched_<arch>` | always last | every grant, backend `unmatched`: a test resolved onto one fails its analysis naming its needs, this machine's platforms and the key that adds one (Bazel's own failure names neither) |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)

@@ -95,7 +95,7 @@ class Platforms(_Config):
         self.assertIn("local (sm_86; grants gpu_exclusive) from host.devices", text)
         self.assertIn("host.gpu_platforms names none", text)
         self.host(gpu_platforms=[H100])
-        self.assertIn("1 entries are not registered while host.remote_executor is null",
+        self.assertIn("1 entries are not registered while no executor is set",
                       platforms.described(platforms.local([]), []))
 
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):

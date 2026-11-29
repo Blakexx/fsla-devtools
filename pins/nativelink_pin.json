@@ -1,0 +1,16 @@
+{
+    "name": "nativelink",
+    "role": "the router: the build path that is not the default (host.remote \"router\"), the one endpoint every Bazel command of the machine speaks to on localhost -- its cache tiers on the machine's disks and BuildBuddy's last, its executors forwarded to -- started, configured from the dev config and stopped by the front door (fsla_devtools.graph.router), never by a repository. The official static (musl) Linux x86_64 release, the version the router test ran end to end.",
+    "upstream": "https://github.com/TraceMachina/nativelink",
+    "version": "1.9.0",
+    "version_string": "nativelink 1.9.0",
+    "release_asset": "nativelink-1.9.0-x86_64-unknown-linux-musl.tar.gz",
+    "release_url": "https://github.com/TraceMachina/nativelink/releases/download/v1.9.0/nativelink-1.9.0-x86_64-unknown-linux-musl.tar.gz",
+    "mirror_urls": [
+        "https://api.github.com/repos/TraceMachina/nativelink/releases/assets/784043023"
+    ],
+    "asset_sha256": "8ddf5f4de8c4488e8507c9f7b760a03f67902dbafea7a5bbaaac720e29e0be0f",
+    "why_not_gated_like_ptxas": "the router moves action results and blobs by their digests and forwards actions; it touches neither codegen nor an action's command. Its version is pinned by digest, not ranged, because a router that differs by host is a cache whose behavior differs by host (v1.9.0's own limits shape its config: fsla_devtools.graph.router).",
+    "archive_root": "nativelink-1.9.0",
+    "binary_path": "nativelink"
+}

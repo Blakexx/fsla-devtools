@@ -36,6 +36,12 @@ the cap, the census, a removal that takes the output base with it), which starts
 command first trims the repository cache's downloads unused for `host.downloads_max_age_days`, at most once a day
 (`disk.downloads`); a build first caps the repo contents cache at `host.repo_contents_max_gb` (`disk.contents`).
 
+It runs THE ROUTER (`fsla_devtools.graph.router`) under `host.remote` "router": before a command that may reach a remote,
+NativeLink on this machine, started from the pinned release and configured from `host.router` where it is not running,
+is the command's `--remote_cache` and, where it forwards to an executor, its `--remote_executor`; `bazel --router
+status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
+(`fsla_devtools.graph.credentials`), whose `--credential_helper` lines the machine rc writes.
+
 It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
 [PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
 `host.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
@@ -57,7 +63,7 @@ from pathlib import Path
 
 from fsla_devtools import config, pinned, shell_layer
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, devices, platforms
+from fsla_devtools.graph import build_limit, bundle, credentials, devices, platforms, router
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -96,6 +102,8 @@ def shell_store() -> Path:
 
 #: the commands that read no repository, so no bundle is built before them
 NO_BUNDLES = (None, "shutdown", "clean", "version", "help", "info", "license")
+#: the commands that reach no remote, so the router is not started for them
+ROUTERLESS = (None, "shutdown", "clean", "version", "help", "license", "query")
 
 
 def _write(path: Path, text: str) -> Path:
@@ -122,16 +130,18 @@ REMOTE_STRATEGY = "--spawn_strategy=remote,linux-sandbox,local"
 
 
 def remote() -> list[str]:
-    """The machine rc's remote lines: build without the bytes always, and the executor, its jobs and its platform where
-    the dev config names one (`host.remote_executor`)."""
-    lines = [f"common {flag}" for flag in REMOTE_ALWAYS]
-    executor = config.machine("host.remote_executor")
+    """The machine rc's remote lines: build without the bytes always; under the router its endpoint as the cache
+    (`fsla_devtools.graph.router`); the executor, its jobs and its platform where there is one (the router's, or the
+    direct `host.remote_executor`); and the credential helper for each host the dev config gives a key for
+    (`fsla_devtools.graph.credentials`)."""
+    lines = [f"common {flag}" for flag in REMOTE_ALWAYS] + router.rc_lines()
+    executor = router.executor()
     if executor:
         lines += [f"build {shlex.quote('--remote_executor=' + executor)}",
                   f"build --jobs={config.machine('host.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
         lines += [f"build {shlex.quote(f'--remote_default_exec_properties={key}={value}')}"
                   for key, value in sorted((config.machine("host.remote_exec_properties") or {}).items())]
-    return lines
+    return lines + credentials.rc_lines()
 
 
 def machine_rc() -> Path:
@@ -163,8 +173,9 @@ def machine_rc() -> Path:
         + "".join(f"{line}\n" for line in remote())
         #: a build writes the runfiles' manifests and no tree of links (a run or a test creates the tree it runs)
         + f"build {NO_RUNFILE_LINKS}\n"
-        #: `host.remote_upload` false: a local build reads the remote cache and does not upload its results
-        + ("" if config.machine("host.remote_upload") else "build --noremote_upload_local_results\n"))
+        #: `host.remote_upload` false, or the router's BuildBuddy tier: a local build reads the remote cache and does not
+        #: upload its results
+        + ("" if router.uploads() else "build --noremote_upload_local_results\n"))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own
     # file instead of overwriting the other's mid-run (the write itself is a rename, and skipped when unchanged)
     return _write(cache / f"machine-{hashlib.sha256(text.encode()).hexdigest()[:12]}.bazelrc", text)
@@ -307,7 +318,8 @@ def commit_gate(workspace: Path) -> int:
 
 def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--commit-gate`, the commit hook's run
-    of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--bootstrap
+    of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--router ...`, the
+    router's status, start and stop (`fsla_devtools.graph.router`); `--bootstrap
     ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by the machine's `python3`."""
     if argv[:1] == ["--bootstrap"]:
         return pinned.main(argv[1:])
@@ -315,6 +327,8 @@ def main(argv: list[str], workspace: Path) -> int:
         return commit_gate(workspace)
     if argv[:1] == ["--worktree"]:
         return worktrees.main(argv[1:], workspace)
+    if argv[:1] == ["--router"]:
+        return router.main(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
@@ -338,6 +352,9 @@ def main(argv: list[str], workspace: Path) -> int:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
         #: by its own workspace's front door before this command starts its server
         bundle.first(workspace, rest, bundles(), config.machine("host.bundles_max_gb"))
+    if command not in ROUTERLESS and router.mode() == "router":
+        #: THE ROUTER before the server: NativeLink running on this config, this use touched (its idle rule)
+        router.ensure()
     own = workspace_rc(workspace)
     if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
         raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")

@@ -1,0 +1,26 @@
+{
+  "remote": "router",
+  "router": {
+    "port": 50051,
+    "cache": [
+      {"path": "~/.cache/fsla/nativelink", "size_gb": 20},
+      {"path": "/mnt/wsl/fslacache/nativelink", "size_gb": 100},
+      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}}
+    ],
+    "executors": [
+      {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"]},
+      {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "spot"},
+       "platforms": ["h100"]}
+    ]
+  },
+  "remote_jobs": 80,
+  "remote_exec_properties": {
+    "OSFamily": "Linux",
+    "container-image": "docker://index.docker.io/library/buildpack-deps@sha256:12415f057b11a5d155b7262cfdc9e6cb4127a3cf1f5a447e063e41b9c176b70e"
+  },
+  "gpu_platforms": [
+    {"name": "h100", "arch": "sm_90a", "backend": "executor",
+     "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
+     "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
+  ]
+}
