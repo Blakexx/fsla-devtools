@@ -1062,6 +1062,22 @@ class Owner(Machine):
         self.start()
         self.assertEqual(json.loads((router.state_dir() / "state.json").read_text())["nativelink"], state["nativelink"])
 
+    def test_an_owner_switched_after_the_command_read_the_config_is_the_one_started(self):
+        """T71's hook during the switch to daa5279: a front door read the config naming the old owner, the config moved
+        on before its ensure, and the old owner's start refused the new config. Ensure reads the config as it is."""
+        tree = self.owned()
+        self.configure()
+        router.settings()
+        #: the machine config switched under the command, which read it before (no reload here)
+        doc = json.loads((self.root / "config" / "host.json").read_text())
+        doc["router"]["devtools"] = OWNER
+        (self.root / "config" / "host.json").write_text(json.dumps(doc))
+        self.start()
+        state = json.loads((router.state_dir() / "state.json").read_text())
+        environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
+        self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
+        self.assertIn(f"{router.OWNER_RUN}={OWNER}".encode(), environ)
+
     def test_a_start_in_the_owner_that_would_hand_it_on_again_refuses(self):
         self.owned()
         self.configure(devtools=OWNER)

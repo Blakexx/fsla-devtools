@@ -1394,14 +1394,22 @@ def ensure(router: dict | None = None) -> None:
     does all of it (`bazel --router start` there, on this machine config)."""
     from fsla_devtools.locks import host
 
-    router = router or settings()
+    if router is None:
+        #: THE CONFIG AS IT IS NOW, never as the command found it at its start: a front door reaches here after its
+        #: bundles, and a router owner switched meanwhile would hand the start to the old owner, which the new config
+        #: refuses (2026-11-29, T71's hook during the switch to daa5279)
+        config.reload()
+        router = settings()
     owner = owner_checkout(router)
     if owner is not None:
         if os.environ.get(OWNER_RUN):
-            raise SystemExit(f"the router's owner ({owner}) is not the code it runs ({__file__}): its checkout under "
-                             "the build cache is no fsla-devtools commit's own")
+            asked = os.environ.get(OWNER_RUN)
+            raise SystemExit(f"the router's owner ({owner}) is not the code it runs ({__file__})" + (
+                f": the machine config's owner changed during the command (it was {asked[:12]}): run it again"
+                if asked not in ("1", router.get("devtools")) else
+                ": its checkout under the build cache is no fsla-devtools commit's own"))
         env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-        env.update({"PYTHONPATH": str(owner), config.POINTER: str(config.directory()), OWNER_RUN: "1"})
+        env.update({"PYTHONPATH": str(owner), config.POINTER: str(config.directory()), OWNER_RUN: router["devtools"]})
         done = subprocess.run([sys.executable, "-m", "fsla_devtools.graph.router", "start"], env=env,
                               stdin=subprocess.DEVNULL, cwd=owner)
         if done.returncode:
