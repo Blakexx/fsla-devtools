@@ -146,15 +146,20 @@ def depends_on_module(workspace: Path) -> bool:
 OWN_PINS = "FSLA_GRAPH_OWN_PINS"
 
 
+STATUS = CHECKOUT / "bazel" / "status.sh"
+
+
 def workspace_rc(workspace: Path) -> Path | None:
-    """The workspace's own settings: this checkout as the override of its `fsla_devtools` pin, where it has one and the
-    build is not one by the workspace's own pins (`OWN_PINS`)."""
-    if not depends_on_module(workspace) or os.environ.get(OWN_PINS):
+    """The workspace's own settings, where it depends on this module: the build's stamp, this checkout's `bazel/status.sh`
+    as its `--workspace_status_command` (the one stamp script of every repository), and, where the build is not one by the
+    workspace's own pins (`OWN_PINS`), this checkout as the override of its `fsla_devtools` pin."""
+    if not depends_on_module(workspace):
         return None
-    key = hashlib.sha256(str(workspace.resolve()).encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{workspace.resolve()}:{os.environ.get(OWN_PINS, '')}".encode()).hexdigest()[:16]
     return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
         f"# written by fsla_devtools.graph.front_door for {workspace.name}: the machine's fsla-devtools checkout\n"
-        f"common --override_module={MODULE}={CHECKOUT}\n"))
+        f"build --workspace_status_command={STATUS}\n"
+        + ("" if os.environ.get(OWN_PINS) else f"common --override_module={MODULE}={CHECKOUT}\n")))
 
 
 def _wait(argv: list[str]) -> int:

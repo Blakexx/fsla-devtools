@@ -14,6 +14,7 @@
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "5c682958a6652c8e", "target": "README.md#timing"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "bazel"},
   {"doc": "README.md", "pinned_at": "eb83074961e5", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json"},
+  {"doc": "README.md", "pinned_at": "adffbd7148b9", "reviewed": true, "sha256": "", "target": "bazel/status.sh"},
   {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "", "target": "fsla_devtools"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/cells/__init__.py"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/cells/carry.json"},

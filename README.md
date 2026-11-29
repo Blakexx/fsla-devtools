@@ -442,7 +442,7 @@ fsla-devtools it has).
 **The front door.** bazelisk runs a repository's `bazel/bazel` (the wrapper its `.bazeliskrc` names) in place of the
 Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door`, found through the machine's fsla-devtools checkout,
 so every Bazel command in a checkout goes through one implementation. It hands Bazel the machine's settings from the
-dev config (the shared caches and the bundle cache), overrides the repository's pin of this module with the
+dev config (the shared caches and the bundle cache), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
 machine's checkout (an rc file of the workspace's own), so a change made here is the one every graph on the machine
 runs, holds the quiet lock shared around each build phase and holds the build's limit ([below](#the-builds-limit)).
 It holds the machine's disk ([below](#the-machines-disk)): a

@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fsla_devtools import config
 from fsla_devtools.graph import front_door
@@ -42,6 +43,19 @@ class FrontDoor(unittest.TestCase):
         rc = front_door.workspace_rc(workspace)
         self.assertIsNotNone(rc)
         self.assertIn(f"--override_module=fsla_devtools={front_door.CHECKOUT}", rc.read_text())
+
+    def test_a_workspace_that_depends_on_the_module_is_stamped_by_this_checkout_s_status_script(self):
+        workspace = self._workspace('module(name = "w")\nbazel_dep(name = "fsla_devtools", version = "0.1.0")\n')
+        self.assertIn(f"--workspace_status_command={front_door.CHECKOUT}/bazel/status.sh",
+                      front_door.workspace_rc(workspace).read_text())
+        self.assertTrue(front_door.STATUS.is_file())
+
+    def test_a_build_by_its_own_pins_is_stamped_but_overrides_nothing(self):
+        workspace = self._workspace('module(name = "w")\nbazel_dep(name = "fsla_devtools", version = "0.1.0")\n')
+        with mock.patch.dict(os.environ, {front_door.OWN_PINS: "1"}):
+            text = front_door.workspace_rc(workspace).read_text()
+        self.assertIn("--workspace_status_command=", text)
+        self.assertNotIn("--override_module", text)
 
     def test_a_workspace_that_does_not_gets_no_override(self):
         self.assertIsNone(front_door.workspace_rc(self._workspace('module(name = "w")\nbazel_dep(name = "other")\n')))
