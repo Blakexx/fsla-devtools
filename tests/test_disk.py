@@ -136,12 +136,14 @@ class Cap(Machine):
         beside.mkdir()
         for folder, url in (("fsla-standalone", "https://example.org/owner/fsla.git"),
                             ("fsla-bench", "git@example.org:owner/fsla-bench.git"),
+                            ("paper", "https://example.org/owner/fsla_paper.git"),
                             ("zoology", "https://example.org/other/zoology.git"), ("loose", None)):
             git(beside, "init", "-q", folder)
             if url:
                 git(beside / folder, "remote", "add", "origin", url)
         (beside / "notes").mkdir()
-        self.assertEqual([p.name for p in worktrees.discover(beside)], ["fsla-bench", "fsla-standalone"])
+        self.assertEqual([p.name for p in worktrees.discover(beside)],
+                         ["fsla-bench", "fsla-standalone", "paper"])
 
     def test_unnamed_the_repositories_are_found_beside_the_front_door_s_workspace_not_the_devtools_it_runs(self):
         """A front door runs fsla-devtools from its pinned commit's checkout under the build cache (bazel/bazel), which

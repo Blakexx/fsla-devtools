@@ -40,7 +40,7 @@ from fsla_devtools import config
 
 #: THE FSLA REPOSITORIES, by the name their `origin` ends in: the checkouts the cap counts when `host.repositories` is
 #: null (a checkout's folder may have any name; its remote names the repository)
-NAMES = ("fsla", "fsla-devtools", "warpline", "fsla-results", "fsla-bench")
+NAMES = ("fsla", "fsla-devtools", "warpline", "fsla-results", "fsla-bench", "fsla_paper")
 #: the fsla-devtools checkout this module runs from, beside whose main checkout the repositories are found for a caller
 #: that names no workspace
 CHECKOUT = Path(__file__).resolve().parents[2]

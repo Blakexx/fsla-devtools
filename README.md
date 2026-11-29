@@ -678,7 +678,7 @@ starting a Bazel build (`fsla_devtools.disk`).
 **The worktree cap.** The machine holds at most `host.worktree_cap` (16) live linked worktrees across its FSLA
 repositories together: `host.repositories`, or by default every git checkout beside the main checkout of the workspace the
 front door runs for (never beside the fsla-devtools it runs, a pinned commit's checkout under the build cache) whose
-`origin` is one of fsla, fsla-devtools, warpline, fsla-results and fsla-bench (a checkout's folder may have any name).
+`origin` is one of fsla, fsla-devtools, warpline, fsla-results, fsla-bench and fsla_paper (a checkout's folder may have any name).
 
 ```bash
 bazel --worktree list                          # every live linked worktree, oldest first: clean or dirty, merged or not
