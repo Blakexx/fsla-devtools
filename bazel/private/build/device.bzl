@@ -1,0 +1,64 @@
+"""A DEVICE ACTION: a build action routed by its needs, as a device test is (README.md#gpu-routing). A rule that runs work
+on a GPU declares the `device` exec group (`DEVICE_EXEC_GROUPS`) and runs that work there (`ctx.actions.run(...,
+exec_group = DEVICE)`) with its platform's backend's environment and dev config (`device_backend`); the macro that
+declares the target hands it its needs as that group's constraints and its compatibility (`device_routing`), so a
+machine none of whose platforms serves them refuses the target by name and a suite skips it. Each device target
+states its timeout (`timeout_s`), which `device_routing` writes as the exec property `TIMEOUT` of its `device` group, so
+the Command carries it to the router: placement is the router's, by the needs and the expected length (Blake,
+2026-11-29), and a long chunk states its real one. (Bazel 9.3.1 drops a `timeout` key of a build action's
+`execution_requirements` -- it is no tag Bazel keeps -- and sets REAPI's `Action.timeout` for a test alone.) The
+action's output is an ordinary build output: cached and keyed on the platform it ran on (its Command carries the
+platform's exec properties), read by an action after it, stored by a run target on this machine.
+
+    load("@fsla_devtools//bazel:defs.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_routing")
+    my_rule = rule(..., exec_groups = DEVICE_EXEC_GROUPS)
+    def my_target(name, needs, timeout_s, **kwargs):
+        my_rule(name = name, **(device_routing(name, needs, timeout_s) | kwargs))
+"""
+
+load(":gpu.bzl", "BACKEND", "needs_compatibility", "needs_constraints")
+
+#: the exec group a device action runs in
+DEVICE = "device"
+
+#: a rule's `exec_groups` for its device actions: the backend toolchain resolved on the group's platform
+DEVICE_EXEC_GROUPS = {DEVICE: exec_group(toolchains = [BACKEND])}
+
+#: THE STATED TIMEOUT, seconds: a device action's exec property, which the router reads and no platform carries
+#: (`fsla_devtools.graph.router.TIMEOUT`, which its schedulers take as an ignored property)
+TIMEOUT = "action_timeout_s"
+
+#: THE MARK of a platform that holds the device for its action (an executor's: its resources admit the action, one at a
+#: time where it is exclusive), in the action's environment: a program there takes no lock of this machine's
+HELD = "FSLA_GPU_LOCK_HELD"
+
+def device_routing(name, needs, timeout_s):
+    """A device target's routing attributes: its needs as the `device` group's constraints, its compatibility (a
+    machine that serves none of its need set refuses it), and its stated timeout, seconds, as the group's exec property
+    `TIMEOUT`. A word that is no need is refused."""
+    if not needs:
+        fail("%s: a device action declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
+    if type(timeout_s) != "int" or timeout_s < 1:
+        fail("%s: a device action states its timeout, seconds (`timeout_s`), got %r" % (name, timeout_s))
+    return {
+        "exec_group_compatible_with": {DEVICE: needs_constraints(name, needs)},
+        "target_compatible_with": needs_compatibility(needs),
+        "exec_properties": {"%s.%s" % (DEVICE, TIMEOUT): str(timeout_s)},
+    }
+
+def device_backend(ctx):
+    """How the device action runs on the platform its group resolved (its backend toolchain's, as a device test's):
+    `env` (the backend's environment, and `FSLA_DEV_CONFIG` the directory of the dev config the backend hands it),
+    `inputs` (that config) and `held` (the platform holds the device, `HELD`: an executor's, never this machine's own,
+    whose programs take this machine's locks themselves). A backend gives no execution requirement (no device work opts
+    out of the sandbox or the executor), so an action names none; one that gives some is refused here."""
+    info = ctx.exec_groups[DEVICE].toolchains[BACKEND]
+    if info.requirements:
+        fail("%s: its platform's backend gives the execution requirements %s, and a device action runs with none" % (
+            ctx.label, sorted(info.requirements)))
+    env = dict(info.env)
+    inputs = []
+    if info.config:
+        env["FSLA_DEV_CONFIG"] = info.config.dirname
+        inputs.append(info.config)
+    return struct(env = env, inputs = inputs, held = env.get(HELD) == "platform")

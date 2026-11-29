@@ -151,6 +151,23 @@ whose gate found a worker's bias. THE MEMORY PASS is `measure_memory(entries, ca
 lock and the quiet lock, the caching allocator's peak over its calls (each after its reset), what stayed allocated
 and what it holds outside the allocator, stored at its own label.
 
+<a id="device-sessions"></a>A DEVICE SESSION is `device_session(name, session, needs, venv)`: a session (any of the
+three) run as a [device action](#device-actions) on the first platform its `needs` route it to -- the measurements'
+needs (Blake, 2026-11-29): a timing session, its null gate and a memory pass `[arch, "gpu_exclusive"]`, an ncu count
+`gpu_counters` beside them, a clock-locked step `gpu_clock_lock` -- and stored by its run:
+
+```bash
+bazel build //measure:session_entmax.store    # measure on the platform the needs route it to (cached for its inputs)
+bazel run //measure:session_entmax.store      # that, then store its sample at @fsla//measure:session_entmax, once
+```
+
+The action runs the session program with `--action DIR`: only where the platform holds the device for it (an
+executor's, whose resources admit it alone where it is exclusive: the program takes none of this machine's locks, since
+a box running one action has no build beside it); on this machine's own platform it is refused, since the build holds
+the quiet lock shared that a session takes exclusive, and the session runs as itself (`bazel run //measure:session_entmax`).
+It writes its output and `sample.json` (the label, semantics, provenance and run) into DIR; the run stores that sample
+(`--store-from DIR`), and a second run stores nothing.
+
 ## <a id="bundles"></a>Bundles: another commit in the same session
 
 A timing compares only inside the session that interleaved it, so two commits are entries of ONE run. Each commit is
@@ -946,6 +963,20 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.
+
+<a id="device-actions"></a>**A device action is a build action routed the same way** (`bazel/private/build/device.bzl`,
+exported by `bazel/defs.bzl`): a rule that runs work on a GPU -- a measurement whose output is stored, a chunk of a
+training run whose output the next one reads -- declares the `device` exec group (`DEVICE_EXEC_GROUPS`) and runs that
+work there (`ctx.actions.run(..., exec_group = DEVICE)`) with its platform's backend's environment and dev config
+(`device_backend(ctx)`: `env`, `inputs`, and `held`, whether the platform holds the device; a backend gives no execution
+requirement, and one that did would be refused);
+the macro declaring the target passes `device_routing(name, needs, timeout_s)`, its group's constraints, the target's
+compatibility and its stated timeout -- the `device` group's exec property `action_timeout_s`, which its Command
+carries to the router (placement is the router's, by the needs and the expected length, so a long action states its real
+one; Bazel 9.3.1 drops a build action's `timeout` execution requirement and sets REAPI's `Action.timeout` for tests
+alone) -- so it resolves, is keyed and is refused by name exactly as a device test is. Its output is an ordinary
+output: cached for its inputs and its platform, written back by the executor before its result counts, read by the next
+action on the box that holds it, downloaded here only when a top-level target asks for it.
 
 ## <a id="gpu-boxes"></a>GPU boxes
 

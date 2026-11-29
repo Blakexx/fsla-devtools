@@ -80,6 +80,10 @@ GRANTED = "granted"
 #: (`fsla_devtools.graph.platforms.invalid` refuses the prefix)
 SLOTS = platforms.SLOTS
 CONSUMABLE = (SLOTS,)
+#: A DEVICE ACTION'S STATED TIMEOUT, seconds (bazel/private/build/device.bzl's `TIMEOUT`): an exec property of the action,
+#: never of a platform, so a provider's scheduler takes it and matches no worker by it (`ignore`); placement by it is the
+#: router's
+TIMEOUT = "action_timeout_s"
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
 #: the router's own copy of the CAS (its local tiers) and its AC's local tier, served to a provider's boxes
@@ -457,7 +461,7 @@ def nativelink_config(router: dict) -> dict:
         for box in boxes:
             keys = {k for p in box["platforms"] for k in p["properties"]}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
-                k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}}})
+                **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"}}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
                             "services": {"worker_api": {"scheduler": box["scheduler"]},

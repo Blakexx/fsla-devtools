@@ -14,6 +14,9 @@ description, and the bundle the entries import from -- and the program run on it
   failure.
 - Run as the launcher runs it, it stores ONE sample whose semantics name what ran and whose provenance names each
   bundle's commit, and deletes its scratch; `--no-store` keeps the file and stores nothing.
+- As a device action (`--action DIR`) it is refused where the platform does not hold the device (this machine's own,
+  whose build holds the quiet lock); where it does, it takes none of this machine's locks, writes its output and its
+  sample into DIR and stores nothing; `--store-from DIR` stores that sample at the session's label, once.
 `python -m unittest tests.test_session`"""
 from __future__ import annotations
 
@@ -185,12 +188,12 @@ class Session(SessionCase):
         self.assertIsNone(row["trusted"])
         self.assertIn("no kernel", row["error"])
 
-    def run_program(self, *args: str) -> subprocess.CompletedProcess:
+    def run_program(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         path = "_main/measure/session.session.json"
         (self.runfiles / path).write_text(json.dumps(self.manifest([self.entry("fast", "fixed", params={"ms": 0.5})])))
         return subprocess.run([sys.executable, "-m", "fsla_devtools.timing.session", "--runfiles", str(self.runfiles),
                                "--manifest", path, *args], capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                              env={**os.environ, **(env or {}), "PYTHONPATH": os.pathsep.join(
                                   p for p in (str(ROOT), os.environ.get("PYTHONPATH")) if p)})
 
     def test_the_program_stores_one_sample_naming_what_ran_and_each_bundles_commit(self):
@@ -217,6 +220,43 @@ class Session(SessionCase):
         (kept,) = (self.tmp / "scratch" / "timing").glob("*/session.json")
         self.assertEqual(len(json.loads(kept.read_text())["samples"]), 2 * 3)
         self.assertFalse((self.tmp / "records").exists())
+
+
+class DeviceAction(SessionCase):
+    def run_program(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        return Session.run_program(self, *args, env=env)
+
+    def test_a_device_action_is_refused_where_the_platform_does_not_hold_the_device(self):
+        done = self.run_program("--action", str(self.tmp / "measured"), env={session.HELD: ""})
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("holds the device", done.stderr)
+        self.assertFalse((self.tmp / "measured").exists())
+
+    def test_a_held_device_action_takes_no_lock_writes_its_sample_and_the_run_stores_it_once(self):
+        from fsla_devtools.results import Store
+
+        measured, records = self.tmp / "measured", self.tmp / "records"
+        done = self.run_program("--action", str(measured), env={session.HELD: "platform"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.tmp / "locks").exists())
+        sample = json.loads((measured / session.SAMPLE).read_text())
+        self.assertEqual((sample["label"], sample["file"]), ("@fsla//measure:session", "session.json"))
+        self.assertEqual(len(json.loads((measured / "session.json").read_text())["samples"]), 2 * 3)
+        self.assertFalse(records.exists())
+        for _ in range(2):
+            stored = subprocess.run([sys.executable, "-m", "fsla_devtools.timing.session", "--store-from", str(measured),
+                                     "--store-root", str(records)], capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "PYTHONPATH": str(ROOT)})
+            self.assertEqual(stored.returncode, 0, stored.stderr)
+        (one,) = Store("@fsla//measure:session", records).samples()
+        self.assertEqual((one["run"], one["semantics"]), (sample["run"], sample["semantics"]))
+        self.assertIn("already stored", stored.stdout)
+
+    def test_machine_locks_takes_the_gpu_and_quiet_locks_unless_the_platform_holds_the_device(self):
+        with session.machine_locks("probe", held=True):
+            self.assertFalse((self.tmp / "locks").exists())
+        with session.machine_locks("probe", held=False):
+            self.assertTrue((self.tmp / "locks" / "fsla_quiet.rw").is_file())
 
 
 if __name__ == "__main__":

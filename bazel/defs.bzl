@@ -10,12 +10,15 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
 - the checks of the commit (`checkout_test`, `docrefs_test`, `declarations_test`): `private/build/checkout.bzl`
 - a tree tool as a test or a run target (`tool_test`, `tool_run`): `private/build/tool.bzl`
 - the pytest tiers and device lanes (`pytest_tier`, `device_lane`, `GPU`): `private/build/tier.bzl`
+- a device action, a build action routed by its needs (`NEEDS`, `DEVICE`, `DEVICE_EXEC_GROUPS`, `device_routing`,
+  `device_backend`): `private/build/device.bzl`
 - a workspace's Bazel release (`bazel_version_test`): `private/build/bazel_version.bzl`
 - a workspace's front door stub (`stub_test`): `private/build/stub.bzl`
 - the hermetic check (`hermetic_test`): `private/build/hermetic.bzl`
 - the Starlark layout lint (`starlark_layout_test`): `private/build/layout.bzl`
-- the measurement rules: a cell (`cell.bzl`), bundles and entries (`timing.bzl`), sessions (`session.bzl`), instruments
-  (`instrument.bzl`), the diff (`diff.bzl`) and the results store (`results.bzl`), each under `private/build/`
+- the measurement rules: a cell (`cell.bzl`), bundles and entries (`timing.bzl`), sessions and device sessions
+  (`session.bzl`), instruments (`instrument.bzl`), the diff (`diff.bzl`) and the results store (`results.bzl`), each under
+  `private/build/`
 
     load("@fsla_devtools//bazel:defs.bzl", "tree_test", "timing_entry")
 """
@@ -44,7 +47,20 @@ load(
     _results_store = "results_store",
     _workspace_stamp = "workspace_stamp",
 )
-load("//bazel/private/build:session.bzl", _interleaved_timing = "interleaved_timing", _measure_memory = "measure_memory")
+load(
+    "//bazel/private/build:device.bzl",
+    _DEVICE = "DEVICE",
+    _DEVICE_EXEC_GROUPS = "DEVICE_EXEC_GROUPS",
+    _device_backend = "device_backend",
+    _device_routing = "device_routing",
+)
+load("//bazel/private/build:gpu.bzl", _NEEDS = "NEEDS")
+load(
+    "//bazel/private/build:session.bzl",
+    _device_session = "device_session",
+    _interleaved_timing = "interleaved_timing",
+    _measure_memory = "measure_memory",
+)
 load("//bazel/private/build:stub.bzl", _stub_test = "stub_test")
 load("//bazel/private/build:tier.bzl", _GPU = "GPU", _device_lane = "device_lane", _pytest_tier = "pytest_tier")
 load(
@@ -86,6 +102,13 @@ tool_run = _tool_run
 GPU = _GPU
 pytest_tier = _pytest_tier
 device_lane = _device_lane
+
+NEEDS = _NEEDS
+DEVICE = _DEVICE
+DEVICE_EXEC_GROUPS = _DEVICE_EXEC_GROUPS
+device_routing = _device_routing
+device_backend = _device_backend
+
 bazel_version_test = _bazel_version_test
 stub_test = _stub_test
 
@@ -103,6 +126,7 @@ timing_entry = _timing_entry
 diff_side = _diff_side
 exported_entry = _exported_entry
 interleaved_timing = _interleaved_timing
+device_session = _device_session
 measure_memory = _measure_memory
 InstrumentInfo = _InstrumentInfo
 instrument = _instrument

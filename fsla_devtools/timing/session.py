@@ -4,6 +4,8 @@
     bazel run //measure:null_<group>_<arms>  # a null gate (fsla-bench declares them)
     bazel run //measure:memory               # a memory pass
     python -m fsla_devtools.timing.session --runfiles DIR --manifest PATH [...]   # what the target's launcher runs
+    bazel run //measure:session_entmax.store        # a device session (`device_session`): built on the platform its
+                                                    # needs route it to, stored here (`--action DIR`, `--store-from DIR`)
 
 `bazel/defs.bzl`'s `interleaved_timing` builds everything a session needs -- each entry's BUNDLE (its code, its
 library, its build's facts, its stamped commit), each cell's description, and the session's manifest -- and its launcher
@@ -26,6 +28,12 @@ whether the clock was locked, and the machine's devices -- and the provenance is
 is stored. A refusal, a clock off the lock, two stopwatches, a worker lost or nothing set up exits non-zero and stores
 nothing; samples already taken stay in the scratch directory, named.
 
+A DEVICE SESSION (`device_session`, bazel/private/build/session.bzl) runs this program as a build action routed by its
+needs (`--action DIR`): only where the platform holds the device (`HELD`, an executor's), taking none of this machine's
+locks -- on this machine's own platform the build holds the quiet lock shared, which a session takes exclusive, so it is
+refused there and the session runs as itself -- and it writes its output and its sample (`SAMPLE`: the label, semantics,
+provenance and run) into DIR, the action's output; the target's run stores that sample here (`--store-from DIR`), once.
+
 THE NULL GATE (`interleaved_timing(null_gate = True)`, manifest `mode` `null`, stored at its own label) is the same
 session with every member set up TWICE, each copy in a worker of its own (`<owner>#a`, `<owner>#b`): per entry and
 cell, the per-rep ratios of the two copies, a over b, and `trusted` where their interquartile range holds one, so a
@@ -36,6 +44,7 @@ and the quiet lock: the caching allocator's peak over its calls and what it hold
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -139,6 +148,24 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
             if member.worker.alive:
                 member.worker.ask({"op": "drop", "id": member.ident}, "drop")
     return samples, instruments
+
+
+#: THE MARK a device action's platform sets where it holds the device for the action (`bazel/private/build/device.bzl`'s
+#: `HELD`): an executor's, whose resources admit the action alone where it is exclusive
+HELD = "FSLA_GPU_LOCK_HELD"
+#: a session's sample beside its output, written by a device action and stored by its run target (`--store-from`)
+SAMPLE = "sample.json"
+
+
+@contextlib.contextmanager
+def machine_locks(label: str, held: bool):
+    """This machine's GPU lock exclusive, then its quiet lock exclusive -- or neither where the platform holds the device
+    (`held`): a box running one action at a time has no build beside it and no other holder of its card."""
+    if held:
+        yield
+        return
+    with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=label):
+        yield
 
 
 def check_shape(rounds: int, reps: int, warmup: int, what: str) -> None:
@@ -259,13 +286,15 @@ def _nothing_set_up(name: str, records: list[dict]) -> Refused:
                    f"{name} has no member: its entries take no cell")
 
 
-def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
+def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices,
+            held: bool = False) -> tuple[dict, dict, dict]:
     """What the manifest declares, measured: `(output, semantics, provenance)`, the output written into `scratch`
     (`session.json`; a memory pass's `memory.json`). A session, or its null gate (`mode` `null`: every member twice, in
-    two workers); a memory pass (`memory`). Raises `Refused` for what fails the run."""
+    two workers); a memory pass (`memory`). Raises `Refused` for what fails the run. `held`: the platform holds the
+    device (a device action's, `HELD`), so this machine's GPU and quiet locks are not taken (`machine_locks`)."""
     p = manifest
     if p.get("mode") == "memory":
-        return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices)
+        return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices, held=held)
     check_shape(p["rounds"], p["reps"], p["warmup"], p["session"])
     entries = [_read(runfiles, path) for path in p["entries"]]
     reader = _read(runfiles, p["clock"]) if p.get("clock") else None
@@ -275,8 +304,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
 
     seed, pool = seed_of(run), Pool()
     try:
-        with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=f"timing session {p['session']}"), \
-                clock.held() as cfg:
+        with machine_locks(f"timing session {p['session']}", held), clock.held() as cfg:
             if cfg is None and p["claim"] != UNLOCKED:
                 raise Refused(f"this host declares no clock lock (its dev config's clock.json): a session here is "
                               f"measured only under the claim {UNLOCKED!r}, which {p['session']} does not make")
@@ -323,7 +351,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     return session, semantics, provenance
 
 
-def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
+def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices,
+           held: bool = False) -> tuple[dict, dict, dict]:
     """THE MEMORY PASS: each entry on each cell alone, under the GPU lock and the quiet lock -- the caching
     allocator's peak over its `calls` (each after its reset), what stayed allocated, and the bytes it holds outside the
     allocator. A member that cannot set up is that row's failure; none that ran fails the pass."""
@@ -332,7 +361,7 @@ def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devi
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in entries}
     portable, pool, cells, rows = _portable(runfiles), Pool(), {}, []
     try:
-        with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=f"memory pass {p['session']}"):
+        with machine_locks(f"memory pass {p['session']}", held):
             facts = {"devices": read_devices()}
             for entry in entries:
                 worker = _worker(pool, runfiles, entry)
@@ -360,19 +389,33 @@ def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devi
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m fsla_devtools.timing.session")
-    ap.add_argument("--runfiles", required=True, help="the run target's runfiles directory")
-    ap.add_argument("--manifest", required=True, help="the session's manifest, by its path in the runfiles")
+    ap.add_argument("--runfiles", help="the run target's runfiles directory")
+    ap.add_argument("--manifest", help="the session's manifest, by its path in the runfiles")
     ap.add_argument("--scratch", help="where the output is written (default: the dev config's host.scratch)")
     ap.add_argument("--no-store", action="store_true", help="measure and keep the output, store nothing")
     ap.add_argument("--store-root", help="the store's records directory (default: the store's own)")
+    ap.add_argument("--action", metavar="DIR", help="run as a device action (a session's `.store` target's build): "
+                    "measure where the platform holds the device, write the output and its sample into DIR, store "
+                    "nothing")
+    ap.add_argument("--store-from", metavar="DIR", help="store the sample a device action wrote into DIR")
     a = ap.parse_args(argv)
+    if a.store_from:
+        return store_from(Path(a.store_from), a.store_root)
+    if not (a.runfiles and a.manifest):
+        ap.error("a session names its --runfiles and its --manifest (or --store-from DIR)")
     runfiles = Path(a.runfiles).absolute()
     manifest = _read(runfiles, a.manifest)
     run = run_id()
-    scratch = Path(a.scratch) if a.scratch else Path(machine("host.scratch")) / "timing" / run
     name = "memory.json" if manifest.get("mode") == "memory" else "session.json"
+    if a.action and os.environ.get(HELD) != "platform":
+        print(f"SESSION REFUSED: {manifest['session']} as a device action runs only on a platform that holds the device "
+              "(an executor's); on this machine's own platform the build holds the quiet lock a session takes, so run "
+              "the session itself: `bazel run` of its target", file=sys.stderr)
+        return 2
+    scratch = Path(a.action) if a.action else Path(a.scratch) if a.scratch else \
+        Path(machine("host.scratch")) / "timing" / run
     try:
-        out, semantics, provenance = measure(manifest, runfiles, run=run, scratch=scratch)
+        out, semantics, provenance = measure(manifest, runfiles, run=run, scratch=scratch, held=bool(a.action))
     except RuntimeError as ex:  #: a refusal, or a worker lost (`pool.EntryWorker.ask`)
         kept = scratch / name
         print(f"SESSION FAILED: {ex}" + (f"\nits samples are kept in {kept} and stored by nothing" if kept.exists() else ""),
@@ -395,6 +438,12 @@ def main(argv: list[str]) -> int:
         print(f"{len(out['samples'])} samples, seed {out['seed']}, clock {semantics['clock']}"
               f" ({out['clock']['before']} -> {out['clock']['after']} GHz)")
         summary = {"members": statuses, "samples": len(out["samples"]), **({"null": out["null"]} if "null" in out else {})}
+    if a.action:
+        (scratch / SAMPLE).write_text(json.dumps({"label": manifest["label"], "file": name, "semantics": semantics,
+                                                  "provenance": provenance, "run": run, "summary": summary},
+                                                 sort_keys=True))
+        print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's run")
+        return 0
     if a.no_store:
         print(f"not stored: {scratch / name}")
         return 0
@@ -404,9 +453,24 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def store_from(directory: Path, root: str | None) -> int:
+    """Store the sample a device action wrote (`--action`): at its session's label, unless the label holds it."""
+    sample = json.loads((directory / SAMPLE).read_text())
+    from fsla_devtools.results import Store
+
+    store = Store(sample["label"], root)
+    if any(s["run"] == sample["run"] for s in store.samples()):
+        print(f"already stored: {sample['label']} sample {sample['run']}")
+        return 0
+    stored = _store(sample["label"], root, sample["semantics"], directory / sample["file"], sample["provenance"],
+                    sample["run"], sample["summary"])
+    print(f"stored: {sample['label']} sample {stored['run']}")
+    return 0
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["Member", "Refused", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave", "measure", "memory",
-           "null_gate", "run_id", "seed_of"]
+__all__ = ["HELD", "Member", "Refused", "SAMPLE", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave",
+           "machine_locks", "measure", "memory", "null_gate", "run_id", "seed_of", "store_from"]

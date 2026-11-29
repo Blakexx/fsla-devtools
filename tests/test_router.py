@@ -224,7 +224,9 @@ class NativeLinkConfig(Machine):
             "Pool": "h100"}, "scheduler": "NEBIUS_0"}], "default_scheduler": "BUILDBUDDY"})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
-            "gpu_exclusive": "exact", "gpu_slots": "minimum"})
+            "gpu_exclusive": "exact", "gpu_slots": "minimum",
+            #: a device action's stated timeout: taken with the action, matching no worker (NativeLink's `ignore`)
+            "action_timeout_s": "ignore"})
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
         #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's)
