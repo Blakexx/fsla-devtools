@@ -36,10 +36,11 @@ from .strategies import compare as apply_strategy
 
 def _side(description: Path, tree: Path, out: Path, threads: int) -> dict:
     d = json.loads(description.read_text())
+    tree = tree.absolute()  # the side runs with cwd=root: a relative interpreter or tree path would resolve under it
     root = tree / d["bundle"]["root"]
     env = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     done = subprocess.run([interpreter(tree, d["bundle"]["venv"]), "-m", "fsla_devtools.diff.side", "--description",
-                           str(description.absolute()), "--tree", str(tree.absolute()), "--out", str(out),
+                           str(description.absolute()), "--tree", str(tree), "--out", str(out),
                            "--threads", str(threads)], cwd=root, env=env, check=False)
     if done.returncode:
         raise SystemExit(f"the side {d['owner']} exited {done.returncode}")

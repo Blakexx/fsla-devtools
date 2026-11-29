@@ -14,9 +14,11 @@ sys.exit(main(sys.argv[1:]))
 """
 
 def _runfiles_placed(ctx, runfiles):
-    """Every file of `runfiles` at its path in a runfiles tree, its laid-out files included."""
+    """Every file of `runfiles` at its path in a runfiles tree, its laid-out files and its root symlinks (a composed
+    environment's files) included."""
     placed = [(rlocation(ctx, f), f) for f in runfiles.files.to_list()]
     placed += [(ctx.workspace_name + "/" + s.path, s.target_file) for s in runfiles.symlinks.to_list()]
+    placed += [(s.path, s.target_file) for s in runfiles.root_symlinks.to_list()]
     return placed
 
 def _diff_verdict_impl(ctx):
