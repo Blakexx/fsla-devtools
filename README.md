@@ -363,7 +363,7 @@ repository's own index is a build output (`results_index`, `bazel/defs.bzl`), ne
 | `memory_rows` | every memory pass (`measure_memory`, at its label) | timing entry alone on a central cell: peak allocated and reserved bytes, what was allocated before the build and after the calls, bytes held outside the caching allocator and the totals with them, label, arm, commit |
 | `diff_cells` | every diff's samples (an output with `cells`, at its target's label) | cell and quantity of a stored diff: the claim and whether it `held`, the cell's status (`ok`, `unusable`, `refused`) and why, and the quantity's verdict with why it differs and its worst slot |
 | `null_gates` | every null gate (`interleaved_timing(null_gate = True)`, at its label) | entry on a cell of a null gate: the run, its owner, label and arm, whether its two workers agree, the ratio's median and quartiles, its commit |
-| `cells` | fleet and local grids | stored grid cell: bench, config, cell, image or local checkouts, row |
+| `cells` | rented-box and local grids | stored grid cell: bench, config, cell, image or local checkouts, row |
 
 ```bash
 python -m fsla_devtools.results [--root RECORDS] check   # the default root: store.root's records/

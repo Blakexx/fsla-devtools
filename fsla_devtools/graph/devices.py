@@ -7,7 +7,7 @@ runs nvidia-smi, so the identity is the config's and moves only when the config 
 
 The machine check (`checks`, a row of a workspace's `bazel run //:check`) holds the config to the machine: it reads
 nvidia-smi and refuses a config whose devices differ from what the driver names, printing the exact line to set. A rented
-box's image or the fleet's provisioning writes that line from the instance's GPU: setup, outside the graph.
+box's image or provisioning writes that line from the instance's GPU: setup, outside the graph.
 """
 from __future__ import annotations
 

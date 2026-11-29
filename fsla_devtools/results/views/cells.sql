@@ -1,4 +1,4 @@
--- Every stored grid cell, fleet or local (records whose semantics name a config and a cell): its code (the box image,
+-- Every stored grid cell, rented-box or local (records whose semantics name a config and a cell): its code (the box image,
 -- or the local checkouts), whether the sample succeeded, and its row.
 CREATE VIEW cells AS
 SELECT s.label AS target, s.key, s.utc, s.ok,
