@@ -813,7 +813,7 @@ the commit as git will write it: the changes not staged set aside, the tree the 
 
 ## Publishing
 
-This repository is developed in public: `Blakexx/fsla-devtools` is the development repository, with its whole history.
+This repository is developed in public, with its whole history.
 
 ## License
 
