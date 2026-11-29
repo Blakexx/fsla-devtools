@@ -159,6 +159,19 @@ class Rc(unittest.TestCase):
             shell_layer.hex_of("sha512:" + DIGEST)
 
 
+class Redirect(unittest.TestCase):
+    def test_the_token_goes_to_the_registry_never_to_the_host_a_blob_is_redirected_to(self):
+        import urllib.request
+
+        req = urllib.request.Request("https://registry-1.docker.io/v2/x/blobs/sha256:a",
+                                     headers={"Authorization": "Bearer t"})
+        handler = shell_layer._SameHostAuth()
+        away = handler.redirect_request(req, None, 307, "", {}, "https://s3.example.com/blob?X-Amz-Signature=s")
+        home = handler.redirect_request(req, None, 307, "", {}, "https://registry-1.docker.io/v2/x/blobs/other")
+        self.assertFalse(away.has_header("Authorization"))
+        self.assertEqual(home.get_header("Authorization"), "Bearer t")
+
+
 class Ensure(unittest.TestCase):
     PIN = {"image": "example/image", "digest": f"sha256:{DIGEST}", "platform": "linux/amd64"}
 

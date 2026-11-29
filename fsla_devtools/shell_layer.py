@@ -45,6 +45,7 @@ import tarfile
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -130,6 +131,20 @@ def mount_set(bazelrc: str) -> str | None:
     return hashlib.sha256("\n".join(pairs).encode()).hexdigest() if pairs else None
 
 
+class _SameHostAuth(urllib.request.HTTPRedirectHandler):
+    """A redirect that carries the registry's token only to the registry's own host: Docker Hub sends a blob to a CDN or
+    to S3 by a signed URL, and S3 refuses a request that carries a second credential (HTTP 400)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_SameHostAuth)
+
+
 class _Registry:
     """An OCI registry's blobs and manifests of one repository, anonymous, by digest."""
 
@@ -141,7 +156,7 @@ class _Registry:
     def _authorize(self, challenge: str) -> None:
         fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
         query = f"service={fields.get('service', '')}&scope=repository:{self.repository}:pull"
-        with urllib.request.urlopen(f"{fields['realm']}?{query}", timeout=60) as r:
+        with _OPENER.open(f"{fields['realm']}?{query}", timeout=60) as r:
             body = json.load(r)
         self.token = body.get("token") or body.get("access_token")
 
@@ -150,14 +165,14 @@ class _Registry:
         for attempt in range(ATTEMPTS):
             headers = {"Accept": _MANIFESTS} | ({"Authorization": f"Bearer {self.token}"} if self.token else {})
             try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as r:
+                with _OPENER.open(urllib.request.Request(url, headers=headers), timeout=300) as r:
                     shutil.copyfileobj(r, sink, 1 << 20)
                 return
             except urllib.error.HTTPError as e:
                 if e.code == 401 and "Bearer" in e.headers.get("WWW-Authenticate", ""):
                     self._authorize(e.headers["WWW-Authenticate"])
                     continue
-                if e.code < 500 or attempt == ATTEMPTS - 1:
+                if (e.code < 500 and e.code != 429) or attempt == ATTEMPTS - 1:  # a rate limit is waited out
                     raise SystemExit(f"shell layer: {url}: HTTP {e.code}") from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 if attempt == ATTEMPTS - 1:
