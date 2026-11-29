@@ -253,6 +253,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class OuterGit(unittest.TestCase):
+    def test_a_build_in_another_checkout_carries_no_git_variable_of_the_outer_repository(self):
+        #: T155: a commit hook's GIT_INDEX_FILE, inherited, had the bundle checkout's tree listed from the bench's index
+        env = bundle.outer_free({"PATH": "/usr/bin", "GIT_INDEX_FILE": "/bench/.git/index", "GIT_DIR": "/bench/.git",
+                                 "GIT_WORK_TREE": "/bench", "GIT_SSH_COMMAND": "ssh -i k", "HOME": "/h"})
+        self.assertEqual(env, {"PATH": "/usr/bin", "GIT_SSH_COMMAND": "ssh -i k", "HOME": "/h"})
+
+    def test_the_tree_listing_in_a_checkout_is_its_own_index_under_a_commit_hook_s_environment(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outer, inner = Path(tmp) / "outer", Path(tmp) / "inner"
+            for repo, name in ((outer, "outer.txt"), (inner, "inner.txt")):
+                repo.mkdir()
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                (repo / name).write_text("x")
+                subprocess.run(["git", "-C", str(repo), "add", name], check=True)
+            hook = {**os.environ, "GIT_INDEX_FILE": str(outer / ".git" / "index")}
+            leaked = subprocess.run(["git", "-C", str(inner), "ls-files"], env=hook, capture_output=True, text=True)
+            self.assertEqual(leaked.stdout.split(), ["outer.txt"])
+            own = subprocess.run(["git", "-C", str(inner), "ls-files"], env=bundle.outer_free(hook),
+                                 capture_output=True, text=True)
+            self.assertEqual(own.stdout.split(), ["inner.txt"])
+
+
 class OwnPinsConfig(unittest.TestCase):
     def test_a_commit_s_build_reads_the_machine_config_its_pins_must_read(self):
         #: amendment 5: no view of the machine config for an old pin; a commit by its own pins reads the machine's

@@ -109,11 +109,22 @@ def check_out(root: Path, commit: str, remote: str) -> Path:
 
 # ---- the build ------------------------------------------------------------------------------------------------------
 
+#: THE OUTER REPOSITORY'S GIT ENVIRONMENT (`git rev-parse --local-env-vars`): what a git command run by the outer one -- a
+#: commit hook -- carries naming ITS repository; a build in another checkout drops it. The commit gate's GIT_INDEX_FILE,
+#: inherited by a bundle's build, had the tree's listing read the outer workspace's index in the bundle's checkout
+#: (T155, 2026-11-29: a reference bundle of fsla listed the bench's bazel/private files as //bazel's, every label invalid)
+GIT_LOCAL = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+             "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+             "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+             "GIT_INTERNAL_SUPER_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR")
+
+
 def outer_free(environ) -> dict[str, str]:
     """The environment of a Bazel run in another workspace, from inside this one's front door: bazelisk's marks of the
     outer run gone (`BAZEL_REAL`, `BAZELISK_SKIP_WRAPPER`, and the outer wrapper's directory it put first on PATH), so
-    the `bazel` on PATH is bazelisk again and runs that workspace's own front door; and `OWN_PINS` set by no outer run."""
-    env = {k: v for k, v in environ.items() if k not in ("BAZEL_REAL", "BAZELISK_SKIP_WRAPPER", OWN_PINS)}
+    the `bazel` on PATH is bazelisk again and runs that workspace's own front door; `OWN_PINS` set by no outer run; and
+    no git variable of the outer repository's (`GIT_LOCAL`: a commit hook's index), so the other checkout's git is its own."""
+    env = {k: v for k, v in environ.items() if k not in ("BAZEL_REAL", "BAZELISK_SKIP_WRAPPER", OWN_PINS, *GIT_LOCAL)}
     env["PATH"] = os.pathsep.join(d for d in environ.get("PATH", "").split(os.pathsep)
                                   if not (Path(d).name == "bazel" and (Path(d).parent / ".bazeliskrc").is_file()))
     return env
