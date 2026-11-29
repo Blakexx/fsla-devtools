@@ -8,8 +8,13 @@ and the router's own copy of its cache as the boxes' CAS and AC, never written t
 box runs NativeLink's worker (`worker_config`), which dials that server through the tunnel the front door opens, and
 keeps the CAS it executes from on its own disk (seeded by the prepared image, so the environment's gigabytes do not
 cross the home link again): a blob it lacks it reads from the router, and its outputs and action results it writes
-there. The box's platforms register only while its box is up (`up`); under a router of boxes alone (no default route)
-an action of Bazel's host platform stays on this machine (fsla_devtools.graph.platforms.rc_lines).
+there. Which provider's box runs a step is the router's at dispatch (fsla_devtools.graph.placement), which starts a
+box on demand (`start --for-secs`, the step's timeout); under a router of boxes alone (no default route) an action of
+Bazel's host platform stays on this machine (fsla_devtools.graph.platforms.rc_lines).
+
+A STEP'S TIME on a box: its own timeout, which the worker enforces (a test's REAPI timeout; a device action's
+`action_timeout_s`, by the entrypoint: `boxes.STEP_TIMEOUT`), and at most the box's lifetime, its start's `minutes`
+(the worker's `max_action_timeout_s`) -- never a constant of its own.
 
 THE TUNNEL is ssh from this machine, the box needing no port but ssh: `-R <worker_port>`, so the worker reaches the
 router's server at 127.0.0.1 on the box. It is opened after the box is verified up and closed before it stops or is
@@ -23,9 +28,13 @@ driver and devices), the pinned NativeLink, and what its platforms grant: the dr
 boot (`gpu_counters`), and the host agent as a system service (`gpu_clock_lock`: fsla_devtools.agent, root, offering the
 clock lock -- each step that needs it locks and unlocks it itself through the agent, fsla_devtools.locks.clock, and
 nothing locks it at boot; an earlier recipe's sudoers rule for the clock is removed). An action never gets another
-privilege. A box an earlier recipe prepared (`RECIPE_MARK`) is prepared again before its worker starts, and its start
-reads what its agent offers: a box's platform grants `gpu_clock_lock` exactly when its agent offers the clock lock
-(`clock_offered`, fsla_devtools.graph.platforms.remote).
+privilege. THE BOX-SIDE IDLE GUARD (`fsla-box-idle.service`, `boxes.IDLE_GUARD`): the box powers itself off once no
+action is in flight and none began for its idle hold (written to the box at its start and at each change of it,
+`boxes.HOLD_FILE`) plus `boxes.IDLE_MARGIN_SECS`, whatever becomes of this machine -- the minder and the watchdog run
+here, and a desk asleep, rebooted or shut down runs neither; the box's own `shutdown -h` at its start's cap is its
+absolute end. A box an earlier recipe prepared (`RECIPE_MARK`) is prepared again before its worker starts, and its
+start reads what its agent offers (its state's `agent`): the router places a step that locks the clock only on a box whose
+agent offers the clock lock (fsla_devtools.graph.placement).
 
 A PROVIDER WITH NO PREPARED IMAGE (Modal, fsla_devtools.graph.box_modal) brings its own: its `setup` script goes in
 over ssh before the worker starts, its `worker` commands replace systemd's, its `volume` (a filesystem that outlives the
@@ -41,12 +50,13 @@ not end itself, stops it once no action ran for the hold: the median of the last
 `idle_secs` in its place, never past the box's lifetime or the money left (`hold_bound`). The session's record in the
 spend book carries its cold starts and its idle time. Modal's sandbox is given its hold at start and ends itself there.
 
-THE LIFETIME (the front door's start on demand is the next part): `start` is refused when the
-provider's spend book plus its worst case passes the ceiling (or the provider's own caps, `limits`); the provider's
-watchdog ends the box at `minutes`, and the box holds its own `shutdown -h` at the same cap; `stop` keeps its disk where
-the provider bills a stopped box for its disk alone, and `start` resumes it; `destroy` books the session. One box a
-provider entry: `--provider KIND` names one, by default the router's first; each has its state
-(`host.build_cache`'s `gpu/<kind>.json`), and the platforms of every box up register.
+THE LIFETIME: a start on demand (the router's placement) is for one step (`--for-secs`, its timeout), and is refused
+when the provider's spend book plus its worst case -- the cold start, the step and the idle hold, at the provider's
+booked price -- passes the ceiling (or the provider's own caps, `limits`); a start by hand, for its whole cap. The
+provider's watchdog ends the box at `minutes`, and the box holds its own `shutdown -h` at the same cap; `stop` keeps
+its disk where the provider bills a stopped box for its disk alone, and `start` resumes it; `destroy` books the
+session. One box a provider entry: `--provider KIND` names one, by default the router's first; each has its state
+(`host.build_cache`'s `gpu/<kind>.json`), which the router's placement reads (a box up is a warm worker).
 """
 from __future__ import annotations
 
@@ -79,8 +89,6 @@ TUNNEL_CONNECTIONS = 16
 TUNNELS = 16
 #: the box's loopback ports of the tunnels past the first: this plus the tunnel's index
 TUNNEL_PORT_BASE = 51100
-#: an action's longest run on the box, seconds (NativeLink's default is 20 minutes)
-ACTION_SECS = 3600
 GIB = 1024**3
 LOCK = "gpu"
 
@@ -124,6 +132,8 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     grpc = {"instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{port}"} for port in tunnel_ports(provider)],
             "connections_per_endpoint": max(1, TUNNEL_CONNECTIONS // TUNNELS)}
     names = [p["name"] for p in provider["platforms"]]
+    #: a step's longest run on the box: the box's lifetime (its start's cap), each step's own timeout enforced within it
+    lifetime = boxes.filled(boxes.schemas()[provider["kind"]], provider["settings"])["minutes"] * 60
     slow: dict = {"ref_store": {"name": "ROUTER_CAS"}}
     direct = provider.get("buildbuddy")
     if direct:
@@ -153,7 +163,8 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
             "upload_action_result": {"ac_store": "ROUTER_AC"},
             "work_directory": f"{BOX_ROOT}/work",
             "entrypoint": "/usr/local/bin/fsla-box-action",
-            "max_action_timeout_s": ACTION_SECS,
+            "max_action_timeout_s": lifetime,
+            "additional_environment": boxes.STEP_ENV,
             "platform_properties": router.worker_properties(provider),
         }}],
         "servers": [{"name": "health", "listener": {"http": {"socket_address": f"127.0.0.1:{BOX_HEALTH}"}},
@@ -174,9 +185,24 @@ while IFS= read -r -d '' kv; do
   case ${kv%%=*} in PWD|OLDPWD|SHLVL|_) ;; *) env_args+=(--env "${kv%%=*}") ;; esac
 done < <(env -0)
 @MARKS@mkdir -p @AGENT@
-exec docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 \
-  @SECURITY@ -v @ROOT@/work:@ROOT@/work -v @AGENT@:@AGENT@:ro -w "$PWD" "${env_args[@]}" \
-  "$(cat /etc/fsla-box/action-image)" "$@"
+@STEP@"""
+
+#: the action's command in the action image (`_ACTION`, under the step's own timeout: `boxes.step_run`)
+_DOCKER = ("docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 @SECURITY@ "
+           '-v @ROOT@/work:@ROOT@/work -v @AGENT@:@AGENT@:ro -w "$PWD" "${env_args[@]}" "$(cat /etc/fsla-box/action-image)" '
+           '"$@"')
+
+#: THE BOX-SIDE IDLE GUARD's unit: from every boot, whatever this machine does (`boxes.IDLE_GUARD`)
+_IDLE_UNIT = """[Unit]
+Description=fsla box: power off once no action ran for the idle hold, whatever the desk does
+
+[Service]
+ExecStart=/usr/local/bin/fsla-box-idle
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
 """
 
 _WORKER_UNIT = """[Unit]
@@ -306,10 +332,13 @@ def prepare_script(grants: set[str]) -> str:
         "fi\n"
         "step units\n"
         + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
+            "@STEP@", boxes.STEP_TIMEOUT + boxes.step_run(_DOCKER)).replace(
             "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
             "@SECURITY@", " ".join(box_sandbox.security_opts())), "0755")
         + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))
-        + "systemctl daemon-reload; systemctl enable fsla-box-worker.service\n"
+        + heredoc("/usr/local/bin/fsla-box-idle", boxes.idle_guard(BOX_ROOT, "systemctl poweroff"), "0755")
+        + heredoc("/etc/systemd/system/fsla-box-idle.service", _IDLE_UNIT)
+        + "systemctl daemon-reload; systemctl enable fsla-box-worker.service fsla-box-idle.service\n"
         + clock + counters
         + "step check\n"
         f"docker run --rm --gpus all --network none {image} bash -c 'nvidia-smi --query-gpu=name,driver_version "
@@ -410,30 +439,15 @@ def _alive(pid: int | None) -> bool:
         return True
 
 
-def up(state: dict | None = None, kind: str | None = None) -> bool:
-    """Whether the box is up for its platforms: running, by this machine's state, and its tunnel open."""
-    state = state if state is not None else read_state(kind)
+#: `up`'s state where its caller gives none: read from this machine's state (a state read as None is no box)
+_READ: dict = {}
+
+
+def up(state: dict | None = _READ, kind: str | None = None) -> bool:
+    """Whether the box is up for its platforms: running, by this machine's state, and its tunnel open. A state given as
+    None is no box -- never the first provider's, which a second provider's start once read as its own."""
+    state = read_state(kind) if state is _READ else state
     return bool(state) and state.get("state") == "running" and _alive(state.get("tunnel"))
-
-
-def clock_offered() -> set[str]:
-    """The platforms whose box is up and whose host agent offered the clock lock when its start read it."""
-    out: set[str] = set()
-    for kind in dict.fromkeys(_kinds()):
-        state = read_state(kind)
-        if up(state) and "lock_clock" in (state.get("agent") or {}).get("offers", []):
-            out |= set(state.get("platforms", []))
-    return out
-
-
-def up_platforms() -> set[str]:
-    """The platforms whose box is up, every provider's (`fsla_devtools.graph.platforms` registers them)."""
-    out: set[str] = set()
-    for kind in dict.fromkeys(_kinds()):
-        state = read_state(kind)
-        if up(state):
-            out |= set(state.get("platforms", []))
-    return out
 
 
 # -- ssh and the tunnel ----------------------------------------------------------------------------------------------
@@ -681,14 +695,29 @@ def read_marks(text: str) -> dict:
             "last": float(last) + offset if last else None, "busy": bool(busy), "now": time.time()}
 
 
-def cold_start(state: dict, marks: dict) -> float | None:
-    """A start's COLD START, seconds: from its request to its worker registered, plus its first action's staging (the
-    worker fetching its inputs) -- its first action running, the wait for that action excluded; None until the first
-    action began."""
+def cold_start(state: dict, marks: dict) -> dict | None:
+    """A start's COLD START, by four times (this machine's clock): `asked` (its request), `billing_begins` (when its
+    provider began billing it, as the provider declares: `Box.billing_began`), `worker_ready` (its worker registered)
+    and `first_step` (its first step beginning its command: the worker ready plus that step's staging, so the wait for
+    work after a start by hand is not counted); `secs` the WAIT (asked to first step, the time value's) and
+    `billed_secs` the BILLED START (billing begins to first step, the money's: the wait where the provider declares no
+    billing start). None until the first action began."""
     asked = (state.get("start") or {}).get("asked")
     if not marks["first"] or not state.get("registered_at") or not asked:
         return None
-    return state["registered_at"] - asked + marks["first"][1]
+    first = state["registered_at"] + marks["first"][1]
+    billing = (state.get("start") or {}).get("billing_begins") or asked
+    return {"asked": round(asked, 1), "billing_begins": round(billing, 1), "worker_ready": round(state["registered_at"], 1),
+            "first_step": round(first, 1), "secs": round(first - asked, 1), "billed_secs": round(first - billing, 1)}
+
+
+def write_hold(settings: dict, address: str, hold: int) -> bool:
+    """The idle hold written to the box (`boxes.HOLD_FILE`), which its own idle guard reads."""
+    try:
+        return ssh(settings, address, f"mkdir -p {Path(boxes.HOLD_FILE).parent} && echo {int(hold)} > {boxes.HOLD_FILE}",
+                   60).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def _arm_minder(kind: str) -> int:
@@ -766,7 +795,10 @@ def mind(kind: str | None = None) -> int:
                          hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"]),
                          state.get("cold_starts", []))
         if hold != said:
-            print(f"gpu: the {kind} box {box}'s idle hold {hold} s", flush=True)
+            #: the box's own guard holds the same hold, whatever becomes of this minder
+            wrote = getattr(provider, "ends_idle", False) or write_hold(settings, state["box"]["address"], hold)
+            print(f"gpu: the {kind} box {box}'s idle hold {hold} s" + ("" if wrote else " (not written to the box: "
+                  "its guard keeps the last)"), flush=True)
             said = hold
         try:
             done = ssh(settings, state["box"]["address"], marks_command(), 60)
@@ -776,13 +808,13 @@ def mind(kind: str | None = None) -> int:
             continue
         marks = read_marks(done.stdout)
         if state.get("cold") is None and state.get("start"):
-            secs = cold_start(state, marks)
-            if secs is not None:
+            times = cold_start(state, marks)
+            if times is not None:
                 with host.file_lock(LOCK, label="gpu mind"):
                     state = read_state(kind)
                     if not state or state["box"]["id"] != box:
                         return 0
-                    sample = boxes.labelled({**state["start"], "secs": round(secs, 1), "at": round(time.time())},
+                    sample = boxes.labelled({**state["start"], **times, "at": round(time.time())},
                                             [*book.samples(), *state.get("cold_starts", [])])
                     state["cold"], state["cold_starts"] = sample["secs"], [*state.get("cold_starts", []), sample]
                     write_state(state, kind)
@@ -805,19 +837,34 @@ def mind(kind: str | None = None) -> int:
             return stop(kind) if provider.stops else destroy(kind)
 
 
-def start(minutes: int | None, kind: str | None = None) -> int:
+def worst_minutes(provider: object, settings: dict, book: boxes.Book, minutes: int, for_secs: int | None) -> float:
+    """A start's worst case, minutes: for one step (`for_secs`, a start on demand) its cold start (the median wait of
+    the kind its hold avoids), the step and the idle hold after it -- the hold, the lease that ends the box, is bounded
+    and the box's own guard holds it -- never past the cap; by hand, the cap and its margin past it (a minute where the
+    provider ends the box itself, else five: its guest power-off, its watchdog)."""
+    margin = 1 if getattr(provider, "ends_at_cap", False) else 5
+    if not for_secs:
+        return minutes + margin
+    from fsla_devtools.graph import placement
+
+    wait, _ = placement.cold_medians(book.samples(), provider.avoids, provider.cold_start_secs)
+    hold = book.hold(provider.cold_start_secs, settings, provider.avoids)
+    return min(minutes + margin, (wait + for_secs + hold + boxes.IDLE_MARGIN_SECS) / 60.0)
+
+
+def start(minutes: int | None, kind: str | None = None, for_secs: int | None = None, task: str | None = None) -> int:
     from fsla_devtools.graph import router
     from fsla_devtools.locks import host
 
     asked = time.time()
+    #: THE START'S OWNER, the ledger task: in the provider's state and the box's name (`boxes.owner`)
+    owner = boxes.owner(task)
     kind, settings, names, entry = _served(kind)
     provider = boxes.provider(kind, settings)
     minutes = minutes or settings["minutes"]
     book = boxes.book(kind, settings)
     limits = provider.limits() if hasattr(provider, "limits") else {}
-    #: the worst case past the cap: a minute where the provider ends the box itself, else five (its guest power-off,
-    #: its watchdog)
-    margin = 1 if getattr(provider, "ends_at_cap", False) else 5
+    worst = worst_minutes(provider, settings, book, minutes, for_secs)
     with host.file_lock(LOCK, label="gpu start"):
         state = read_state(kind)
         if up(state):
@@ -828,27 +875,42 @@ def start(minutes: int | None, kind: str | None = None) -> int:
             #: same box, never a second one
             box = boxes.Box.from_json(state["box"])
             seen = provider.status(box)
+            if seen.state == "STOPPED" and seen.verified and provider.stops:
+                #: its own idle guard (or its cap's shutdown) powered it off: stopped, its disk kept, resumed below
+                close_tunnel(state)
+                state["state"] = "stopped"
+                box.running_secs += max(0.0, time.time() - box.running_since) if box.running_since else 0.0
+                box.running_since = None
+                state["box"] = box.to_json()
+                print(f"gpu: the {kind} box {box.id} stopped itself (its idle guard, or its cap): resuming it",
+                      file=sys.stderr)
+        if state and state.get("state") == "running":
+            box = boxes.Box.from_json(state["box"])
+            seen = provider.status(box)
             if seen.state != "RUNNING" or not seen.address:
                 raise SystemExit(f"gpu: box {box.id} is {seen.state} (verified {seen.verified}), not running: "
                                  f"`bazel --gpu --provider {kind} status`, or `bazel --gpu --provider {kind} destroy`")
             box.address = seen.address
         elif state and state.get("state") == "stopped":
-            book.refuse(provider.cost(minutes + margin, minutes + margin), **limits)
+            book.refuse(provider.cost(worst, worst), **limits)
             box = provider.resume(boxes.Box.from_json(state["box"]))
             state["state"], state["box"], state["cold"] = "running", box.to_json(), None
-            state["start"] = {"kind": box.start_kind, "asked": asked, "env": environment_digest()}
+            state["start"] = {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
+                              "env": environment_digest()}
+            state["owner"] = owner
             _mark(state, "resumed, running")
         else:
-            book.refuse(provider.cost(minutes + margin, minutes + margin), **limits)
+            book.refuse(provider.cost(worst, worst), **limits)
             #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
             provider.direct = entry.get("buildbuddy")
-            box = provider.start(settings.get("image"), minutes)
+            box = provider.start(settings.get("image"), minutes, owner=owner)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
-                     "minutes": minutes, "cold": None,
-                     "start": {"kind": box.start_kind, "asked": asked, "env": environment_digest()}}
+                     "minutes": minutes, "cold": None, "owner": owner,
+                     "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
+                               "env": environment_digest()}}
         write_state(state, kind)
-        print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: at most "
-              f"${provider.cost(minutes + margin, minutes + margin):.2f}, capped at {minutes} min", file=sys.stderr)
+        print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: about ${provider.cost(worst, worst):.2f} at "
+              f"most{' for its step and idle hold' if for_secs else ''}, capped at {minutes} min", file=sys.stderr)
         if not reach(settings, box.address):
             raise SystemExit(f"gpu: the box {box.id} took no ssh key: `bazel --gpu --provider {kind} destroy` ends it")
         _mark(state, "reached")
@@ -884,6 +946,10 @@ def start(minutes: int | None, kind: str | None = None) -> int:
                 state["agent"] = json.loads(said.splitlines()[-1])
             hello = state["agent"] or {}
             print(f"gpu: the box's host agent: {agent.describe(hello) if hello.get('ok') else 'none'}", file=sys.stderr)
+            #: the box's own idle guard holds this hold from now, whatever becomes of this machine
+            write_hold(settings, box.address, book.hold(provider.cold_start_secs, settings, provider.avoids,
+                                                        hold_bound(provider, settings, book, state["box"], minutes),
+                                                        state.get("cold_starts", [])))
         router.ensure()
         pids = open_tunnel(settings, box.address, entry, kind)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]
@@ -1050,6 +1116,12 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("start", help="start (or resume) the box, open the tunnel, start its worker")
     p.add_argument("--minutes", type=int, help="this start's cap (default: the provider's `minutes`)")
+    p.add_argument("--task", help=f"the ledger task that owns the box (default: ${boxes.OWNER_ENV}; a start with "
+                   "neither is refused)")
+    p.add_argument("--for-secs", type=int, help="a start on demand for one step of this timeout: its worst case is the "
+                   "cold start, the step and the idle hold (the router's placement)")
+    sub.add_parser("price", help="the provider's price: its source of truth's, else its estimate, and the config's")
+    sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives one")
     sub.add_parser("status", help="the box by its provider's two reads, the tunnel and the worker")
     sub.add_parser("stop", help="close the tunnel and stop the box, keeping its disk")
     sub.add_parser("destroy", help="end its session, close the tunnel, destroy the box and its disk (two reads) and "
@@ -1062,7 +1134,20 @@ def main(argv: list[str]) -> int:
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     if a.action == "start":
-        return start(a.minutes, a.provider)
+        return start(a.minutes, a.provider, a.for_secs, a.task)
+    if a.action in ("price", "reconcile"):
+        from fsla_devtools.graph import placement
+
+        kind, settings, _, _ = _served(a.provider)
+        provider = boxes.provider(kind, settings)
+        if a.action == "price":
+            found = provider.price()
+            print(f"gpu: {kind}'s price ${found.dph:.4f} a running hour ({found.source})"
+                  + (f"; the machine config's price_dph ${settings['price_dph']:.4f} replaces it"
+                     if settings.get("price_dph") is not None else ""))
+        else:
+            print(f"gpu: {kind}'s book {placement.reconcile(kind, settings, provider)}")
+        return 0
     if a.action == "ssh":
         kind, settings, _, _ = _served(a.provider)
         box = _box(read_state(kind))
@@ -1077,5 +1162,5 @@ if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 
 
-__all__ = ["BOX_ROOT", "grants_of", "main", "prepare_script", "provider_entry", "tunnel_argv", "up", "up_platforms",
+__all__ = ["BOX_ROOT", "grants_of", "main", "prepare_script", "provider_entry", "tunnel_argv", "up",
            "worker_config"]

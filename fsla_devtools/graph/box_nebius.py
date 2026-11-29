@@ -9,15 +9,23 @@ The box: `settings["platform"]` / `["preset"]` (default `gpu-h100-sxm` / `1gpu-1
 the pricing policy `policy` (its cap `max_dph` a GPU-hour; the book books every minute at it), stopped (never deleted)
 when preempted, and never restarted after a guest power-off (`--recovery-policy FAIL`). Cloud-init gives root the
 settings' ssh key (its public half, `<ssh_key>.pub`).
+
+ITS PRICE (`price`) is Nebius's spot price of the platform (`billing v1alpha1 spot-price list`, the CLI as the
+profile; the highest of its regions'), capped at the policy's `max_dph` -- a preemptible VM pays the market price under
+its policy's cap -- plus the disk's `disk_dph`; else the cap itself, the estimate. Every running minute is still booked
+at the cap (`cost`). ITS BILLED TOTAL (`billed`) is a contract's billing export (`billing v1alpha1 one-time-export`,
+FOCUS 1.2 CSV: the BilledCost of the project's rows), where the settings name the contract (`billing_contract`); none
+without it. Its billing begins when the VM is RUNNING (`Box.billing_began`).
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
 
-from fsla_devtools.graph.boxes import Box, Setting, Status, arm_watchdog
+from fsla_devtools.graph.boxes import Billed, Box, Price, Setting, Status, arm_watchdog, box_name
 
 SETTINGS = {
     "key_file": Setting("path", None, "the CLI profile's credentials file (its own config; checked by existence and "
@@ -37,9 +45,16 @@ SETTINGS = {
     "max_dph": Setting("float", 2.50, "the pricing policy's cap, dollars a GPU-hour, at which every running minute is "
                        "booked"),
     "disk_dph": Setting("float", 0.02, "the boot disk's dollars an hour, booked for every minute the box exists"),
-    "minutes": Setting("int", 90, "a start's maximum lifetime: its watchdog deletes the box at it, whatever runs"),
+    "minutes": Setting("int", 150, "a start's maximum lifetime, its absolute end: its watchdog deletes the box at it, "
+                       "whatever runs, and the box powers itself off at it (the trial cap; 12 hours once a real run has "
+                       "proven the box's own idle guard)"),
     "cli": Setting("path", "~/.local/bin/nebius", "the provider's CLI"),
+    "billing_contract": Setting("str?", None, "the billing contract (its id) whose export reconciles the book; none: the "
+                                "book is not reconciled"),
 }
+
+#: how long a billing export may take to be ready, seconds
+EXPORT_SECS = 900
 
 #: how long a create, a stop or a start may take before it counts as failed
 WAIT_SECS = 600
@@ -137,6 +152,53 @@ class Nebius:
     def cost(self, running_minutes: float, minutes: float) -> float:
         return round((self.s["max_dph"] * running_minutes + self.s["disk_dph"] * minutes) / 60.0, 3)
 
+    def price(self) -> Price:
+        """The platform's spot price (the highest of its regions'), capped at the policy's `max_dph`, and the disk's;
+        else the cap, the estimate."""
+        estimate = round(self.s["max_dph"] + self.s["disk_dph"], 4)
+        code, out, err = self.cli("billing", "v1alpha1", "spot-price", "list", "--all", "--format", "json", timeout=120)
+        items = as_json(out).get("items", []) if code == 0 else []
+        spot = spot_price(items, self.s["platform"])
+        if spot is None:
+            why = f"exit {code}: {err.strip()[-200:]}" if code else f"no item of platform {self.s['platform']}"
+            return Price(estimate, f"estimate: the policy's cap and the disk (Nebius's spot price: {why})")
+        return Price(round(min(spot, self.s["max_dph"]) + self.s["disk_dph"], 4),
+                     "Nebius's spot price (billing v1alpha1 spot-price list) under the policy's cap, and the disk")
+
+    def billed(self, since: str | None) -> Billed:
+        """The project's billed total over the months from `since`'s to this one, by the contract's FOCUS export."""
+        source = "Nebius's billing export (one-time-export, FOCUS 1.2)"
+        contract = self.s.get("billing_contract")
+        if not contract:
+            return Billed(None, None, source, "no billing_contract setting: Nebius bills a contract, whose export this "
+                          "reads")
+        now = time.gmtime()
+        start, end = (since or time.strftime("%Y-%m", now))[:7], time.strftime("%Y-%m", now)
+        code, out, err = self.cli("billing", "v1alpha1", "one-time-export", "create", "--parent-id", contract,
+                                  "--start-period", start, "--end-period", end, "--format", "export_format_focus_1_2_csv",
+                                  timeout=300)
+        #: the export's own --format takes the output's flag: its reply is the CLI's default form, JSON or YAML
+        made = as_json(out)
+        found = re.search(r"resource_id[\"']?\s*:\s*[\"']?([\w-]+)", out)
+        export = made.get("metadata", {}).get("id") or made.get("resource_id") or (found.group(1) if found else None)
+        if code != 0 or not export:
+            return Billed(None, None, source, f"the export was not made (exit {code}): {(out + err)[-300:]}")
+        deadline = time.time() + EXPORT_SECS
+        while time.time() < deadline:
+            code, out, _ = self.cli("billing", "v1alpha1", "one-time-export", "get", "--id", export, "--format", "json",
+                                    timeout=120)
+            url = find_url(as_json(out)) if code == 0 else None
+            if url:
+                import urllib.request
+
+                with urllib.request.urlopen(url, timeout=300) as reply:
+                    text = reply.read().decode("utf-8", errors="replace")
+                dollars, as_of, items = focus_total(text, self.s["project"])
+                return Billed(dollars, as_of, f"{source} of contract {contract}, {start}..{end}", items=items) \
+                    if as_of else Billed(None, None, source, "the export holds no row of the project")
+            time.sleep(15)
+        return Billed(None, None, source, f"the export {export} was not ready in {EXPORT_SECS} s")
+
     def watchdog_script(self, box: Box) -> str:
         cli = f"{self.s['cli']} --profile {self.s['profile']}"
         return (f"{cli} compute instance delete --id {box.id}; sleep 60; for d in $({cli} compute disk list --parent-id "
@@ -144,8 +206,8 @@ class Nebius:
                 f"for i in json.load(sys.stdin).get('items',[]) if i['metadata'].get('name')=='{box.name}-boot'))\"); "
                 f"do {cli} compute disk delete --id $d; done")
 
-    def start(self, image: str, minutes: int) -> Box:
-        name = "fsla-box-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    def start(self, image: str, minutes: int, owner: str | None = None) -> Box:
+        name = box_name(owner, time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
         public = Path(self.s["ssh_key"] + ".pub").read_text().strip()
         started = time.time()
         code, out, err = self.cli(
@@ -186,6 +248,8 @@ class Nebius:
             if state == "RUNNING" and address:
                 box.address = address
                 box.running_since = time.time()
+                #: a VM is billed from RUNNING: the cold start's billing_begins
+                box.billing_began = box.running_since
                 box.phases[phase] = round(time.time() - box.created, 1)
                 return box
             if state in ("STOPPED", "STOPPING", "ERROR", "DELETING") and (ran or time.time() - since > 120):
@@ -267,4 +331,51 @@ class Nebius:
         return False
 
 
-__all__ = ["Nebius", "SETTINGS", "as_json", "user_data"]
+def spot_price(items: list[dict], platform: str) -> float | None:
+    """The highest spot price, dollars an hour, of `platform` among a spot-price listing's items (`SpotPrice`:
+    `compute_instance.platform`, `price.value`), or None."""
+    found = []
+    for item in items:
+        if (item.get("compute_instance") or {}).get("platform") != platform:
+            continue
+        try:
+            found.append(float((item.get("price") or {}).get("value")))
+        except (TypeError, ValueError):
+            continue
+    return max(found) if found else None
+
+
+def find_url(record: object) -> str | None:
+    """The first https URL anywhere in a CLI record (an export's download URL), or None."""
+    if isinstance(record, str):
+        return record if record.startswith("https://") else None
+    values = record.values() if isinstance(record, dict) else record if isinstance(record, list) else []
+    return next((u for u in (find_url(v) for v in values) if u), None)
+
+
+def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
+    """A FOCUS CSV's BilledCost summed over the rows naming `project` (its SubAccountId, or a ResourceId under it), the
+    latest ChargePeriodEnd among them (the book's date form), and each row as a part (its charge period and resource:
+    `boxes.attribute`); (0, None, ()) where none names it."""
+    import csv
+    import io
+
+    total, last, items = 0.0, None, []
+    for row in csv.DictReader(io.StringIO(text)):
+        if project not in (row.get("SubAccountId") or "") + " " + (row.get("ResourceId") or ""):
+            continue
+        try:
+            cost = float(row.get("BilledCost") or 0)
+        except ValueError:
+            continue
+        total += cost
+        if row.get("ChargePeriodStart") and row.get("ChargePeriodEnd"):
+            items.append({"start": row["ChargePeriodStart"], "end": row["ChargePeriodEnd"], "dollars": cost,
+                          "resource": row.get("ResourceId") or ""})
+        end = (row.get("ChargePeriodEnd") or "")[:16].replace(" ", "T")
+        if end and (last is None or end > last):
+            last = end
+    return round(total, 4), (last + "Z" if last and not last.endswith("Z") else last), tuple(items)
+
+
+__all__ = ["Nebius", "SETTINGS", "as_json", "find_url", "focus_total", "spot_price", "user_data"]

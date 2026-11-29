@@ -11,6 +11,7 @@ machine config overrides and caps it; the minder records a start's cold start an
 downloads or reaches a host: the provider's CLI is a fake script."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -45,7 +47,7 @@ class _Box(unittest.TestCase):
         (self.root / "key.pub").write_text("ssh-ed25519 AAAA test\n")
         self.book = self.root / "book.json"
         self.book.write_text(json.dumps({"ceiling": 10.0, "sessions": []}))
-        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.reload)
@@ -191,7 +193,16 @@ class Hold(_Box):
         self.assertEqual(marks["first"][1], 150.0)
         self.assertFalse(marks["busy"])
         state = {"start": {"kind": "resume_stopped", "asked": now - 400}, "registered_at": now - 325}
-        self.assertAlmostEqual(gpu.cold_start(state, marks), 225.0)
+        #: four times: the ask, billing's start (the provider declares none here: the ask), the worker, the first step
+        times = gpu.cold_start(state, marks)
+        self.assertAlmostEqual(times["secs"], 225.0, delta=0.2)
+        self.assertAlmostEqual(times["billed_secs"], 225.0, delta=0.2)
+        self.assertAlmostEqual(times["first_step"] - times["worker_ready"], 150.0, delta=0.2)
+        #: the provider's own start of billing (a VM RUNNING 20 s after the ask): the billed start is the shorter
+        state["start"]["billing_begins"] = now - 380
+        times = gpu.cold_start(state, marks)
+        self.assertAlmostEqual((times["secs"], times["billed_secs"])[1], 205.0, delta=0.2)
+        self.assertAlmostEqual(times["secs"] - times["billed_secs"], 20.0, delta=0.2)
         none = gpu.read_marks(f"\n\nop-1\n{int(now)}\n")
         self.assertIsNone(gpu.cold_start(state, none))
         self.assertTrue(none["busy"])
@@ -492,14 +503,121 @@ class SandboxProfiles(unittest.TestCase):
         self.assertNotIn("userns", old)
 
 
+class IdleGuard(unittest.TestCase):
+    """THE BOX-SIDE IDLE GUARD (boxes.IDLE_GUARD), run here in a directory of its own: the box ends itself once no
+    action is in flight and none began for its hold plus the margin, whatever the desk does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.marks, self.work, self.hold = root / "marks", root / "box" / "work", root / "hold"
+        self.marks.mkdir()
+        self.work.mkdir(parents=True)
+        self.script = root / "fsla-box-idle"
+        self.script.write_text(boxes.idle_guard(str(root / "box"), f"echo ended > {root / 'ended'}", poll=1,
+                                                marks=str(self.marks), hold_file=str(self.hold)))
+        self.script.chmod(0o755)
+        self.ended = root / "ended"
+
+    def once(self) -> bool:
+        import subprocess
+
+        return subprocess.run(["bash", str(self.script), "once"]).returncode == 0
+
+    def aged(self, path: Path, secs: int) -> None:
+        path.touch()
+        os.utime(path, (time.time() - secs, time.time() - secs))
+
+    def test_it_ends_the_box_once_no_action_began_for_the_hold_and_its_margin(self):
+        self.hold.write_text("300\n")
+        self.aged(self.marks / "last-action", 300 + boxes.IDLE_MARGIN_SECS + 5)
+        self.assertTrue(self.once())
+        self.aged(self.marks / "last-action", 300 + boxes.IDLE_MARGIN_SECS - 30)
+        self.assertFalse(self.once())
+
+    def test_an_action_in_flight_holds_the_box_however_old_the_last_start(self):
+        self.hold.write_text("60\n")
+        self.aged(self.marks / "last-action", 10_000)
+        (self.work / "op-1").mkdir()
+        self.assertFalse(self.once())
+
+    def test_before_any_action_the_guard_counts_from_its_arming(self):
+        self.hold.write_text("60\n")
+        self.aged(self.marks / "armed", 60 + boxes.IDLE_MARGIN_SECS + 5)
+        self.assertTrue(self.once())
+        self.aged(self.marks / "armed", 10)
+        self.assertFalse(self.once())
+
+    def test_no_hold_or_a_hold_that_is_no_number_ends_nothing(self):
+        self.aged(self.marks / "last-action", 10_000)
+        self.assertFalse(self.once())
+        self.hold.write_text("soon\n")
+        self.assertFalse(self.once())
+
+    def test_its_loop_runs_the_box_s_end_and_exits(self):
+        import subprocess
+
+        self.hold.write_text("0\n")
+        self.aged(self.marks / "last-action", boxes.IDLE_MARGIN_SECS + 5)
+        done = subprocess.run(["bash", str(self.script)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.ended.read_text(), "ended\n")
+        self.assertIn("the box ends", done.stdout)
+
+    def test_the_recipe_installs_it_as_a_unit_from_every_boot_and_the_box_powers_off(self):
+        script = gpu.prepare_script(set())
+        self.assertIn("/usr/local/bin/fsla-box-idle", script)
+        self.assertIn("/etc/systemd/system/fsla-box-idle.service", script)
+        self.assertIn("systemctl poweroff", script)
+        self.assertIn("enable fsla-box-worker.service fsla-box-idle.service", script)
+
+
+class StepTimeout(unittest.TestCase):
+    """A STEP'S OWN TIMEOUT on a box (boxes.STEP_TIMEOUT, step_run): a device action's stated timeout bounds its run,
+    and its end past it is the worker's timeout (its side channel), never a fault."""
+
+    def run_step(self, command: str, timeout: str | None) -> tuple[int, str]:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            channel = Path(tmp) / "side"
+            env = {**os.environ, "FSLA_SIDE_CHANNEL": str(channel)}
+            env.pop("FSLA_STEP_TIMEOUT_S", None)
+            if timeout:
+                env["FSLA_STEP_TIMEOUT_S"] = timeout
+            script = "set -euo pipefail\n" + boxes.STEP_TIMEOUT + boxes.step_run('"$@"')
+            done = subprocess.run(["bash", "-c", script, "step", *command.split()], env=env, timeout=60)
+            return done.returncode, channel.read_text() if channel.exists() else ""
+
+    def test_a_step_past_its_stated_timeout_ends_as_a_timeout(self):
+        rc, said = self.run_step("sleep 5", "1")
+        self.assertEqual(rc, 124)
+        self.assertEqual(json.loads(said), {"failure": "timeout"})
+
+    def test_a_step_within_it_or_with_none_keeps_its_own_exit(self):
+        self.assertEqual(self.run_step("true", "30"), (0, ""))
+        self.assertEqual(self.run_step("false", None), (1, ""))
+
+    def test_the_worker_takes_its_longest_step_from_the_box_s_lifetime_and_hands_the_stated_timeout_on(self):
+        from fsla_devtools.graph import router as routes
+
+        provider = {"kind": "nebius", "settings": {"minutes": 150}, "worker_port": 50161,
+                    "platforms": [{"name": "h100", "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}]}
+        worker = gpu.worker_config(provider)["workers"][0]["local"]
+        self.assertEqual(worker["max_action_timeout_s"], 150 * 60)
+        self.assertEqual(worker["additional_environment"]["FSLA_STEP_TIMEOUT_S"], {"property": routes.TIMEOUT})
+        self.assertEqual(worker["additional_environment"]["FSLA_SIDE_CHANNEL"], "side_channel_file")
+
+
 class Registration(_Box):
-    def test_a_box_s_platforms_register_only_while_it_is_up(self):
-        with mock.patch.object(gpu, "up_platforms", return_value=set()):
-            self.assertEqual(platforms.remote(), [])
-        with mock.patch.object(gpu, "up_platforms", return_value={"h100", "h100_exclusive"}):
-            up = platforms.remote()
-            self.assertEqual([p["name"] for p in up], ["h100", "h100_exclusive"])
-            self.assertEqual(up[0]["exec_properties"]["gpu_arch"], "sm_90a")
+    def test_a_provider_s_platforms_register_whatever_box_is_up(self):
+        #: the router places each step and starts a box on demand: Bazel sees the need sets, never a box's state
+        self.assertIsNone(gpu.read_state("nebius"))
+        up = platforms.remote()
+        self.assertEqual([p["name"] for p in up], ["h100", "h100_exclusive"])
+        self.assertEqual(up[0]["exec_properties"]["gpu_arch"], "sm_90a")
+        self.assertEqual(up[0]["exec_properties"]["gpu_image"], router.box_image())
 
     def test_under_a_router_of_boxes_alone_bazel_s_host_platform_keeps_its_actions_here(self):
         line = (f"build --allowed_strategies_by_exec_platform={platforms.HOST_RESOLVED}="
@@ -525,6 +643,11 @@ class Registration(_Box):
         self.assertFalse(gpu.up({"state": "running", "tunnel": None}))
         self.assertTrue(gpu.up({"state": "running", "tunnel": os.getpid()}))
         self.assertFalse(gpu.up({"state": "stopped", "tunnel": os.getpid()}))
+        #: a state read as None is no box, never the router's first provider's (a second provider's start once took
+        #: the first's box for its own)
+        gpu.write_state({"kind": "nebius", "state": "running", "tunnel": os.getpid(), "box": {"id": "vm"}}, "nebius")
+        self.assertTrue(gpu.up())
+        self.assertFalse(gpu.up(None))
 
 
 class FakeProvider:
@@ -534,8 +657,9 @@ class FakeProvider:
     def __init__(self):
         self.calls = []
 
-    def start(self, image, minutes):
+    def start(self, image, minutes, owner=None):
         self.calls.append(("start", image, minutes))
+        self.owner = owner
         now = time.time()
         return boxes.Box(kind="nebius", id="vm-1", name="fsla-box-x", address="203.0.113.7", created=now - 60,
                          running_since=now - 30, phases={}, start_kind="from_image")
@@ -590,10 +714,11 @@ class Lifecycle(_Box):
         self.assertEqual((state["state"], state["box"]["id"], state["tunnel"]), ("running", "vm-1", os.getpid()))
         self.assertEqual(self.fake.calls[0], ("start", "fsla-box", 30))
         self.assertTrue(gpu.up())
-        self.assertEqual(gpu.up_platforms(), {"h100", "h100_exclusive"})
-        #: the box's own backstop at the cap, then its worker's config over ssh
+        #: the box's own backstop at the cap, its own idle guard's hold (the provider's declared cold start, none booked
+        #: yet), then its worker's config over ssh
         commands = [c.args[2] for c in self.ssh.call_args_list]
         self.assertIn("shutdown -h +30 >/dev/null 2>&1 || true", commands)
+        self.assertIn(f"mkdir -p /etc/fsla-box && echo 320 > {boxes.HOLD_FILE}", commands)
         self.assertTrue(any(gpu.BOX_CONFIG in c for c in commands))
         with mock.patch.object(gpu, "close_tunnel"):
             self.assertEqual(gpu.stop(), 0)
@@ -611,7 +736,7 @@ class Lifecycle(_Box):
         self.assertTrue(session["gone"])
         self.assertGreater(session["running_minutes"], 9.9)
 
-    def test_the_start_reads_the_box_s_host_agent_and_its_platforms_grant_the_clock_lock_exactly_when_it_offers_it(self):
+    def test_the_start_reads_the_box_s_host_agent_s_offer_which_the_placer_reads_for_a_clock_step(self):
         from fsla_devtools import agent
 
         offered = json.dumps({"ok": True, "protocol": 1, "root": True, "offers": ["gpu_lock", "lock_clock"],
@@ -623,15 +748,14 @@ class Lifecycle(_Box):
 
         self.ssh.side_effect = ssh
         self.assertEqual(gpu.start(30), 0)
+        #: the offer the router's placer reads before it places a step that locks the clock here (test_placement, Clock)
         self.assertEqual(gpu.read_state()["agent"]["offers"], ["gpu_lock", "lock_clock"])
-        self.assertEqual(gpu.clock_offered(), {"h100", "h100_exclusive"})
         offered = ""
         with mock.patch.object(gpu, "close_tunnel"):
             self.assertEqual(gpu.stop(), 0)
         self.assertEqual(gpu.start(30), 0)
-        #: no agent answering on the box: no platform of it grants the clock lock
+        #: no agent answering on the box: no offer, so no clock step is placed on it
         self.assertIsNone(gpu.read_state()["agent"])
-        self.assertEqual(gpu.clock_offered(), set())
 
     def test_the_minder_records_the_cold_start_and_stops_the_box_after_its_hold(self):
         self.assertEqual(gpu.start(30), 0)
@@ -695,6 +819,65 @@ class Lifecycle(_Box):
         self.assertNotIn(("stop", "vm-1"), self.fake.calls)
         self.assertNotIn("cold_starts", gpu.read_state())
 
+    def test_a_box_its_own_guard_powered_off_is_resumed_not_refused(self):
+        self.assertEqual(gpu.start(30), 0)
+        state = gpu.read_state()
+        state["tunnel"] = None
+        gpu.write_state(state)
+        with mock.patch.object(self.fake, "status", lambda box: boxes.Status("STOPPED", None, True)), \
+                redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(gpu.start(30), 0)
+        self.assertIn(("resume", "vm-1"), self.fake.calls)
+        self.assertIn("stopped itself", said.getvalue())
+        self.assertEqual(gpu.read_state()["start"]["kind"], "resume_stopped")
+
+    def test_a_start_on_demand_is_bounded_by_its_step_and_hold_never_its_whole_cap(self):
+        book = boxes.Book(self.book)
+        #: by hand: the cap and its margin; for one step: the cold start (320 s declared), the step, the hold (320 s)
+        #: and the guard's margin, never past the cap
+        self.assertEqual(gpu.worst_minutes(self.fake, {}, book, 600, None), 605)
+        self.assertAlmostEqual(gpu.worst_minutes(self.fake, {}, book, 600, 300),
+                               (320 + 300 + 320 + boxes.IDLE_MARGIN_SECS) / 60)
+        self.assertEqual(gpu.worst_minutes(self.fake, {}, book, 10, 3600), 15)
+        #: a 12-hour cap past a $1 ceiling: a start by hand is refused, one for a short step is not
+        self.book.write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
+        with self.assertRaises(SystemExit):
+            gpu.start(720)
+        self.assertEqual(gpu.start(720, for_secs=60), 0)
+
+    def test_the_minder_writes_its_hold_to_the_box_s_own_guard(self):
+        self.assertEqual(gpu.start(30), 0)
+        now = int(time.time())
+        busy = mock.Mock(returncode=0, stdout=f"\n{now - 5}\nop-1\n{now}\n", stderr="")
+        replies = iter([busy])
+
+        def ssh(settings, address, command, *rest, **kw):
+            if "fsla-box/first-action" in command:
+                try:
+                    return next(replies)
+                except StopIteration:
+                    state = gpu.read_state()
+                    state["state"] = "stopped"
+                    gpu.write_state(state)
+            return busy
+        self.ssh.side_effect = ssh
+        self.ssh.reset_mock()
+        with mock.patch.object(gpu.time, "sleep"):
+            self.assertEqual(gpu.mind(), 0)
+        commands = [c.args[2] for c in self.ssh.call_args_list]
+        self.assertIn(f"mkdir -p /etc/fsla-box && echo 320 > {boxes.HOLD_FILE}", commands)
+
+    def test_a_start_names_its_owner_task_and_none_without_one_is_refused(self):
+        with mock.patch.dict(os.environ, {"FSLA_TASK": ""}):
+            with self.assertRaisesRegex(SystemExit, "name the ledger task that owns the box"):
+                gpu.start(30)
+            self.assertEqual(self.fake.calls, [])
+            self.assertEqual(gpu.start(30, task="T77"), 0)
+        self.assertEqual((gpu.read_state()["owner"], self.fake.owner), ("T77", "T77"))
+        self.assertEqual(boxes.box_name("T77", "20261129-101500"), "fsla-box-t77-20261129-101500")
+        with self.assertRaisesRegex(SystemExit, "a task is letters"):
+            boxes.owner("T 1; rm")
+
     def test_a_start_past_the_ceiling_rents_nothing(self):
         self.book.write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
         with self.assertRaises(SystemExit):
@@ -717,6 +900,7 @@ class Lifecycle(_Box):
 #: the provider's CLI, faked: its replies read from a script directory's state, every call appended to calls.txt
 FAKE_CLI = r'''#!/usr/bin/env python3
 import json, sys
+from contextlib import redirect_stderr
 from pathlib import Path
 here = Path(__file__).parent
 state = json.loads((here / "state.json").read_text())

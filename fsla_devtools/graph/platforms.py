@@ -11,11 +11,15 @@ before it cannot serve it:
   `host.device_grants`, declared in the config and trusted, never probed -- by default `gpu_exclusive`, since the GPU
   lock admits one exclusive holder, and not the counters -- and `gpu_clock_lock` exactly when this machine's host agent
   offers its clock lock (fsla_devtools.agent), never declared);
-- each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
-  executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
-  Bazel would run its test on this machine's device; one a router's provider serves is registered only while its box
-  is up (fsla_devtools.graph.gpu), a provider of a lower rank's first (`fsla_devtools.graph.boxes.RANKS`: Modal's
-  before a rented box's).
+- each entry of `host.gpu_platforms`, ONE PLATFORM PER NEED SET (Blake, 2026-11-29: placement lives in the router, not
+  Bazel): its architecture, its result-changing grants, the image its actions run in and a card model where a
+  measurement names one (`card`), with its own `exec_properties` (a pool's, its resources) -- never a provider: any of
+  the router's provider entries may serve it, and the router places each step on one at dispatch, starting a stopped
+  box on demand (fsla_devtools.graph.placement), so a result is one cache entry whichever provider ran it. Registered
+  while Bazel has an executor (`host.remote_executor`, or the router's), since with none Bazel would run its test on
+  this machine's device, in the config's order. A provider's platform granting `gpu_clock_lock` keeps
+  its grant (a need set's); the router places such a step only on a box whose host agent offers the clock lock
+  (fsla_devtools.graph.placement, by the box state's `agent` offer).
 
 EVERY GPU PLATFORM'S EXEC PROPERTIES ARE ITS PASS'S KEY: the Command of an action on it carries them, and the action's
 digest (and this machine's action cache) holds the Command. So each carries its architecture and grants
@@ -68,6 +72,10 @@ REQUIRES = {"gpu_clock_lock": "gpu_exclusive"}
 #: property of this machine's devices on `local`: they and the grants' names are no entry's own exec properties
 ROUTING_ARCH = "gpu_arch"
 DEVICES_PROPERTY = "gpu_devices"
+#: the routing properties of the image a provider's platform runs its actions in and of a platform's card model
+#: (fsla_devtools.graph.router.IMAGE_PROPERTY, CARD_PROPERTY)
+ROUTING_IMAGE = "gpu_image"
+ROUTING_CARD = "gpu_card"
 #: Bazel's reserved exec property prefix (`resources:<name>`: its own resource manager's request) and the GPU-sharing
 #: property a platform names instead (`fsla_devtools.graph.router.SLOTS`)
 BAZEL_RESOURCES = "resources:"
@@ -75,7 +83,7 @@ SLOTS = "gpu_slots"
 BACKENDS = ("executor",)
 #: a `host.gpu_platforms` entry's keys: the required ones, then the optional ones
 REQUIRED = ("name", "arch", "backend")
-OPTIONAL = ("grants", "exec_properties")
+OPTIONAL = ("grants", "exec_properties", "card")
 #: the platforms' repository, as the root module sees it, and the name of this machine's own platform
 REPO = "host_platforms"
 LOCAL = "local"
@@ -146,6 +154,9 @@ def invalid(value: object) -> str | None:
         grants = entry.get("grants", [])
         if not isinstance(grants, list) or not set(grants) <= set(GRANTS) or len(set(grants)) != len(grants):
             return f"{name}: grants are distinct ones of {list(GRANTS)}, got {grants!r}"
+        card = entry.get("card")
+        if card is not None and (not isinstance(card, str) or not _NAME.fullmatch(card)):
+            return f"{name}: card is a card model in lowercase letters, digits and _ (e.g. h100_sxm), got {card!r}"
         props = entry.get("exec_properties", {})
         if not isinstance(props, dict) or not all(isinstance(k, str) and "=" not in k and isinstance(v, str)
                                                   for k, v in props.items()):
@@ -155,10 +166,10 @@ def invalid(value: object) -> str | None:
             return (f"{name}: exec_properties {bazels} are under Bazel's reserved {BAZEL_RESOURCES!r} prefix, which Bazel "
                     "reads as its own resource manager's request, also for a remote action, and refuses where it tracks "
                     f"no such resource; a GPU platform's share of its box is {SLOTS!r} (a count)")
-        reserved = sorted(set(props) & {ROUTING_ARCH, DEVICES_PROPERTY, *GRANTS})
+        reserved = sorted(set(props) & {ROUTING_ARCH, ROUTING_IMAGE, ROUTING_CARD, DEVICES_PROPERTY, *GRANTS})
         if reserved:
             return (f"{name}: exec_properties {reserved} are the routing properties and the devices', written from arch, "
-                    "grants and host.devices")
+                    "grants, card, the box image and host.devices")
     if len(set(names)) != len(names):
         return f"the names are distinct, got {names}"
     return None
@@ -221,30 +232,21 @@ def _keyed(p: dict, own: dict) -> dict[str, str]:
 
 def remote() -> list[dict]:
     """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
-    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), a router's provider's only while its
-    box is up; each with its routing properties."""
+    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), in the config's order, each with
+    its routing properties -- a platform the router's providers serve also the image their boxes run its actions in
+    (`router.box_image`). Whether a box is up is the router's at dispatch, never Bazel's."""
     from fsla_devtools.graph import router
 
     if not router.executor():
         return []
-    from fsla_devtools.graph import boxes, gpu
-
     routed = router.provider_platforms()
-    live = gpu.up_platforms() if routed else set()
-    clocked = gpu.clock_offered() if routed else set()
     out = []
     for entry in config.machine("host.gpu_platforms") or []:
         p = {"grants": [], "exec_properties": {}} | entry
-        if p["name"] in routed and p["name"] not in live:
-            continue
-        if p["name"] in routed and AGENT_GRANT in p["grants"] and p["name"] not in clocked:
-            #: a box grants the clock lock exactly when its host agent offers it (its start reads the offer)
-            p = p | {"grants": [g for g in p["grants"] if g != AGENT_GRANT]}
+        if p["name"] in routed:
+            p["image"] = router.box_image()
         out.append(p | {"exec_properties": _keyed(p, p["exec_properties"])})
-    #: THE PROVIDERS' RANK: a platform of a provider of a lower rank first (Modal's before a rented box's), so Bazel
-    #: takes it for every need it meets; the others keep the config's order, beside the boxes'
-    last = max(boxes.RANKS.values())
-    return sorted(out, key=lambda p: boxes.rank(routed[p["name"]]) if p["name"] in routed else last)
+    return out
 
 
 def need_set(needs: list[str]) -> str:
@@ -278,7 +280,7 @@ def unserved_hint(output: str) -> str | None:
     """THE HINT FOR AN UNSERVED NEED: where Bazel's output refuses a directly requested device test as incompatible with
     `//platforms:no_platform_serves_<needs>` (the bare message says nothing of what to do), the longer message the front
     door prints after it -- this machine's platforms, the config keys that add one (`host.gpu_platforms`, the router's
-    executors) and `bazel --gpu start` for a provider's box -- or None where the output holds no such refusal. Reads
+    executors) -- or None where the output holds no such refusal. Reads
     the dev config's platforms and executors only, never a credential."""
     from fsla_devtools.graph import router
 
@@ -303,8 +305,8 @@ def unserved_hint(output: str) -> str | None:
             if named and not router.executor() else ""),
         "  router executors (host.router.executors): " + ("; ".join(executors) or "none"),
         "  A platform that has the needs is added by a host.gpu_platforms entry (README.md#gpu-routing), served by an "
-        "executor key of the router; a provider's registers only while its box is up: `bazel --gpu start` (the "
-        "configured provider's), then run again."])
+        "executor key of the router (a provider entry's platforms; the router places each step on a provider and starts "
+        "its box on demand)."])
 
 
 def _platform(p: dict) -> str:

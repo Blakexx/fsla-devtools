@@ -143,6 +143,13 @@ MACHINE: dict[str, dict[str, Key]] = {
                              "\"exec_properties\" (the pool's: e.g. Pool, container-image, gpu_slots)}, "
                              "registered while Bazel has an executor (`remote_executor`, or the router's). Null or "
                              "[]: this machine's own platform alone"),
+        #: THE TIME VALUE (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
+        #: providers rate, and just pick the smallest"): the router places a GPU step where its waiting at this rate plus
+        #: the provider's money is least (fsla_devtools.graph.placement); one command's by `--gpu_urgency`
+        "gpu_time_value_dph": Key("float", 30.0, "dollars an hour of waiting for a GPU step's result, which the router's "
+                                  "placement weighs against a provider's price (a placeholder: set it to what your "
+                                  "time is worth); one command's by the front door's `--gpu_urgency=batch` (0: the "
+                                  "cheapest money alone) or `--gpu_urgency=<dollars an hour>`"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),

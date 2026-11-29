@@ -376,7 +376,7 @@ class UnservedHint(_Config):
              "  //tests:unit_cuda   <-- target platform (@@platforms//host:host) didn't satisfy constraint "
              "@@fsla_devtools+//platforms:no_platform_serves_sm_90a\n")
 
-    def test_it_names_the_machine_s_platforms_the_keys_that_add_one_and_the_gpu_start(self):
+    def test_it_names_the_machine_s_platforms_and_the_keys_that_add_one(self):
         self.host(devices=[CARD], gpu_platforms=[H100])
         with mock.patch.object(devices, "configured", return_value=[CARD]):
             text = platforms.unserved_hint(self.BAZEL)
@@ -385,7 +385,9 @@ class UnservedHint(_Config):
         self.assertIn("host.gpu_platforms names: h100_shared", text)
         self.assertIn("only while Bazel has an executor", text)
         self.assertIn("router executors (host.router.executors): none", text)
-        self.assertIn("bazel --gpu start", text)
+        #: a provider's box is the router's to start, at dispatch: nothing to start by hand
+        self.assertIn("starts its box on demand", text)
+        self.assertNotIn("bazel --gpu start", text)
 
     def test_a_machine_with_no_device_says_it_has_no_platform(self):
         with mock.patch.object(devices, "configured", return_value=[]):
@@ -408,7 +410,7 @@ class UnservedHint(_Config):
         text = out.getvalue().decode()
         self.assertEqual(code, 1)
         self.assertTrue(text.startswith(self.BAZEL))
-        self.assertIn("bazel --gpu start", text.split(self.BAZEL, 1)[1])
+        self.assertIn("starts its box on demand", text.split(self.BAZEL, 1)[1])
         #: a run that succeeds, or fails otherwise, prints nothing more
         for script, want in (("import sys; sys.stderr.write('fine\\n')", 0), ("import sys; sys.exit(3)", 3)):
             out = io.BytesIO()

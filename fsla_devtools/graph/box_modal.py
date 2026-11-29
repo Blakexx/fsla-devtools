@@ -28,8 +28,14 @@ THE IDLE END: with no action in flight and none started for the idle hold it is 
 `COLD_START_SECS` until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
 closes, so its platforms stop registering, and `bazel --gpu destroy` books it.
 
-THE MONEY: every running minute at the settings' prices (`gpu_dph`, and `cpu_dph` a core, `mem_dph` a GiB, Modal's
-sandbox rates), against the spend book's ceiling, a start's own cap `run_usd` and the calendar month's `month_usd`.
+THE MONEY: every running minute is booked at the settings' prices (`gpu_dph`, and `cpu_dph` a core, `mem_dph` a GiB,
+Modal's sandbox rates), against the spend book's ceiling, a start's own cap `run_usd` and the calendar month's
+`month_usd`. ITS PRICE (`price`) is Modal's own rates (`Workspace.billing.rates()`: the GPU's, a core's and a GiB's, each
+found by its key), else the settings' estimate. ITS CREDITS (`credits_usd`, the plan's monthly credits) price a step at
+0 while what is left of them this month covers the step's worst case, and at the list price after (Blake, 2026-11-29),
+under the caps; the month's use is Modal's metered cost of the cycle (`billing.summary()`) where it answers, else the
+book's. ITS BILLED TOTAL (`billed`) is Modal's hourly cost report of the app (`billing.report`), from the book's first
+day to the start of today.
 """
 from __future__ import annotations
 
@@ -39,7 +45,20 @@ import subprocess
 import time
 from pathlib import Path
 
-from fsla_devtools.graph.boxes import ACTION_MARKS, Box, Setting, Status, arm_watchdog
+from fsla_devtools.graph.boxes import (
+    ACTION_MARKS,
+    HOLD_FILE,
+    STEP_TIMEOUT,
+    Billed,
+    Box,
+    Price,
+    Setting,
+    Status,
+    arm_watchdog,
+    box_name,
+    idle_guard,
+    step_run,
+)
 
 SETTINGS = {
     "key_file": Setting("path", None, "Modal's own token file (its client's config: checked by existence and mode, "
@@ -64,12 +83,16 @@ SETTINGS = {
     "run_usd": Setting("float", 2.0, "a start's worst case is refused above this"),
     "month_usd": Setting("float", 30.0, "the calendar month's booked sessions plus a start's worst case are refused "
                          "above this (the account's monthly credits)"),
+    "credits_usd": Setting("float", 30.0, "the plan's monthly credits: a step is priced at 0 while what is left of them "
+                           "covers its worst case, at the list price after"),
     "python": Setting("path", "~/.local/share/uv/tools/modal/bin/python", "the interpreter of Modal's own client"),
 }
 
-#: Modal ranks before a rented box: its platforms register first, so Bazel takes them for every need they meet
-#: (Blake, 2026-11-29: Modal for every GPU action it can serve, the box for what Modal lacks: gpu_clock_lock)
-RANK = 0
+#: MODAL'S SANDBOX MAXIMUM: a sandbox lives at most 24 hours (Modal's limit on a Sandbox's `timeout`); a start's
+#: `minutes` past it is refused
+MAX_MINUTES = 24 * 60
+#: a rate of Modal's below this many dollars is read as a second's, at or above it as an hour's
+PER_SECOND_BELOW = 0.1
 #: THE MEASURED COLD START (T79's runs, 2026-11-29, fsla-scratch workflows/c7074ef4/modal-provider-progress.md): a start
 #: about 23 s from the ask to the worker registered, then about 150 s of its first action staging the environment's
 #: 27,416 inputs from the Volume onto the sandbox's disk -- the idle hold until the book records one
@@ -98,8 +121,7 @@ def _script(path: str, text: str) -> str:
 _ACTION = """#!/bin/bash
 # AN ACTION IN THE MODAL SANDBOX (NativeLink's entrypoint, fsla_devtools.graph.box_modal): the sandbox is the pinned
 # devbox_base with the GPU, its outbound network cut; NativeLink hands the action its directory and environment
-""" + ACTION_MARKS + """exec "$@"
-"""
+""" + ACTION_MARKS + STEP_TIMEOUT + step_run('"$@"')
 
 _WORKER = """#!/bin/bash
 # THE SANDBOX'S WORKER (fsla_devtools.graph.box_modal): NativeLink on the config the front door wrote, detached; the
@@ -131,21 +153,9 @@ sys.stdout.write(text.replace(json.dumps(sys.argv[3]), json.dumps(key)))' @KEY_E
 esac
 """
 
-_IDLE = """#!/bin/bash
-# THE SANDBOX'S IDLE END (fsla_devtools.graph.box_modal): no action in flight and none started for @IDLE@ s -> the
-# session's end, then sshd stopped, which ends the sandbox
-touch -a /run/fsla-box/last-action
-while sleep 30; do
-  [ -n "$(ls -A @ROOT@/work 2>/dev/null)" ] && continue
-  age=$(( $(date +%s) - $(stat -c %Y /run/fsla-box/last-action) ))
-  if [ "$age" -ge @IDLE@ ]; then
-    echo "fsla-box-idle: $(date -u +%FT%TZ) idle ${age} s: the session ends"
-    /usr/local/bin/fsla-box-end
-    kill "$(cat /run/fsla-box/sshd.pid)"
-    exit 0
-  fi
-done
-"""
+#: THE SANDBOX'S IDLE END: the box-side idle guard (fsla_devtools.graph.boxes.IDLE_GUARD), which ends the session and
+#: then sshd, which ends the sandbox
+_IDLE_END = '/usr/local/bin/fsla-box-end; kill "$(cat /run/fsla-box/sshd.pid)"'
 
 #: THE SESSION'S END: the worker stopped, last use recorded on the Volume, the LRU sweep to the cap, the Volume synced
 _END = r'''#!/usr/bin/python3 -I
@@ -218,7 +228,6 @@ def _fill(text: str, settings: dict, root: str, mount: str, worker: str) -> str:
 
     return (text.replace("@ROOT@", root).replace("@MOUNT@", mount).replace("@LOG@", LOG).replace("@WORKER@", worker)
             .replace("@KEY_ENV@", KEY_ENV).replace("@CONFIG@", CONFIG).replace("@KEY_PLACE@", gpu.KEY_PLACE)
-            .replace("@IDLE@", str(settings.get("idle_hold_secs", COLD_START_SECS)))
             .replace("@CAP@", str(settings["cache_max_gb"])))
 
 
@@ -231,10 +240,12 @@ def setup_script(settings: dict, root: str) -> str:
     """What goes into a fresh sandbox over ssh before its worker starts: the action's entrypoint, the worker's
     launcher, the idle watcher and the session's end."""
     worker = f"{BIN}/fsla-box-worker"
-    return ("#!/bin/bash\nset -euo pipefail\nmkdir -p /etc/fsla-box /run/fsla-box\ntouch /run/fsla-box/last-action\n"
+    hold = int(settings.get("idle_hold_secs", COLD_START_SECS))
+    return ("#!/bin/bash\nset -euo pipefail\nmkdir -p /etc/fsla-box /run/fsla-box\n"
+            f"echo {hold} > {HOLD_FILE}\n"
             + _script(f"{BIN}/fsla-box-action", _fill(_ACTION, settings, root, MOUNT, worker))
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
-            + _script(f"{BIN}/fsla-box-idle", _fill(_IDLE, settings, root, MOUNT, worker))
+            + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))
             + _script(f"{BIN}/fsla-box-end", end_script(settings, root))
             + "echo set-up\n")
 
@@ -254,7 +265,6 @@ class Modal:
     stops = False
     #: Modal ends the sandbox at the start's minutes itself (fsla_devtools.graph.boxes: the worst case is the cap)
     ends_at_cap = True
-    rank = RANK
     volume = MOUNT
     worker = WORKER
     cold_start_secs = COLD_START_SECS
@@ -262,7 +272,7 @@ class Modal:
     avoids = {"kind": "sandbox", "volume_warm": True}
     #: Modal's GPUs lock no clock (its gVisor runtime gives no host control; its VM runtime takes no GPU)
     withholds = ("gpu_clock_lock",)
-    #: the sandbox ends itself after the idle hold (`_IDLE`)
+    #: the sandbox ends itself after the idle hold (`_IDLE_END`, by the box-side idle guard)
     ends_idle = True
     #: the providers' key reaches the sandbox as Modal's secret, not over ssh (fsla_devtools.graph.gpu._worker_up)
     key_env = KEY_ENV
@@ -303,6 +313,51 @@ class Modal:
         rate = self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
         return round(rate * running_minutes / 60.0, 4)
 
+    def _rate(self, rates: dict, *words: str) -> float | None:
+        """The one rate whose key holds every word (case aside), in dollars an hour; None where none or several do."""
+        found = [v for k, v in rates.items() if all(w in k.lower() for w in words)]
+        if len(found) != 1:
+            return None
+        value = float(found[0])
+        return value * 3600 if value < PER_SECOND_BELOW else value
+
+    def price(self) -> Price:
+        """Modal's own rates for the sandbox's shape (its GPU's, a core's, a GiB's), else the settings' estimate."""
+        estimate = self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
+        code, reply, err = self.call("rates", {}, timeout=120)
+        rates = reply.get("rates") if code == 0 else None
+        if not rates:
+            return Price(round(estimate, 4), f"estimate: the settings' rates (Modal's rates did not answer, exit {code}: "
+                         f"{err.strip()[-200:]})")
+        card = self.s["gpu"].rstrip("!").lower()
+        gpu = 0.0 if card == "none" else self._rate(rates, card)
+        cpu, mem = self._rate(rates, "cpu"), self._rate(rates, "mem")
+        if gpu is None or cpu is None or mem is None:
+            return Price(round(estimate, 4), f"estimate: the settings' rates (Modal's rates name no single key of "
+                         f"{card!r}, cpu and memory among {sorted(rates)})")
+        return Price(round(gpu + self.s["cpu"] * cpu + self.s["memory_gib"] * mem, 4),
+                     "Modal's rates (Workspace.billing.rates)")
+
+    def credits(self, month_used: float) -> float:
+        """The month's credits left: `credits_usd` less the cycle's metered cost (Modal's summary, where it answers),
+        else less `month_used` (the book's month)."""
+        code, reply, _ = self.call("summary", {}, timeout=120)
+        used = float(reply["metered"]) if code == 0 and reply.get("metered") is not None else month_used
+        return max(0.0, round(self.s["credits_usd"] - used, 4))
+
+    def billed(self, since: str | None) -> Billed:
+        """The app's billed total from `since` (the book's first day) to the start of today, by Modal's hourly report."""
+        start = (since or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-01"))[:10]
+        code, reply, err = self.call("billing", {"app": self.s["app"], "start": start}, timeout=300)
+        if code != 0 or "items" not in reply:
+            return Billed(None, None, "Modal's billing report", f"it did not answer (exit {code}): {err.strip()[-200:]}")
+        end = dt.datetime.fromisoformat(reply["end"]).strftime("%Y-%m-%dT%H:%MZ")
+        items = tuple({"start": i["interval_start"], "dollars": float(i["cost"]),
+                       "end": (dt.datetime.fromisoformat(i["interval_start"]) + dt.timedelta(hours=1)).isoformat()}
+                      for i in reply["items"])
+        return Billed(round(sum(i["dollars"] for i in items), 4), end,
+                      f"Modal's hourly billing report of app {self.s['app']} from {start}", items=items)
+
     def limits(self) -> dict:
         """The start's own cap and the calendar month's (fsla_devtools.graph.boxes.Book.refuse)."""
         return {"run": self.s["run_usd"], "month": self.s["month_usd"]}
@@ -315,9 +370,11 @@ class Modal:
         argv = [self.s["python"], "-I", str(SDK), "terminate", json.dumps({"id": box.id})]
         return " ".join(f"'{a}'" for a in argv)
 
-    def start(self, image: str | None, minutes: int) -> Box:
+    def start(self, image: str | None, minutes: int, owner: str | None = None) -> Box:
+        if minutes > MAX_MINUTES:
+            raise SystemExit(f"modal: a sandbox lives at most {MAX_MINUTES} minutes (Modal's limit), asked {minutes}")
         now = time.time()
-        name = "fsla-box-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+        name = box_name(owner, dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"))
         pub = Path(self.s["ssh_key"] + ".pub").read_text().strip()
         code, reply, err = self.call("create", {
             "app": self.s["app"], "name": name, "image": image_spec(),
@@ -328,8 +385,10 @@ class Modal:
                                "env": KEY_ENV}} if self.direct else {})})
         if code != 0 or not reply.get("id"):
             raise SystemExit(f"modal: the sandbox was not created (exit {code}): {err[-800:]}")
+        #: a sandbox is billed from its creation: the cold start's billing_begins
         box = Box(kind=self.kind, id=reply["id"], name=name, address=f"{reply['host']}:{reply['port']}", created=now,
-                  running_since=now, phases={"created": round(time.time() - now, 1)}, start_kind="sandbox")
+                  running_since=now, phases={"created": round(time.time() - now, 1)}, start_kind="sandbox",
+                  billing_began=time.time())
         #: Modal ends the sandbox at `minutes`; this machine's watchdog terminates it a minute after, never disarmed
         box.phases["watchdog pid"] = arm_watchdog(self.watchdog_script(box), minutes * 60 + 60,
                                                   Path(self.s["log"]).with_suffix(".watchdog.log"))
@@ -370,4 +429,5 @@ class Modal:
         return seen.state == "GONE" and seen.verified
 
 
-__all__ = ["COLD_START_SECS", "MOUNT", "Modal", "RANK", "SETTINGS", "WORKER", "end_script", "image_spec", "setup_script"]
+__all__ = ["COLD_START_SECS", "MAX_MINUTES", "MOUNT", "Modal", "SETTINGS", "WORKER", "end_script", "image_spec",
+           "setup_script"]

@@ -12,7 +12,8 @@ endpoint every Bazel command speaks to (README.md#the-router). The front door st
   process list or a log; NativeLink's output is scrubbed of the keys and of header values before it is logged.
 - ONE PER MACHINE: a supervisor process (`serve`) owns NativeLink; the router's file lock serializes a start, a stop and
   a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
-  (`/status`). A config that changed restarts it.
+  (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
+  that holds the port (`listener`) -- and refuses naming the port's holder. A config that changed restarts it.
 - THE IDLE RULE: every command through it touches `used`; the supervisor stops NativeLink once `host.server_idle_secs`
   passed since and no Bazel server on the machine is alive -- the router outlives the last server it served by a poll.
 
@@ -26,9 +27,23 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
 - the BuildBuddy entry's grpc scheduler, the default: every action no route takes, so Bazel's host platform (the CPU
   work, its properties `host.remote_exec_properties`) and a GPU platform the entry serves as a BuildBuddy pool; with
   no BuildBuddy entry the router refuses such an action, naming its properties;
-- each provider entry's (`PROVIDERS`: modal, nebius) simple scheduler, whose workers are that provider's boxes: each dials
-  the router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnels the box's
-  provider opens), its worker API and the router's own copy as its CAS and AC (THE PRESENCE RULE, below). Its route
+- the provider entries' (`PROVIDERS`: modal, nebius) simple schedulers, whose workers are their boxes: each dials the
+  router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnels the box's
+  provider opens), its worker API and the router's own copy as its CAS and AC (THE PRESENCE RULE, below).
+  PLACEMENT LIVES IN THE ROUTER (Blake, 2026-11-29): a platform is a need set, never a provider's, and any provider entries
+  may serve it; its route is a PLACED one (`place`: the schedulers of every entry serving it, in the config's order),
+  and for each action the fork asks THE PLACER (fsla_devtools.graph.placement, served by the supervisor on its socket)
+  which takes it, by lowest expected cost, or hears its refusal naming each provider's reason. The route matches the
+  properties the router gives such a platform (`routing_properties`, written into its `exec_properties` by
+  `fsla_devtools.graph.platforms`): its architecture (`gpu_arch`: sm_90a), each capability it grants, the image its
+  actions run in (`gpu_image`: the pinned devbox_base, every box's) and the card model where it names one
+  (`gpu_card`), with the platform's own exec properties but its consumable one (`gpu_slots`, `SLOTS`); a box's worker
+  declares the same (`worker_properties`). A provider's scheduler retries as little as NativeLink lets it
+  (`PROVIDER_RETRIES`); an attempt that ends without a result (a lost worker, no worker for `NO_WORKER_SECS`, a box
+  the placer finds gone) is placed again by the router, at most `placement.MAX_RETRIES` times; a result, whatever its
+  exit code, is never retried.
+
+THE PRESENCE RULE, below). Its route
   takes the actions of the platforms the entry serves, by the properties the router gives such a platform
   (`routing_properties`, written into its `exec_properties` by `fsla_devtools.graph.platforms`): its architecture
   (`gpu_arch`: sm_90a) and each capability it grants, with the platform's own exec properties but its consumable
@@ -61,7 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import platforms
+from fsla_devtools.graph import placement, platforms
 
 PIN = "nativelink"
 #: the header BuildBuddy reads its API key from, on every request of a store and of Bazel's Execute
@@ -94,6 +109,20 @@ CONSUMABLE = (SLOTS,)
 #: never of a platform, so a provider's scheduler takes it and matches no worker by it (`ignore`); placement by it is the
 #: router's
 TIMEOUT = "action_timeout_s"
+#: THE ROUTING PROPERTIES of a need set beside its architecture and grants: the image its actions run in (a provider's
+#: platform: the pinned devbox_base every box runs its actions in, `box_image`) and its card model, where a measurement
+#: names one (a `host.gpu_platforms` entry's `card`; served only by a provider entry whose `card` is the same)
+IMAGE_PROPERTY = platforms.ROUTING_IMAGE
+CARD_PROPERTY = platforms.ROUTING_CARD
+#: A PROVIDER'S SCHEDULER RETRIES AS LITTLE AS IT CAN: the router's placement places an attempt that ended without a result
+#: again, on whichever provider is cheapest then. NativeLink's simple scheduler reads 0 job retries and 0 worker-loss
+#: retries as its defaults (3 and 10, simple_scheduler.rs), so they are 1, its least; a command's timeout is the step's
+#: own (0: never run again). A step whose box is lost waits re-queued on its provider only until the placer's check
+#: finds the box gone (`placement.Placer.check`), and the router places it again
+PROVIDER_RETRIES = {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_timeout_retries": 0}
+#: a step waits this long in a provider's queue with no worker connected before its attempt ends (the placer's check
+#: ends it sooner where the provider's start failed): longer than any cold start
+NO_WORKER_SECS = 1800
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
 #: the router's own copy of the CAS (its local tiers) and its AC's local tier, served to a provider's boxes
@@ -202,7 +231,7 @@ def invalid(value: Any) -> str | None:
     executors = value.get("executors", [])
     if not isinstance(executors, list):
         return "executors is a list of entries"
-    served: dict[str, int] = {}
+    served: dict[str, list[tuple[int, str]]] = {}
     for i, entry in enumerate(executors):
         kinds = [k for k in KINDS if isinstance(entry, dict) and k in entry]
         if len(kinds) != 1 or sorted(entry) != sorted([kinds[0], "platforms"]):
@@ -215,10 +244,14 @@ def invalid(value: Any) -> str | None:
                 isinstance(p, str) and _NAME.fullmatch(p) for p in names):
             return f"executor {i}: platforms is a list of platform names (\"{HOST_PLATFORM}\" or a gpu_platforms " \
                    f"name), got {names!r}"
+        if len(set(names)) != len(names):
+            return f"executor {i}: platforms names a platform twice: {names}"
         for p in names:
-            if p in served:
-                return f"platform {p!r} is served by executors {served[p]} and {i}"
-            served[p] = i
+            #: a need set any providers may serve (the router places each step); BuildBuddy's pool serves its own alone
+            if p in served and (kinds[0] not in PROVIDERS or any(k not in PROVIDERS for _, k in served[p])):
+                return f"platform {p!r} is served by executors {[j for j, _ in served[p]]} and {i}: a platform the " \
+                       "BuildBuddy entry serves is its pool's alone"
+            served.setdefault(p, []).append((i, kinds[0]))
         if kinds[0] in PROVIDERS and HOST_PLATFORM in names:
             return f"executor {i} ({kinds[0]}) serves GPU platforms, never \"{HOST_PLATFORM}\": Bazel's host platform's " \
                    "actions are the BuildBuddy entry's, the routes' default"
@@ -226,6 +259,9 @@ def invalid(value: Any) -> str | None:
             return f"executor {i} (buildbuddy) needs the BuildBuddy cache tier last: its actions read their inputs " \
                    "from BuildBuddy's CAS, which the router writes through"
     kinds = [next(k for k in KINDS if k in e) for e in executors]
+    twice = sorted({k for k in kinds if k in PROVIDERS and kinds.count(k) > 1})
+    if twice:
+        return f"executors name {twice} twice: a provider kind is one entry (its box's state is the kind's)"
     if kinds.count("buildbuddy") > 1:
         return f"executors name {kinds.count('buildbuddy')} BuildBuddy entries: one, the routes' default, serves its " \
                "platforms"
@@ -301,13 +337,24 @@ def executor() -> str | None:
 # -- the routes ------------------------------------------------------------------------------------------------------
 
 
-def provider_platforms(router: dict | None = None) -> dict[str, str]:
-    """Each platform a provider entry serves, to that provider's kind (none off the router)."""
+def provider_platforms(router: dict | None = None) -> dict[str, list[str]]:
+    """Each platform provider entries serve, to their kinds in the config's order (none off the router)."""
     if router is None:
         router = settings() if config.machine("host.remote") == "router" else None
     if not router:
         return {}
-    return {p: kind_of(e) for e in router["executors"] if kind_of(e) in PROVIDERS for p in e["platforms"]}
+    out: dict[str, list[str]] = {}
+    for e in router["executors"]:
+        if kind_of(e) in PROVIDERS:
+            for p in e["platforms"]:
+                out.setdefault(p, []).append(kind_of(e))
+    return out
+
+
+def box_image() -> str:
+    """The image every provider's box runs its actions in: the pinned devbox_base, by its digest."""
+    base = pinned.read_pin("devbox_base")
+    return f"{base['image']}@{base['digest']}"
 
 
 def routing_properties(platform: dict) -> dict[str, str]:
@@ -316,7 +363,9 @@ def routing_properties(platform: dict) -> dict[str, str]:
     writes them into the platform, so every action on it carries them -- its pass's key -- and a provider's route
     takes it and only a box declaring them runs it."""
     return {**({ARCH_PROPERTY: platform["arch"]} if platform.get("arch") else {}),
-            **dict.fromkeys(platform.get("grants", []), GRANTED)}
+            **dict.fromkeys(platform.get("grants", []), GRANTED),
+            **({IMAGE_PROPERTY: platform["image"]} if platform.get("image") else {}),
+            **({CARD_PROPERTY: platform["card"]} if platform.get("card") else {})}
 
 
 def _match(props: dict[str, str]) -> dict[str, str]:
@@ -328,10 +377,12 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
     """Each provider entry as the router serves it, in the entries' order: `kind`, `settings`, `platforms` (the
     `host.gpu_platforms` entries it serves, each with `properties`: its exec properties and the routing ones),
     `scheduler` (its simple scheduler's name), `worker_port` (its worker API's, on 127.0.0.1: what its boxes dial).
-    Refused where a platform it names is not declared, where a consumable resource is not a count, and where one
-    route would take another platform's actions, another provider's or a pool's the default serves (two platforms of
-    the same properties, or one's a subset of another's: a route matches by every property it lists). Two platforms of
-    one provider may differ by their resources alone (a shared and an exclusive platform of one box)."""
+    Every provider's platform runs its actions in the box image (`box_image`, its `gpu_image`). Refused where a platform
+    it names is not declared, where it names a card the entry's `card` is not, where a consumable resource is not a
+    count, and where one route would take actions of another platform served by other schedulers, or of a pool's the
+    default serves (two platforms of the same properties, or one's a subset of another's: a route matches by every
+    property it lists). Two platforms of the same schedulers may differ by their resources alone (a shared and an
+    exclusive platform of one box)."""
     declared = {p["name"]: p for p in (config.machine("host.gpu_platforms") if gpu_platforms is None
                                        else gpu_platforms) or []}
     out = []
@@ -352,7 +403,11 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
             if withheld:
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, which grants {withheld}: a {kind} box "
                                  "cannot offer it (README.md#gpu-boxes)")
-            props = {**platform.get("exec_properties", {}), **routing_properties(platform)}
+            if platform.get("card") and e[kind].get("card") != platform["card"]:
+                raise SystemExit(f"the {kind} executor serves platform {name!r}, whose card is {platform['card']!r}, "
+                                 f"and its own card is {e[kind].get('card')!r}: name the card its boxes hold "
+                                 "(its `card` setting)")
+            props = {**platform.get("exec_properties", {}), **routing_properties({**platform, "image": box_image()})}
             counts = [k for k, v in props.items() if k in CONSUMABLE and not v.isdigit()]
             if counts:
                 raise SystemExit(f"platform {name!r}: {counts} are consumable resources, each a count, got "
@@ -360,15 +415,22 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
             served.append({"name": name, "properties": props})
         out.append({"kind": kind, "settings": e[kind], "platforms": served, "scheduler": f"{kind.upper()}_{index}",
                     "worker_port": router["port"] + WORKER_PORT_OFFSET + index, "buildbuddy": direct(router)})
-    every = [(e["scheduler"], p["name"], p["properties"]) for e in out for p in e["platforms"]]
+    #: each provider's platform once, with every scheduler serving it (its placed route's candidates)
+    every: dict[str, tuple[tuple[str, ...], dict]] = {}
+    for e in out:
+        for p in e["platforms"]:
+            schedulers, props = every.get(p["name"], ((), p["properties"]))
+            every[p["name"]] = ((*schedulers, e["scheduler"]), props)
     #: a platform no provider serves is the default's (a BuildBuddy pool), with its routing properties too: no route
     #: may take its actions either
-    routed = {name for _, name, _ in every}
-    pools = [(None, name, {**p.get("exec_properties", {}), **routing_properties(p)})
-             for name, p in declared.items() if name not in routed]
-    for scheduler, name, props in every:
-        for theirs_at, other, theirs in every + pools:
-            if theirs_at != scheduler and _match(props).items() <= theirs.items():
+    pools = {name: ((), {**p.get("exec_properties", {}), **routing_properties(p)})
+             for name, p in declared.items() if name not in every}
+    #: the routes go most specific first (`routes`), so a route takes another platform's actions only where its match
+    #: is that platform's own (a larger match it holds is the other's route, tried before it)
+    for name, (schedulers, props) in every.items():
+        for other, (theirs_at, theirs) in {**every, **pools}.items():
+            if other != name and theirs_at != schedulers and _match(props).items() <= theirs.items() \
+                    and len(_match(props)) >= len(_match(theirs)):
                 raise SystemExit(f"platform {name!r}'s route would take platform {other!r}'s actions too: its "
                                  f"properties {_match(props)} are all {other!r}'s; give one an exec property the other "
                                  "lacks")
@@ -384,10 +446,24 @@ def direct(router: dict) -> dict | None:
 
 
 def routes(router: dict) -> list[dict]:
-    """The platform router's routes: one a provider's platform, its match the platform's properties but the
-    consumable ones, its scheduler the provider's; BuildBuddy is the default."""
-    return [{"match": _match(p["properties"]), "scheduler": e["scheduler"]}
-            for e in providers(router) for p in e["platforms"]]
+    """The platform router's routes: one a need set the providers serve, PLACED (`place`) among the schedulers of every
+    entry serving it, in the config's order, its match the platform's properties but the consumable ones (two platforms
+    of one match and the same schedulers are one route), the most specific first -- the fork takes the first route
+    whose every property an action carries, so a need set's actions go to its own route, never to one of a subset of
+    its needs (an `sm_90a` route served by Modal never takes an `sm_90a+gpu_clock_lock` step); BuildBuddy is the
+    default."""
+    out: list[dict] = []
+    served: dict[str, list[str]] = {}
+    found: dict[str, dict] = {}
+    for e in providers(router):
+        for p in e["platforms"]:
+            served.setdefault(p["name"], []).append(e["scheduler"])
+            found[p["name"]] = _match(p["properties"])
+    for name, schedulers in served.items():
+        route = {"match": found[name], "place": schedulers}
+        if route not in out:
+            out.append(route)
+    return sorted(out, key=lambda r: -len(r["match"]))
 
 
 def worker_properties(provider: dict) -> dict[str, dict]:
@@ -413,23 +489,28 @@ def uploads() -> bool:
 
 #: NO LOCK-IN (Blake, 2026-11-29): under a router of executors an action whose remote execution fails (BuildBuddy out,
 #: the router down) runs on this machine instead, its output then in the router's own copy for the providers -- while no
-#: box's platform is registered: Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 platform's
+#: provider serves a GPU platform: Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 platform's
 #: test on this machine's card, its result under the H100's key), and refusing local execution to that platform
 #: (`--allowed_strategies_by_exec_platform`) crashes it ("A remote local fallback strategy must be set"; the lab,
 #: fsla-scratch workflows/c7074ef4/cold-inputs-progress.md)
 FALLBACK = "--remote_local_fallback"
+#: NO LOCAL FALLBACK where the providers serve GPU platforms (T108's desk proof, 2026-11-29): a step the router refuses
+#: at dispatch -- no provider covers it, has budget, is healthy -- must fail naming why, never run here; a user rc may set
+#: `--remote_local_fallback` (a BuildBuddy rc does), so it is unset, written after the user rc
+NO_FALLBACK = "--noremote_local_fallback"
 
 
 def rc_lines() -> list[str]:
-    """The machine rc's lines for the router's cache, and the local fallback where it serves executors and no box's
-    platform is registered (`FALLBACK`; the executor's own lines are the front door's, `executor`)."""
-    from fsla_devtools.graph import gpu
-
+    """The machine rc's lines for the router's cache, and its local fallback where it serves executors: on (`FALLBACK`)
+    while no provider serves a GPU platform, off (`NO_FALLBACK`) where one does (the executor's own lines are the front
+    door's, `executor`)."""
     router = settings()
     if not router:
         return []
-    fallback = router["executors"] and not gpu.up_platforms()
-    return [f"common --remote_cache={endpoint(router)}", *([f"build {FALLBACK}"] if fallback else [])]
+    fallback = []
+    if router["executors"]:
+        fallback = [f"build {NO_FALLBACK if provider_platforms(router) else FALLBACK}"]
+    return [f"common --remote_cache={endpoint(router)}", *fallback]
 
 
 # -- NativeLink's config ---------------------------------------------------------------------------------------------
@@ -506,9 +587,12 @@ def nativelink_config(router: dict) -> dict:
                 "services": services}]
     if router["executors"]:
         bb, boxes = buildbuddy(router), providers(router)
+        placed = routes(router)
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
-            "routes": routes(router), **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
-            "child_timeout_s": CHILD_TIMEOUT_SECS}}]
+            "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
+            "child_timeout_s": CHILD_TIMEOUT_SECS,
+            **({"placer": {"socket": str(placer_socket()), "max_retries": placement.MAX_RETRIES,
+                           "headers": list(placement.HEADERS)}} if placed else {})}}]
         if bb:
             out["schedulers"].append({"name": BUILDBUDDY_SCHEDULER, "grpc": {
                 "endpoint": _endpoint(bb.get("endpoint", BUILDBUDDY)), "forward_headers": [HEADER]}})
@@ -516,7 +600,8 @@ def nativelink_config(router: dict) -> dict:
         for box in boxes:
             keys = {k for p in box["platforms"] for k in p["properties"]}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
-                **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"}}})
+                **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"},
+                **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
                             "services": {"worker_api": {"scheduler": box["scheduler"]},
@@ -664,6 +749,50 @@ def _alive(pid: int) -> bool:
         return True
 
 
+def placer_socket() -> Path:
+    """The placer's socket (fsla_devtools.graph.placement), in the router's state directory."""
+    return placement.socket_path(state_dir())
+
+
+def listener(port: int, proc: Path = Path("/proc")) -> int | None:
+    """The process listening on 127.0.0.1:`port` (or every address), by its socket's inode in `/proc/net/tcp` and the
+    process holding that inode, or None where no listener is found."""
+    want = f"{port:04X}"
+    inodes = set()
+    for table in ("net/tcp", "net/tcp6"):
+        try:
+            lines = (proc / table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) > 9 and parts[3] == "0A" and parts[1].rsplit(":", 1)[1] == want and parts[1].split(":")[0] in (
+                    "0100007F", "00000000", "00000000000000000000000000000000",
+                    "0000000000000000FFFF00000100007F", "00000000000000000000000001000000"):
+                inodes.add(parts[9])
+    if not inodes:
+        return None
+    for fd_dir in proc.glob("[0-9]*/fd"):
+        try:
+            for fd in fd_dir.iterdir():
+                target = os.readlink(fd)
+                if target.startswith("socket:[") and target[8:-1] in inodes:
+                    return int(fd_dir.parent.name)
+        except OSError:
+            continue
+    return None
+
+
+def _holder(pid: int | None) -> str:
+    if pid is None:
+        return "a process this user cannot see"
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        command = "?"
+    return f"pid {pid} ({command[:200]})"
+
+
 def _state() -> dict | None:
     """The running router's state, when its supervisor lives."""
     path = state_dir() / "state.json"
@@ -773,9 +902,10 @@ def _start(text: str, digest: str, port: int) -> None:
         time.sleep(0.2)
     if child.poll() is None:
         _stop({"supervisor": child.pid})
+    refused = (folder / "refused").read_text().strip() if (folder / "refused").exists() else ""
     tail = "".join((folder / "nativelink.log").read_text(errors="replace").splitlines(True)[-15:]) \
         if (folder / "nativelink.log").exists() else ""
-    raise SystemExit(f"the router did not start (NativeLink unhealthy at port {port}); "
+    raise SystemExit(f"the router did not start ({refused or f'NativeLink unhealthy at port {port}'}); "
                      f"{folder / 'supervisor.log'}, the end of {folder / 'nativelink.log'}:\n{tail}")
 
 
@@ -792,6 +922,11 @@ def serve(unfilled: Path, digest: str, port: int) -> int:
     from fsla_devtools.locks import host
 
     folder = unfilled.parent
+    (folder / "refused").unlink(missing_ok=True)
+    routing = settings()
+    #: THE PLACER first, on its socket, before NativeLink can ask it
+    if routing and routes(routing):
+        placement.serve(routing, folder)
     text, keys = filled(unfilled.read_text())
     data = text.encode()
     if len(data) > 60000:
@@ -831,7 +966,14 @@ def serve(unfilled: Path, digest: str, port: int) -> int:
 
     signal.signal(signal.SIGTERM, terminated)
     deadline = time.time() + START_SECS
-    while not healthy(port):
+    while not healthy(port) or listener(port) != proc.pid:
+        if healthy(port) and listener(port) not in (None, proc.pid):
+            #: another router answers on the port: this start's NativeLink never bound it
+            (folder / "refused").write_text(f"port {port} is held by {_holder(listener(port))}, not this start's "
+                                            f"NativeLink (pid {proc.pid}): stop that router, or give this one another "
+                                            "port (host.router.port)\n")
+            stop()
+            return 1
         if proc.poll() is not None or time.time() > deadline:
             stop()
             return 1

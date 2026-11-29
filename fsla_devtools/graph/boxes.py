@@ -13,17 +13,26 @@ safeguards of the sessions it replaces (the 2026-11-15 rules, after a VM ran 13 
 Credentials stay in each provider's own config: a provider's program reads them, this module never does.
 
 THE INTERFACE (`Provider`):
-- `start(image, minutes) -> Box`: a box booted from the image family, its watchdog armed at `minutes`;
+- `start(image, minutes, owner) -> Box`: a box booted from the image family, its watchdog armed at `minutes`, its name
+  carrying its owner (the ledger task that started it: `OWNER`) where the provider names boxes;
 - `status(box) -> Status`: its state and address, `verified` when the two reads agree;
 - `stop(box)` / `resume(box)`: a stopped box keeps its disk (and its warm cache) and is billed for its disk alone, where
   the provider says so (`Provider.stops`); `resume` boots it again;
 - `destroy(box) -> bool`: the box and its disk gone, by the two reads;
 - `save_image(box, family) -> str`: its boot disk as an image of the family (the box stopped first);
-- `cost(running_minutes, minutes) -> dollars` at the provider's cap prices, the book's unit.
+- `cost(running_minutes, minutes) -> dollars` at the provider's cap prices, the book's unit;
+- `price() -> Price`: its list price of a running hour of its box as configured, from the provider's source of truth
+  where it has one, else its own estimate (`Price.source` says which); the machine config's `price_dph` replaces it
+  (`price`, cached a day: fsla_devtools.graph.placement);
+- `billed() -> Billed | None`: its billed total for this provider's boxes as of a date, where its API gives one (the
+  book's reconciliation, `Book.reconcile`), else None with why (`Billed.why`).
+
+Which provider runs a step is the router's at dispatch (Blake, 2026-11-29: placement lives in the router, by lowest
+expected cost: fsla_devtools.graph.placement); no provider is ranked over another.
 
 What a provider may add (fsla_devtools.graph.gpu reads each where it is present):
-- `rank`: its platforms register before those of a provider of a higher rank, so Bazel takes them for every need they
-  meet (`RANKS`; Blake, 2026-11-29: Modal for every GPU action it can serve, a rented box for what Modal lacks);
+- `credits(month_used) -> dollars left | None`: the month's credits left, which price its steps at 0 while they cover a
+  step's worst case (Modal's monthly credits; list price after);
 - `limits() -> {"run", "month"}`: a start's own cap and the calendar month's, in dollars, besides the book's ceiling;
 - `ends_at_cap`: the provider itself ends a box at its start's minutes (Modal's sandbox timeout), so its worst case is
   the cap and a minute, not the five a box's guest power-off and watchdog may take;
@@ -36,6 +45,11 @@ What a provider may add (fsla_devtools.graph.gpu reads each where it is present)
   (fsla_devtools.graph.gpu.mind).
 
 Every provider declares `cold_start_secs`, its measured cold start, the idle hold until its book records one (`hold`).
+
+THE IDLE GUARD ON THE BOX (`IDLE_GUARD`): the box ends itself once no action is in flight and none began for its idle
+hold (written on the box at its start and at each change, `HOLD_FILE`) plus `IDLE_MARGIN_SECS`, whatever becomes of
+this machine (a desk asleep, rebooted or shut down stops the minder and the watchdog, never the box's own guard); its
+absolute end is the box's own `shutdown -h` at its start's cap.
 """
 from __future__ import annotations
 
@@ -44,6 +58,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
@@ -67,6 +82,9 @@ class Box:
     #: THE COLD START'S KIND its provider's last `start` or `resume` made (its `START_KINDS`): a box of an image, one
     #: resumed from stopped, a Modal sandbox
     start_kind: str | None = None
+    #: WHEN ITS PROVIDER BEGAN BILLING IT at its last `start` or `resume`, as the provider declares it (a Nebius VM's
+    #: RUNNING, a Modal sandbox created): a cold start's `billing_begins`
+    billing_began: float | None = None
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -74,6 +92,30 @@ class Box:
     @classmethod
     def from_json(cls, data: dict) -> Box:
         return cls(**data)
+
+
+@dataclass(frozen=True)
+class Price:
+    """A provider's list price of a running hour of its box as configured, and where it came from: the provider's API,
+    its own estimate (its settings' rates), or the machine config (`price_dph`)."""
+
+    dph: float
+    source: str
+    at: float = 0.0
+
+
+@dataclass(frozen=True)
+class Billed:
+    """A provider's billed total for its boxes as of a date (`as_of`, UTC, the book's date form), and its source; or
+    none (`dollars` None) and why."""
+
+    dollars: float | None
+    as_of: str | None
+    source: str
+    why: str = ""
+    #: the total's parts where the provider's report gives them, each {"start", "end" (ISO, UTC), "dollars"} and the
+    #: resource it names, where it names one: attributed to the book's sessions (`attribute`)
+    items: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -91,13 +133,15 @@ class Provider(Protocol):
     #: whether a stopped box is billed for its disk alone (else it is destroyed, never stopped)
     stops: bool
 
-    def start(self, image: str, minutes: int) -> Box: ...
+    def start(self, image: str, minutes: int, owner: str | None = None) -> Box: ...
     def status(self, box: Box) -> Status: ...
     def stop(self, box: Box) -> Status: ...
     def resume(self, box: Box) -> Box: ...
     def destroy(self, box: Box) -> bool: ...
     def save_image(self, box: Box, family: str) -> str: ...
     def cost(self, running_minutes: float, minutes: float) -> float: ...
+    def price(self) -> Price: ...
+    def billed(self, since: str | None) -> Billed: ...
 
 
 # -- the settings ----------------------------------------------------------------------------------------------------
@@ -137,6 +181,35 @@ BOOK_SETTINGS = {
     "ceiling": Setting("float?", None, "the dollars a book made on first use is capped at (an existing book keeps its "
                        "own)"),
 }
+#: THE PLACEMENT'S SETTINGS, every provider's (fsla_devtools.graph.placement): a price in place of the provider's own,
+#: and the card model its boxes hold, which a platform naming a `card` needs
+PLACEMENT_SETTINGS = {
+    "price_dph": Setting("float?", None, "the list price of a running hour of its box, in place of the provider's own "
+                         "(its API's, else its estimate)"),
+    "card": Setting("str?", None, "the card model its boxes hold, as a host.gpu_platforms entry's `card` names it"),
+}
+
+
+#: A BOX'S OWNER: the ledger task that started it (`bazel --gpu start --task T<n>`, or `FSLA_TASK`), in its provider's
+#: state and its name, so the coordinator's box watch finds a box no running task owns
+OWNER_ENV = "FSLA_TASK"
+OWNER = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,31}")
+
+
+def owner(given: str | None = None) -> str:
+    """The task that owns a start: `given` (`--task`), else `FSLA_TASK`; a start with neither is refused."""
+    found = given or os.environ.get(OWNER_ENV)
+    if not found:
+        raise SystemExit(f"bazel --gpu start: name the ledger task that owns the box (--task T<n>, or {OWNER_ENV}): a box "
+                         "no running task owns is an orphan to the box watch")
+    if not OWNER.fullmatch(found):
+        raise SystemExit(f"bazel --gpu start: a task is letters, digits, _ . - (at most 32), got {found!r}")
+    return found
+
+
+def box_name(owner: str | None, stamp: str) -> str:
+    """A box's name: `fsla-box-<owner>-<stamp>`, the owner lowercased, `_` and `.` as `-` (a provider's names)."""
+    return "fsla-box-" + (f"{re.sub(r'[^a-z0-9-]', '-', owner.lower())}-" if owner else "") + stamp
 
 
 def invalid_settings(schema: dict[str, Setting], value: Any) -> str | None:
@@ -177,6 +250,26 @@ ACTION_MARKS = f"""(mkdir -p {MARKS}; touch {MARKS}/last-action
  fi) 2>/dev/null || true
 """
 
+#: A STEP'S OWN TIMEOUT on a box (bash, the action's entrypoint): a test's is REAPI's Action.timeout, which the worker
+#: enforces itself; a device action's is its exec property `action_timeout_s` (Bazel 9.3.1 drops a build action's
+#: timeout requirement, fsla_devtools.graph.router.TIMEOUT), which the worker hands the entrypoint as
+#: `FSLA_STEP_TIMEOUT_S` (`STEP_ENV`): the step runs under `timeout`, and one that ran past it is reported to the worker
+#: as a timeout through its side channel (`FSLA_SIDE_CHANNEL`), so it is the step's result (DeadlineExceeded), never a
+#: fault placed again. The worker's own most is the box's lifetime (fsla_devtools.graph.gpu.worker_config)
+STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file"}
+STEP_TIMEOUT = """step_timeout=()
+if [ -n "${FSLA_STEP_TIMEOUT_S:-}" ]; then step_timeout=(timeout --kill-after=30 "$FSLA_STEP_TIMEOUT_S"); fi
+"""
+
+
+def step_run(command: str) -> str:
+    """The entrypoint's last lines: `command` under the step's own timeout (`STEP_TIMEOUT`), a timeout reported to the
+    worker as one, the command's exit code the action's."""
+    return (f"rc=0\n\"${{step_timeout[@]}}\" {command} || rc=$?\n"
+            "if [ \"$rc\" = 124 ] && [ ${#step_timeout[@]} -gt 0 ] && [ -n \"${FSLA_SIDE_CHANNEL:-}\" ]; then\n"
+            "  echo '{\"failure\": \"timeout\"}' > \"$FSLA_SIDE_CHANNEL\"\nfi\nexit \"$rc\"\n")
+
+
 #: THE WORKER'S COMMANDS on a box whose image runs it as a systemd unit (a provider's `worker` replaces them)
 WORKER = {
     "restart": "systemctl restart fsla-box-worker.service",
@@ -185,8 +278,42 @@ WORKER = {
     "active": "systemctl is-active fsla-box-worker.service",
     "end": "",
 }
-#: each provider kind's rank (`rank`): Modal's platforms first; a kind not named here after them
-RANKS = {"modal": 0, "nebius": 1}
+#: THE BOX-SIDE IDLE GUARD (bash; `@HOLD@` the hold's file, `@MARKS@` the action marks, `@ROOT@` the box's root,
+#: `@END@` how the box ends itself, `@POLL@` seconds between reads): the box ends itself once its work directory holds no
+#: action and the last action began (or, before any, the guard was armed) more than the hold plus `IDLE_MARGIN_SECS` ago;
+#: a hold that is absent or not a number ends nothing (the box's own `shutdown -h` at its cap is its absolute end).
+#: `fsla-box-idle once` reads once and exits 0 where the box would end now (its tests)
+HOLD_FILE = "/etc/fsla-box/idle-hold"
+IDLE_MARGIN_SECS = 120
+IDLE_GUARD = """#!/bin/bash
+# THE BOX-SIDE IDLE GUARD (fsla_devtools.graph.boxes.IDLE_GUARD): no action in flight and none begun for the idle hold
+# (@HOLD@, written at the box's start and at each change) plus @MARGIN@ s -> the box ends itself, whatever the desk does
+set -u
+marks=@MARKS@; work=@ROOT@/work; hold_file=@HOLD@; margin=@MARGIN@
+mkdir -p "$marks"; [ -e "$marks/armed" ] || touch "$marks/armed"
+idle_end() {
+  [ -n "$(ls -A "$work" 2>/dev/null)" ] && return 1
+  hold=$(cat "$hold_file" 2>/dev/null) || return 1
+  case "$hold" in ''|*[!0-9]*) return 1 ;; esac
+  last=$(stat -c %Y "$marks/last-action" 2>/dev/null || stat -c %Y "$marks/armed")
+  age=$(( $(date +%s) - last ))
+  [ "$age" -ge $(( hold + margin )) ]
+}
+if [ "${1:-}" = once ]; then idle_end; exit $?; fi
+while sleep @POLL@; do
+  if idle_end; then
+    echo "fsla-box-idle: $(date -u +%FT%TZ) no action for its hold $(cat "$hold_file") s + @MARGIN@ s: the box ends"
+    @END@
+    exit 0
+  fi
+done
+"""
+
+
+def idle_guard(root: str, end: str, poll: int = 30, marks: str = MARKS, hold_file: str = HOLD_FILE) -> str:
+    """The box-side idle guard's script (`IDLE_GUARD`) for a box whose root is `root` and which ends itself by `end`."""
+    return (IDLE_GUARD.replace("@MARKS@", marks).replace("@ROOT@", root).replace("@HOLD@", hold_file)
+            .replace("@MARGIN@", str(IDLE_MARGIN_SECS)).replace("@POLL@", str(poll)).replace("@END@", end))
 
 
 def _modules() -> dict:
@@ -197,7 +324,8 @@ def _modules() -> dict:
 
 def schemas() -> dict[str, dict[str, Setting]]:
     """Each provider kind's settings, with every provider's idle hold's (`HOLD_SETTINGS`)."""
-    return {kind: settings | HOLD_SETTINGS | BOOK_SETTINGS for kind, (settings, _) in _modules().items()}
+    return {kind: settings | HOLD_SETTINGS | BOOK_SETTINGS | PLACEMENT_SETTINGS
+            for kind, (settings, _) in _modules().items()}
 
 
 def withheld(kind: str) -> tuple[str, ...]:
@@ -214,18 +342,18 @@ def hold(cold: list[float], default: float, idle_secs: int | None = None, idle_m
     if idle_secs:
         secs = float(idle_secs)
     else:
-        recent = sorted(cold[-COLD_STARTS:])
-        mid = len(recent) // 2
-        secs = (float(default) if len(recent) < HOLD_SAMPLES else
-                recent[mid] if len(recent) % 2 else (recent[mid - 1] + recent[mid]) / 2)
+        recent = cold[-COLD_STARTS:]
+        secs = float(default) if len(recent) < HOLD_SAMPLES else median(recent)
         secs = min(max(secs, HOLD_MIN_SECS), idle_max_secs)
     if bound is not None:
         secs = min(secs, bound)
     return max(0, int(round(secs)))
 
 
-def rank(kind: str) -> int:
-    return RANKS.get(kind, max(RANKS.values()) + 1)
+def median(values: list[float]) -> float:
+    recent = sorted(values)
+    mid = len(recent) // 2
+    return recent[mid] if len(recent) % 2 else (recent[mid - 1] + recent[mid]) / 2
 
 
 def provider(kind: str, settings: dict) -> Provider:
@@ -325,6 +453,34 @@ class Book:
         finally:
             os.close(fd)
 
+    def note(self, key: str, entry: dict) -> None:
+        """An event booked under `key` (`retries`: a step placed again after an attempt without a result), under the
+        book's lock: no dollars of its own -- the time it runs is its box session's."""
+        with self._locked():
+            book = self.read()
+            book.setdefault(key, []).append({"date": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+                                             **entry})
+            self._write(book)
+
+    def reconcile(self, billed: Billed) -> dict:
+        """THE RECONCILIATION: the provider's billed total as of its date replaces the booked sessions up to then
+        (`spent`, `month`), with what the book had booked to then beside it; returns the record."""
+        with self._locked():
+            book = self.read()
+            booked = round(sum(s["dollars"] for s in book["sessions"] if s["date"] <= billed.as_of), 4)
+            record = {"dollars": round(float(billed.dollars), 4), "as_of": billed.as_of, "source": billed.source,
+                      "booked_to_then": booked,
+                      "checked": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+                      **attribute(billed.items, [s for s in book["sessions"] if s["date"] <= billed.as_of])}
+            book["billed"] = record
+            self._write(book)
+        return record
+
+    def cold(self, avoids: dict) -> list[float]:
+        """The cold starts of the kind `avoids` names, oldest first, none of a new environment."""
+        return [c["secs"] for c in self.samples()
+                if not c.get("new_environment") and all(c.get(k) == v for k, v in avoids.items())]
+
     def samples(self) -> list[dict]:
         """Every cold start its sessions recorded (each session's `cold_starts`), oldest first: each its `kind`, `secs`
         (the start's request to its first action beginning its command), `env` and labels."""
@@ -365,6 +521,40 @@ class Book:
             return f"not published: {late}"
 
 
+def _when(text: str) -> float:
+    """An ISO time (the book's `...Z` form, or a report's), as an epoch; one without a zone is UTC."""
+    at = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return (at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def attribute(items: tuple | list, sessions: list[dict]) -> dict:
+    """THE BILLED TOTAL BY SESSION: each part of a provider's report given to the one session it names (its VM, by the
+    part's resource) or, naming none, the one session its interval overlaps (a session spans its booking's `date` less
+    its `minutes`); a part that overlaps several or none stays `unattributed`. Each session's booked dollars beside its
+    billed ones, so a start's billing that begins earlier than its provider declares (`billing_begins`) shows as a
+    session billed above its booking. Nothing where the report gives no parts."""
+    if not items:
+        return {}
+    spans = []
+    for s in sessions:
+        end = _when(s["date"]) + 60
+        spans.append((s, end - (s.get("minutes", 0) + 1) * 60, end))
+    billed: dict[int, float] = {}
+    unattributed = 0.0
+    for item in items:
+        named = [i for i, (s, _, _) in enumerate(spans) if item.get("resource") and s.get("vm")
+                 and s["vm"] in item["resource"]]
+        start, end = _when(item["start"]), _when(item["end"])
+        overlap = named or [i for i, (_, a, b) in enumerate(spans) if a < end and start < b]
+        if len(overlap) == 1:
+            billed[overlap[0]] = billed.get(overlap[0], 0.0) + float(item["dollars"])
+        else:
+            unattributed += float(item["dollars"])
+    return {"by_session": [{"vm": s.get("vm"), "date": s["date"], "booked": s["dollars"],
+                            "billed": round(billed.get(i, 0.0), 4)} for i, (s, _, _) in enumerate(spans)],
+            "unattributed": round(unattributed, 4)}
+
+
 def labelled(sample: dict, before: list[dict]) -> dict:
     """A cold start `sample` labelled `new_environment` where its environment's digest (`env`) differs from the
     provider's previous sample's (`before`, oldest first)."""
@@ -400,6 +590,8 @@ def arm_watchdog(script: str, seconds: int, log: Path) -> int:
     return proc.pid
 
 
-__all__ = ["BOOK_SETTINGS", "COLD_STARTS", "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "RANKS", "START_KINDS",
-           "WORKER", "Book", "Box", "Provider", "Setting", "Status", "arm_watchdog", "book", "filled", "hold",
-           "invalid_settings", "labelled", "provider", "rank", "schemas", "withheld"]
+__all__ = ["BOOK_SETTINGS", "COLD_STARTS", "HOLD_FILE", "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD",
+           "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS", "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book",
+           "Box", "Price", "Provider", "Setting", "Status", "arm_watchdog", "attribute", "book", "filled", "hold",
+           "idle_guard", "invalid_settings", "labelled", "median", "owner", "provider", "schemas", "step_run", "withheld",
+           "OWNER", "OWNER_ENV", "box_name"]

@@ -74,7 +74,7 @@ from pathlib import Path
 
 from fsla_devtools import agent, config, pinned, shell_layer
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, credentials, devices, platforms, router
+from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -410,6 +410,12 @@ def main(argv: list[str], workspace: Path) -> int:
                          "pinned bazelisk (`python3 bazel/bazel --bootstrap` links it)")
     downloads.trim_if_due()
     startup, command, rest = _split(argv)
+    #: THE COMMAND'S TIME VALUE (`--gpu_urgency`, the front door's own): a header the router's placement reads, no part
+    #: of any action's key (fsla_devtools.graph.placement.urgency_flags)
+    rest, urgency = placement.urgency_flags(rest)
+    #: THE COMMAND'S TASK (`FSLA_TASK`), the owner of a box its GPU step starts on demand
+    rest = [*urgency, *(placement.task_flags() if command in BUILDS or command in TESTS or command == "run" else []),
+            *rest]
     if command == "coverage":
         raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's and would run "
                          "outside the quiet lock, and the graph has no coverage target")

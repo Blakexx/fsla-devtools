@@ -81,7 +81,7 @@ class _Modal(unittest.TestCase):
         (self.sdk / "python").write_text(FAKE_SDK)
         (self.sdk / "python").chmod(0o755)
         (self.sdk / "state.json").write_text("{}")
-        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.reload)
@@ -352,7 +352,11 @@ class End(unittest.TestCase):
         text = box_modal.setup_script({"idle_hold_secs": 420, "cache_max_gb": 50}, "/var/lib/fsla-box")
         for program in ("fsla-box-action", "fsla-box-worker", "fsla-box-idle", "fsla-box-end"):
             self.assertIn(f"cat > /usr/local/bin/{program} <<'FSLA_EOF'", text)
-        self.assertIn('-ge 420 ]', text)
+        #: the box-side idle guard (boxes.IDLE_GUARD), its hold written beside it, its end the session's then sshd's
+        self.assertIn("echo 420 > /etc/fsla-box/idle-hold", text)
+        self.assertIn('/usr/local/bin/fsla-box-end; kill "$(cat /run/fsla-box/sshd.pid)"', text)
+        #: the action runs under a step's own stated timeout
+        self.assertIn("FSLA_STEP_TIMEOUT_S", text)
         self.assertIn(", 50 * 1024**3", text)
         self.assertIn("/vol/cas", text)
 
@@ -415,8 +419,10 @@ class Lifecycle(_Modal):
         start = gpu.read_state("modal")["start"]
         self.assertEqual((start["kind"], start["volume_warm"]), ("sandbox", True))
         #: its idle end holds the provider's declared cold start until three of its kind exist
-        self.assertIn(f"-ge {box_modal.COLD_START_SECS} ]", [s for c, s in self.commands if c == "bash -s"][0])
-        self.assertEqual(gpu.up_platforms(), {"modal_h100", "modal_h100_exclusive"})
+        self.assertIn(f"echo {box_modal.COLD_START_SECS} > /etc/fsla-box/idle-hold",
+                      [s for c, s in self.commands if c == "bash -s"][0])
+        #: its billing begins at the sandbox's creation, as the provider declares
+        self.assertIsNotNone(start["billing_begins"])
         setup = [stdin for command, stdin in self.commands if command == "bash -s"]
         self.assertTrue(setup and "fsla-box-end" in setup[0])
         written = [(c, s) for c, s in self.commands if gpu.BOX_CONFIG in c]
@@ -466,8 +472,11 @@ class Sample(unittest.TestCase):
             finally:
                 config.reload()
         routes = cfg["schedulers"][0]["platform_router"]["routes"]
-        self.assertEqual([r["scheduler"] for r in routes], ["MODAL_0", "MODAL_0", "NEBIUS_1"])
-        self.assertEqual([r["match"].get("gpu_clock_lock") for r in routes], [None, None, "granted"])
+        #: the need sets, most specific first: the clock lock the box's alone (Modal withholds it), the others placed
+        #: between Modal and the box in the config's order
+        self.assertEqual([r["place"] for r in routes], [["NEBIUS_1"], ["MODAL_0", "NEBIUS_1"], ["MODAL_0", "NEBIUS_1"]])
+        self.assertEqual([r["match"].get("gpu_clock_lock") for r in routes], ["granted", None, None])
+        self.assertIn("placer", cfg["schedulers"][0]["platform_router"])
 
 
 class Withheld(_Modal):
@@ -478,7 +487,7 @@ class Withheld(_Modal):
 
 
 class Providers(_Modal):
-    def test_each_provider_entry_has_its_box_and_modal_s_platforms_register_first(self):
+    def test_each_provider_entry_has_its_box_and_no_provider_ranks_over_another(self):
         self.host([{"nebius": self.nebius(), "platforms": ["h100"]},
                    {"modal": self.settings(), "platforms": ["modal_h100", "modal_h100_exclusive"]}],
                   [BOX, SHARED, EXCLUSIVE])
@@ -488,13 +497,15 @@ class Providers(_Modal):
             agent = {"ok": True, "offers": ["gpu_lock", "lock_clock"]} if kind == "nebius" else None
             gpu.write_state({"kind": kind, "state": "running", "tunnel": os.getpid(), "platforms": names,
                              "box": {"kind": kind, "id": kind, "name": kind}, "agent": agent}, kind)
-        self.assertEqual([p["name"] for p in platforms.remote()], ["modal_h100", "modal_h100_exclusive", "h100"])
-        #: the box's platform alone grants the clock lock, its agent offering it: a measurement needing it routes there
+        #: the config's order: which provider runs a step is the router's at dispatch, never Bazel's
+        self.assertEqual([p["name"] for p in platforms.remote()], ["h100", "modal_h100", "modal_h100_exclusive"])
+        #: the box's platform alone grants the clock lock: a measurement needing it routes there
         self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], ["h100"])
-        #: a box whose agent offered no clock lock grants none
+        #: a box whose agent offered no clock lock keeps the need set's grant: the router places a clock-lock step
+        #: only on a box whose agent offers it (tests/test_placement.py, Clock)
         state = gpu.read_state("nebius")
         gpu.write_state({**state, "agent": {"ok": True, "offers": ["gpu_lock"]}}, "nebius")
-        self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], [])
+        self.assertEqual([p["name"] for p in platforms.remote() if "gpu_clock_lock" in p["grants"]], ["h100"])
 
     def test_the_single_state_of_before_is_read_as_its_kind_s(self):
         self.host([{"nebius": self.nebius(), "platforms": ["h100"]},

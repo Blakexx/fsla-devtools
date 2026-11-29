@@ -2,12 +2,14 @@
 router is refused where its tiers or executors are malformed; NativeLink's config is the router test's (the local tiers,
 BuildBuddy's last and written through, the AC over a completeness check, the Execute key forwarded) with each key's
 place holding its file's path; its executors are routed to by platform (the fork's platform_router: BuildBuddy the
-default, each provider's platforms routed by their architecture, grants and own properties to its simple scheduler and
-worker API), and routes that would take another provider's actions are refused; the machine rc
+default, each need set the providers serve a placed route among their simple schedulers, by its architecture,
+grants, box image and own properties, and the placer on its socket), and routes that would take actions of another
+platform served by other schedulers are refused; the machine rc
 points Bazel at it and hands every key to the credential helper, never to an rc; the check reads a key file's existence
 and mode, never its bytes; and the lifecycle -- a fake NativeLink of the pinned release's name, so no test downloads --
 starts one router, reuses it, restarts it on a changed config, fills its keys through a pipe (none on its command line,
-in its environment or its log) and stops it, by hand and under the idle rule. Every key here is a dummy."""
+in its environment or its log) and stops it, by hand and under the idle rule; a start whose port another router holds
+fails naming the holder, never reports that one up. Every key here is a dummy."""
 from __future__ import annotations
 
 import io
@@ -33,6 +35,8 @@ H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
         "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
+#: a Modal sandbox's settings beside its key file (fsla_devtools.graph.box_modal.SETTINGS' required ones)
+MODAL = {"book": "/modal-book.json", "log": "/modal.log", "ssh_key": "/key"}
 #: a Nebius box's settings beside its key file (fsla_devtools.graph.box_nebius.SETTINGS' required ones)
 NEBIUS = {"image": "fsla-box", "policy": "spot", "profile": "bench", "project": "project-1", "subnet": "subnet-1",
           "book": "/book.json", "log": "/api.log", "ssh_key": "/key"}
@@ -128,9 +132,14 @@ class Schema(Machine):
         cases = {
             "the BuildBuddy tier is the last": self.routed(cache=[bb, {"path": "/x", "size_gb": 2}]),
             "needs the BuildBuddy cache tier": self.routed(cache=[{"path": "/x", "size_gb": 2}]),
-            "is served by executors 0 and 1": self.routed(executors=[
-                {"buildbuddy": {"key_file": "/k"}, "platforms": ["host"]},
-                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["host"]}]),
+            "is served by executors [0] and 1": self.routed(executors=[
+                {"buildbuddy": {"key_file": "/k"}, "platforms": ["h100"]},
+                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}]),
+            "name ['nebius'] twice": self.routed(executors=[
+                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]},
+                {"nebius": {**NEBIUS, "key_file": "/m"}, "platforms": ["h100_pcie"]}]),
+            "names a platform twice": self.routed(executors=[
+                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100", "h100"]}]),
             "names its credentials' key_file": self.routed(executors=[
                 *self.routed()["executors"], {"nebius": {"image": "fsla-box"}, "platforms": ["h100"]}]),
             "are strings or numbers": self.routed(executors=[
@@ -271,15 +280,23 @@ class NativeLinkConfig(Machine):
         self.host(gpu_platforms=[H100, POOL])
         cfg = router.nativelink_config(router.expanded(self.boxed(port=50200)))
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
+        #: a placed route: the placer on its socket chooses among the schedulers of every entry serving the need set
         self.assertEqual(schedulers["ROUTER"]["platform_router"], {"routes": [{"match": {
             "gpu_arch": "sm_90a", "gpu_counters": "granted", "gpu_clock_lock": "granted", "gpu_exclusive": "granted",
-            "Pool": "h100"}, "scheduler": "NEBIUS_0"}], "default_scheduler": "BUILDBUDDY",
-            "child_timeout_s": router.CHILD_TIMEOUT_SECS})
+            "gpu_image": router.box_image(), "Pool": "h100"}, "place": ["NEBIUS_0"]}], "default_scheduler": "BUILDBUDDY",
+            "child_timeout_s": router.CHILD_TIMEOUT_SECS,
+            "placer": {"socket": str(router.placer_socket()), "max_retries": 2,
+                       "headers": ["x-fsla-time-value", "x-fsla-task"]}})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
-            "gpu_exclusive": "exact", "gpu_slots": "minimum",
+            "gpu_exclusive": "exact", "gpu_image": "exact", "gpu_slots": "minimum",
             #: a device action's stated timeout: taken with the action, matching no worker (NativeLink's `ignore`)
             "action_timeout_s": "ignore"})
+        #: the provider's scheduler retries as little as NativeLink lets it (its 0 reads as its default): the router
+        #: places an attempt without a result again
+        self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},
+                         {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_timeout_retries": 0})
+        self.assertEqual(schedulers["NEBIUS_0"]["simple"]["no_worker_action_timeout_s"], router.NO_WORKER_SECS)
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
         #: the boxes' server: the worker API, and the router's own copy as their CAS and AC (never BuildBuddy's), the
@@ -306,9 +323,10 @@ class NativeLinkConfig(Machine):
         self.assertEqual(router.worker_properties(box), {
             "Pool": {"values": ["h100"]}, "gpu_arch": {"values": ["sm_90a"]}, "gpu_clock_lock": {"values": ["granted"]},
             "gpu_counters": {"values": ["granted"]}, "gpu_exclusive": {"values": ["granted"]},
-            "gpu_slots": {"values": ["4"]}})
-        #: two platforms of one box may differ by their resources alone: both routes go to its scheduler
-        self.assertEqual({r["scheduler"] for r in router.routes(router.expanded(value))}, {"NEBIUS_0"})
+            "gpu_image": {"values": [router.box_image()]}, "gpu_slots": {"values": ["4"]}})
+        #: two platforms of one box may differ by their resources alone: one route, placed on its scheduler
+        self.assertEqual(router.routes(router.expanded(value)), [{"match": router._match(box["platforms"][0]["properties"]),
+                                                                  "place": ["NEBIUS_0"]}])
 
     def test_a_router_of_boxes_alone_has_no_default(self):
         self.host(gpu_platforms=[H100])
@@ -320,26 +338,47 @@ class NativeLinkConfig(Machine):
         self.assertNotIn("default_scheduler", cfg["schedulers"][0]["platform_router"])
         self.assertNotIn("BB_CAS", json.dumps(cfg))
 
-    def test_routes_that_would_take_another_provider_s_actions_are_refused(self):
-        second = {**H100, "name": "h100_pcie"}
-        self.host(gpu_platforms=[H100, second])
+    def test_a_need_set_two_providers_serve_is_one_route_placed_among_both_in_the_config_s_order(self):
+        self.host(gpu_platforms=[{**H100, "grants": ["gpu_counters", "gpu_exclusive"]}])
+        value = self.boxed(executors=[*self.boxed()["executors"][:1],
+                                      {"modal": {**MODAL, "key_file": "/m"}, "platforms": ["h100"]},
+                                      {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["h100"]}])
+        self.assertIsNone(router.invalid(value))
+        [route] = router.routes(router.expanded(value))
+        self.assertEqual(route["place"], ["MODAL_0", "NEBIUS_1"])
+        self.assertEqual([b["worker_port"] for b in router.providers(router.expanded(value))], [50061, 50062])
+        self.assertEqual(router.provider_platforms(router.expanded(value)), {"h100": ["modal", "nebius"]})
+
+    def test_routes_that_would_take_actions_of_a_platform_other_schedulers_serve_are_refused(self):
+        first = {**H100, "grants": ["gpu_counters", "gpu_exclusive"]}
+        second = {**first, "name": "h100_pcie"}
+        self.host(gpu_platforms=[first, second])
         value = self.boxed(executors=[*self.boxed()["executors"],
-                                      {"nebius": {**NEBIUS, "key_file": "/m"}, "platforms": ["h100_pcie"]}])
+                                      {"modal": {**MODAL, "key_file": "/m"}, "platforms": ["h100_pcie"]}])
         with self.assertRaises(SystemExit) as refused:
             router.providers(router.expanded(value))
         self.assertIn("would take platform", str(refused.exception))
-        self.host(gpu_platforms=[H100, {**second, "exec_properties": {"Pool": "pcie"}}])
+        self.host(gpu_platforms=[first, {**second, "exec_properties": {"Pool": "pcie"}}])
         self.assertEqual([b["worker_port"] for b in router.providers(router.expanded(value))], [50061, 50062])
 
-    def test_a_route_that_would_take_a_pool_s_actions_is_refused(self):
-        #: a pool the default serves carries its architecture and grants too: a route matching all of them is refused
-        pool = {**H100, "name": "bb_h100", "exec_properties": {**H100["exec_properties"], "use-self-hosted-executors": "true"}}
-        self.host(gpu_platforms=[H100, pool])
+    def test_a_platform_naming_a_card_is_served_only_by_an_entry_holding_that_card(self):
+        carded = {**H100, "card": "h100_sxm"}
+        self.host(gpu_platforms=[carded])
         with self.assertRaises(SystemExit) as refused:
             router.providers(router.expanded(self.boxed()))
-        self.assertIn("would take platform 'bb_h100'", str(refused.exception))
-        self.host(gpu_platforms=[H100, {**pool, "exec_properties": {"Pool": "bb-h100"}}])
+        self.assertIn("its own card is None", str(refused.exception))
+        value = self.boxed(executors=[*self.boxed()["executors"][:1],
+                                      {"nebius": {**NEBIUS, "key_file": "/n", "card": "h100_sxm"}, "platforms": ["h100"]}])
+        [box] = router.providers(router.expanded(value))
+        self.assertEqual(box["platforms"][0]["properties"]["gpu_card"], "h100_sxm")
+
+    def test_a_provider_s_route_never_takes_a_pool_s_actions(self):
+        #: a pool the default serves carries its architecture and grants too, never the box image a provider's platform
+        #: carries (a reserved property): no placed route matches its actions, whatever else they share
+        pool = {**H100, "name": "bb_h100", "exec_properties": {**H100["exec_properties"], "use-self-hosted-executors": "true"}}
+        self.host(gpu_platforms=[H100, pool])
         self.assertEqual(len(router.providers(router.expanded(self.boxed()))), 1)
+        self.assertIn("routing properties", platforms.invalid([{**pool, "exec_properties": {"gpu_image": "x"}}]))
 
     def test_an_undeclared_platform_and_an_uncounted_resource_are_refused(self):
         self.host(gpu_platforms=[POOL])
@@ -376,13 +415,12 @@ class MachineRc(Machine):
         self.assertIn("build --noremote_upload_local_results", text)
         self.assertRegex(text, r"common --credential_helper=localhost=\S+/credential-helper-[0-9a-f]{12}\n")
         self.assertNotIn(KEY, text)
-        #: no lock-in: an action whose remote execution fails runs here -- but never while a box's platform is
-        #: registered (Bazel would run that platform's action on this machine)
+        #: no lock-in: an action whose remote execution fails runs here -- but never where a provider serves a GPU
+        #: platform (Bazel would run that platform's action on this machine), where the user rc's is unset
         self.assertIn(f"build {router.FALLBACK}", text)
-        from fsla_devtools.graph import gpu
-
-        with mock.patch.object(gpu, "up_platforms", return_value={"h100"}):
-            self.assertNotIn(router.FALLBACK, self.rc())
+        self.host(remote="router", router=self.boxed(port=50123), gpu_platforms=[H100])
+        self.assertNotIn(f"build {router.FALLBACK}", self.rc())
+        self.assertIn(f"build {router.NO_FALLBACK}", self.rc())
 
     def test_a_cache_only_router_names_no_executor(self):
         self.host(remote="router", router=self.routed(executors=[]))
@@ -415,24 +453,26 @@ class MachineRc(Machine):
 
     def test_every_platform_carries_the_routing_properties_its_key(self):
         self.host(gpu_platforms=[H100, POOL], remote="router", router=self.boxed())
-        #: a provider's platform registers while its box is up (fsla_devtools.graph.gpu, tests/test_boxes.py)
-        #: and grants the clock lock exactly when its box's host agent offered it at the box's start
-        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}), \
-                mock.patch("fsla_devtools.graph.gpu.clock_offered", return_value={"h100"}):
-            got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
+        #: a provider's platform registers whatever box is up (the router places each step and starts a box on demand),
+        #: keyed on the box image its actions run in, never on a provider
+        got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
         self.assertEqual(got["h100"], {"Pool": "h100", "gpu_slots": "1", "gpu_arch": "sm_90a",
                                        "gpu_counters": "granted", "gpu_clock_lock": "granted",
-                                       "gpu_exclusive": "granted"})
-        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}), \
-                mock.patch("fsla_devtools.graph.gpu.clock_offered", return_value=set()):
-            unclocked = {p["name"]: p["exec_properties"] for p in platforms.remote()}
-        self.assertNotIn("gpu_clock_lock", unclocked["h100"])
-        self.assertEqual(unclocked["h100"]["gpu_counters"], "granted")
+                                       "gpu_exclusive": "granted", "gpu_image": router.box_image()})
+        #: its clock lock is a need set's, kept whatever box is up: the router places such a step only on a box whose
+        #: host agent offers it (tests/test_placement.py)
         self.assertEqual(got["a100"], {**POOL["exec_properties"], "gpu_arch": "sm_90a"})
         text = self.rc()
         self.assertIn("--remote_executor=grpc://localhost:50051", text)
         self.assertEqual(text.count("--credential_helper=localhost="), 1)
         self.assertNotIn(KEY, text)
+
+    def test_a_step_the_router_refuses_never_falls_back_to_this_machine(self):
+        #: a user rc's --remote_local_fallback would run a refused GPU step here, under its platform's key
+        self.host(gpu_platforms=[H100], remote="router", router=self.boxed())
+        self.assertIn(f"build {router.NO_FALLBACK}", self.rc())
+        self.host(gpu_platforms=[H100], remote="router", router=self.routed())
+        self.assertNotIn(router.NO_FALLBACK, self.rc())
 
     def test_a_platform_s_own_exec_properties_never_name_a_routing_property(self):
         self.assertIn("routing properties", platforms.invalid([{**H100, "exec_properties": {"gpu_arch": "sm_86"}}]))
@@ -535,7 +575,7 @@ class Samples(unittest.TestCase):
         self.assertEqual([next(iter(e)) for e in settings["executors"]], ["buildbuddy", "nebius"])
         self.assertFalse(settings["cache"][0]["path"].startswith("~"))
         [route] = cfg["schedulers"][0]["platform_router"]["routes"]
-        self.assertEqual((route["scheduler"], route["match"]["gpu_arch"]), ("NEBIUS_0", "sm_90a"))
+        self.assertEqual((route["place"], route["match"]["gpu_arch"]), (["NEBIUS_0"], "sm_90a"))
         self.assertIn("forward_headers", json.dumps(cfg))
 
 
@@ -560,6 +600,43 @@ class Lifecycle(Machine):
 
     def configure(self, idle: int = 1200, **over):
         self.host(remote="router", router=self.routed(port=self.port, **over), server_idle_secs=idle)
+
+    def test_a_start_whose_port_another_router_holds_fails_naming_its_holder(self):
+        #: another router answers /status on the port: this start's NativeLink cannot bind it, and the start must not
+        #: take that one's health for its own (T91: `bazel --router start` said "up" over another router)
+        import http.server
+        import threading
+
+        class Status(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        other = http.server.HTTPServer(("127.0.0.1", self.port), Status)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        self.configure()
+        with self.assertRaises(SystemExit) as refused, redirect_stderr(io.StringIO()):
+            router.ensure()
+        self.assertIn(f"port {self.port} is held by pid {os.getpid()}", str(refused.exception))
+        self.assertIsNone(router._state())
+
+    def test_the_listener_of_a_port_is_found_by_its_socket_s_inode(self):
+        proc = self.root / "proc"
+        (proc / "net").mkdir(parents=True)
+        header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        (proc / "net" / "tcp").write_text(header + "   0: 0100007F:C383 00000000:0000 0A 00000000:00000000 00:00000000 "
+                                          "00000000  1000        0 424242 1 0000000000000000 100 0 0 10 0\n")
+        (proc / "net" / "tcp6").write_text(header)
+        for pid, inode in ((111, "1"), (222, "424242")):
+            (proc / str(pid) / "fd").mkdir(parents=True)
+            os.symlink(f"socket:[{inode}]", proc / str(pid) / "fd" / "3")
+        self.assertEqual(router.listener(0xC383, proc), 222)
+        self.assertIsNone(router.listener(50052, proc))
 
     def test_one_router_starts_is_reused_and_restarts_on_a_changed_config(self):
         self.configure()

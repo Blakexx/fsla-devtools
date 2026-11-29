@@ -1,0 +1,485 @@
+"""THE PLACEMENT (fsla_devtools.graph.placement): the router's placer chooses, for each GPU step at dispatch, the provider
+of least expected cost -- the time value times the time to the result (the queue's wait, the start's, the expected
+run) plus the provider's money (its start's billed part and the run, at 0 while Modal's credits cover the step's worst
+case) -- among those that serve it, cover its timeout, have budget and are healthy, ties to the config's order; it
+refuses naming each provider's reason, starts a box on demand, faults a queued step whose box failed to start, books
+each retry, learns each step's duration; and the providers' prices, credits and billed totals come from their sources
+of truth. Every provider here is a fake: no test rents, spends or calls a provider."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fsla_devtools import config
+from fsla_devtools.graph import box_modal, box_nebius, boxes, placement, router
+
+H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [], "exec_properties": {"gpu_slots": "1"}}
+WHOLE = {"name": "h100_whole", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_exclusive"],
+         "exec_properties": {"gpu_slots": "4"}}
+#: Modal's sandbox and a Nebius box, as their settings price them: $5.28 and $2.52 a running hour
+MODAL_DPH, NEBIUS_DPH = 3.95 + 4 * 0.1419 + 32 * 0.024, 2.52
+
+
+class FakeProvider:
+    """A provider's interface without a provider: its booked cost at `dph`, its declared cold start, its caps."""
+
+    def __init__(self, kind: str, dph: float, cold: float, stops: bool, avoids: dict, limits: dict | None = None,
+                 credits: float | None = None, price: float | None = None):
+        self.kind, self.dph, self.cold_start_secs, self.stops, self.avoids = kind, dph, cold, stops, avoids
+        self._limits, self._credits, self._price = limits, credits, price
+
+    def cost(self, running_minutes, minutes):
+        return round(self.dph * running_minutes / 60, 4)
+
+    def price(self):
+        return boxes.Price(self._price or self.dph, "the fake's source")
+
+    def __getattr__(self, name):
+        if name == "limits" and self._limits is not None:
+            return lambda: self._limits
+        if name == "credits" and self._credits is not None:
+            return lambda month_used: self._credits
+        raise AttributeError(name)
+
+
+class Started:
+    """A start on demand, faked: running until `exit` is set."""
+
+    def __init__(self):
+        self.returncode = None
+
+    def poll(self):
+        return self.returncode
+
+
+class _Placement(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "tier").mkdir()
+        (self.root / "router").mkdir()
+        for name in ("modal.toml", "nebius.json"):
+            (self.root / name).write_text("")
+            (self.root / name).chmod(0o600)
+        (self.root / "key").write_text("")
+        for kind in ("modal", "nebius"):
+            (self.root / f"{kind}-book.json").write_text(json.dumps({"ceiling": 100.0, "sessions": []}))
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(config.reload)
+        self.now = 1_800_000_000.0
+        self.states: dict[str, tuple[dict | None, bool]] = {}
+        self.fakes = {
+            "modal": FakeProvider("modal", MODAL_DPH, 175, False, {"kind": "sandbox", "volume_warm": True},
+                                  {"run": 20.0, "month": 30.0}, credits=30.0),
+            "nebius": FakeProvider("nebius", NEBIUS_DPH, 320, True, {"kind": "resume_stopped"}),
+        }
+        self.started: list[tuple[str, list[str]]] = []
+        self.configure()
+
+    def configure(self, modal: dict | None = None, nebius: dict | None = None, **host):
+        executors = [
+            {"modal": {"key_file": str(self.root / "modal.toml"), "book": str(self.root / "modal-book.json"),
+                       "log": str(self.root / "modal.log"), "ssh_key": str(self.root / "key"), **(modal or {})},
+             "platforms": ["h100", "h100_whole"]},
+            {"nebius": {"key_file": str(self.root / "nebius.json"), "image": "fsla-box", "policy": "p",
+                        "profile": "bench", "project": "project-1", "subnet": "s",
+                        "book": str(self.root / "nebius-book.json"), "log": str(self.root / "nebius.log"),
+                        "ssh_key": str(self.root / "key"), **(nebius or {})},
+             "platforms": ["h100", "h100_whole"]},
+        ]
+        value = {"build_cache": str(self.root / "cache"), "lock_dir": str(self.root / "locks"), "remote": "router",
+                 "router": {"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
+                            "executors": executors}, "gpu_platforms": [H100, WHOLE], **host}
+        (self.root / "host.json").write_text(json.dumps(value))
+        config.reload()
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
+                                           starter=self.start)
+        self.placer._box = lambda kind: self.states.get(kind, (None, False))
+
+    def start(self, kind, argv, log):
+        self.started.append((kind, argv))
+        proc = Started()
+        self.procs = getattr(self, "procs", {})
+        self.procs[kind] = proc
+        return proc
+
+    def warm(self, kind: str, minutes: int = 150, age: float = 60.0):
+        self.states[kind] = ({"box": {"created": self.now - age, "running_since": self.now - age, "running_secs": 0.0},
+                              "minutes": minutes}, True)
+
+    def place(self, timeout: float = 30.0, operation: str = "op-1", slots: str = "1", **more) -> dict:
+        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["MODAL_0", "NEBIUS_1"],
+                                   "timeout_s": timeout, "properties": {"gpu_arch": "sm_90a", "gpu_slots": slots},
+                                   "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more})
+
+
+class Objective(_Placement):
+    """Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the providers rate, and
+    just pick the smallest"."""
+
+    def test_a_short_step_with_a_cold_box_goes_to_modal(self):
+        #: Modal's 175 s start at $30 an hour of waiting, its credits pricing it at 0; the box's 320 s and its money
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+        self.assertEqual(self.started[0][0], "modal")
+        self.assertEqual(self.started[0][1][-6:], ["modal", "start", "--for-secs", "30", "--task", "T108"])
+
+    def test_a_short_step_with_a_warm_box_stays_on_the_box(self):
+        self.warm("nebius")
+        self.assertEqual(self.place(), {"scheduler": "NEBIUS_1"})
+        self.assertEqual(self.started, [])
+
+    def test_a_long_chunk_goes_to_the_box(self):
+        #: four hours: past Modal's sandbox cap (15 minutes here), within the box's lifetime (6 hours)
+        self.configure(modal={"minutes": 15}, nebius={"minutes": 360})
+        self.assertEqual(self.place(timeout=4 * 3600), {"scheduler": "NEBIUS_1"})
+
+    def test_batch_picks_the_cheapest_money(self):
+        #: Modal's credits spent: at list price its start and run cost more than the box's; at $30 an hour of waiting
+        #: its shorter start still wins, at the batch's 0 the box does
+        self.fakes["modal"]._credits = 0.0
+        self.configure()
+        self.assertEqual(self.place(headers={placement.TIME_VALUE_HEADER: "0"}), {"scheduler": "NEBIUS_1"})
+        self.configure()
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+
+    def test_a_box_running_a_long_chunk_loses_a_short_step_to_modal(self):
+        self.warm("nebius", minutes=720)
+        self.placer.reserved["chunk"] = placement.Reserved("chunk", "NEBIUS_1", "nebius", 1.0, self.now + 40000, 0,
+                                                           slots=4, begin=self.now - 60, end=self.now + 36000)
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+
+    def test_a_box_freeing_its_slot_in_twenty_seconds_keeps_the_step(self):
+        self.warm("nebius", minutes=720)
+        self.placer.reserved["almost"] = placement.Reserved("almost", "NEBIUS_1", "nebius", 0.1, self.now + 600, 0,
+                                                            slots=4, begin=self.now - 100, end=self.now + 20)
+        self.assertEqual(self.place(), {"scheduler": "NEBIUS_1"})
+        [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_1"]
+        self.assertEqual(option["queue_wait"], 20.0)
+
+    def test_the_queue_waits_only_for_a_slot_that_fits(self):
+        self.assertEqual(placement.queue_wait(4, 1, [(110.0, 1), (200.0, 2)], 100.0), 0.0)
+        self.assertEqual(placement.queue_wait(4, 4, [(110.0, 1), (200.0, 2)], 100.0), 100.0)
+        self.assertEqual(placement.queue_wait(4, 2, [(110.0, 1), (200.0, 2)], 100.0), 10.0)
+        self.assertEqual(placement.queue_wait(4, 3, [(110.0, 1), (200.0, 2)], 100.0), 100.0)
+        #: a step past the box's capacity waits for the whole box
+        self.assertEqual(placement.queue_wait(4, 9, [(110.0, 1)], 100.0), 10.0)
+
+    def test_ties_go_to_the_config_s_order(self):
+        self.fakes["nebius"] = FakeProvider("nebius", MODAL_DPH, 175, True, {"kind": "resume_stopped"})
+        self.fakes["modal"]._credits = None
+        self.fakes["modal"]._limits = None
+        self.configure()
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+
+    def test_a_step_s_recorded_runs_are_its_expected_run(self):
+        self.placer.handle({"op": "done", "operation": "op-0", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "command_digest": "step-op-1", "duration_s": 12.5, "exit_code": 0})
+        self.assertEqual(self.placer.history.expected("step-op-1"), 12.5)
+        self.place(timeout=600)
+        self.assertTrue(all(o["expected"] == 12.5 for o in self.log()[-1]["options"] if o["ok"]))
+        #: a fault teaches nothing of the step's run
+        self.placer.handle({"op": "done", "operation": "op-9", "scheduler": "NEBIUS_1", "outcome": "fault",
+                            "command_digest": "step-x", "duration_s": 1})
+        self.assertIsNone(self.placer.history.expected("step-x"))
+
+    def log(self) -> list[dict]:
+        return [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+
+
+class Filter(_Placement):
+    def test_nothing_serving_the_step_refuses_it_naming_each_provider_s_reason(self):
+        (self.root / "modal.toml").unlink()
+        (self.root / "nebius-book.json").write_text(json.dumps({"ceiling": 0.01, "sessions": []}))
+        refused = self.place()["refused"]
+        self.assertIn("no provider takes this step (gpu_arch=sm_90a, gpu_slots=1; timeout 30 s)", refused)
+        self.assertIn("modal: modal's key file", refused)
+        self.assertIn("nebius: its book has $0.01 left of its $0.01 ceiling", refused)
+        self.assertEqual(self.started, [])
+
+    def test_a_provider_whose_box_ends_too_soon_is_replaced_when_idle_and_skipped_when_busy(self):
+        self.fakes["modal"]._credits = 0.0
+        self.configure(nebius={"minutes": 150})
+        #: the box ends in 100 s, short of a 300 s step: idle, a fresh one replaces it
+        self.warm("nebius", minutes=150, age=150 * 60 - 100)
+        self.place(timeout=300, headers={placement.TIME_VALUE_HEADER: "0"})
+        [option] = [o for o in Objective.log(self)[-1]["options"] if o["scheduler"] == "NEBIUS_1"]
+        self.assertTrue(option["replace"])
+        self.assertEqual(self.started[-1][1][:3], ["bash", "-c", self.started[-1][1][2]])
+        self.assertIn(" stop && ", self.started[-1][1][2])
+        #: with a step on it, it is skipped, naming why
+        option = self.placer.assess("NEBIUS_1", 300, "s", 30.0)
+        self.assertFalse(option.ok)
+        self.assertIn("its box ends in 100 s", option.why)
+
+    def test_a_fresh_box_must_cover_its_start_and_the_step(self):
+        self.configure(modal={"minutes": 5})
+        option = self.placer.assess("MODAL_0", 200, "s", 30.0)
+        self.assertFalse(option.ok)
+        self.assertIn("a fresh box lives 300 s (minutes 5), short of its start 175 s", option.why)
+
+    def test_the_month_s_and_the_start_s_caps_bound_the_step_s_worst_case(self):
+        self.fakes["modal"]._limits = {"run": 0.05, "month": 30.0}
+        self.configure()
+        option = self.placer.assess("MODAL_0", 600, "s", 30.0)
+        self.assertIn("its start's cap $0.05", option.why)
+        self.fakes["modal"]._limits = {"run": 20.0, "month": 0.1}
+        option = self.placer.assess("MODAL_0", 600, "s", 30.0)
+        self.assertIn("its month has $0.10 left of its $0.10 cap", option.why)
+
+    def test_steps_placed_and_not_ended_hold_their_worst_case(self):
+        (self.root / "nebius-book.json").write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
+        self.fakes["modal"]._credits = 0.0
+        self.configure()
+        self.warm("nebius")
+        #: each 600 s step's worst case is $0.42: two fit the dollar, the third does not
+        for n in range(2):
+            self.assertEqual(self.place(timeout=600, operation=f"op-{n}", headers={placement.TIME_VALUE_HEADER: "0"}),
+                             {"scheduler": "NEBIUS_1"})
+        option = self.placer.assess("NEBIUS_1", 600, "s", 0.0)
+        self.assertIn("placed steps hold $0.84", option.why)
+        self.placer.handle({"op": "done", "operation": "op-0", "scheduler": "NEBIUS_1", "outcome": "result"})
+        self.assertTrue(self.placer.assess("NEBIUS_1", 600, "s", 0.0).ok)
+
+    def test_a_failed_start_faults_its_queued_step_and_its_provider_is_unhealthy(self):
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+        self.assertEqual(self.placer.handle({"op": "check", "operation": "op-1", "scheduler": "MODAL_0"}), {})
+        self.procs["modal"].returncode = 3
+        (self.root / "router" / "start-modal.log").write_text("gpu: the sandbox was not created\n")
+        fault = self.placer.handle({"op": "check", "operation": "op-1", "scheduler": "MODAL_0"})["fault"]
+        self.assertIn("modal: its start failed (exit 3): gpu: the sandbox was not created", fault)
+        #: its retry goes elsewhere, and the retry is booked in that provider's book
+        self.assertEqual(self.place(operation="op-1", attempt=1, tried=["MODAL_0"], why=fault),
+                         {"scheduler": "NEBIUS_1"})
+        [retry] = json.loads((self.root / "nebius-book.json").read_text())["retries"]
+        self.assertEqual((retry["attempt"], retry["tried"]), (1, ["MODAL_0"]))
+        self.assertIn("its start failed", retry["why"])
+        self.assertIn("unhealthy", self.placer.assess("MODAL_0", 30, "s", 30.0).why)
+
+    def test_a_step_whose_box_is_lost_is_faulted_and_placed_again(self):
+        self.warm("nebius")
+        self.assertEqual(self.place(), {"scheduler": "NEBIUS_1"})
+        self.assertEqual(self.placer.handle({"op": "check", "operation": "op-1", "scheduler": "NEBIUS_1"}), {})
+        #: its worker lost with the box (a spot preemption, a killed worker): re-queued where no worker will come
+        self.states["nebius"] = (self.states["nebius"][0], False)
+        fault = self.placer.handle({"op": "check", "operation": "op-1", "scheduler": "NEBIUS_1"})["fault"]
+        self.assertIn("nebius: its box is gone", fault)
+        self.assertEqual(self.place(operation="op-1", attempt=1, tried=["NEBIUS_1"], why=fault), {"scheduler": "MODAL_0"})
+
+    def test_a_retry_prefers_a_provider_not_yet_tried_and_takes_a_tried_one_when_none_is_left(self):
+        self.warm("nebius")
+        self.assertEqual(self.place(operation="op-7", attempt=1, tried=["NEBIUS_1"]), {"scheduler": "MODAL_0"})
+        (self.root / "modal.toml").unlink()
+        self.assertEqual(self.place(operation="op-8", attempt=2, tried=["NEBIUS_1", "MODAL_0"]),
+                         {"scheduler": "NEBIUS_1"})
+
+    def test_one_start_serves_the_steps_placed_while_it_runs(self):
+        self.assertEqual(self.place(operation="a"), {"scheduler": "MODAL_0"})
+        self.now += 50
+        self.assertEqual(self.place(operation="b"), {"scheduler": "MODAL_0"})
+        self.assertEqual(len(self.started), 1)
+        option = self.placer.assess("MODAL_0", 30, "s", 30.0)
+        self.assertEqual((option.start_wait, option.start_billed), (125.0, 0.0))
+
+
+class BoxState(_Placement):
+    def test_a_provider_with_no_box_is_cold_whatever_another_provider_s_box_is(self):
+        from fsla_devtools.graph import gpu
+
+        self.placer._box = placement.Placer._box.__get__(self.placer)
+        gpu.write_state({"kind": "modal", "state": "running", "tunnel": os.getpid(), "box": {"id": "sb"}}, "modal")
+        self.assertEqual(self.placer._box("nebius"), (None, False))
+        self.assertTrue(self.placer._box("modal")[1])
+
+
+class Clock(_Placement):
+    def test_a_clock_lock_step_goes_only_to_a_box_whose_agent_offers_the_clock_lock(self):
+        self.warm("nebius")
+        props = {"gpu_arch": "sm_90a", "gpu_clock_lock": "granted", "gpu_slots": "4"}
+        option = self.placer.assess("NEBIUS_1", 30, "s", 30.0, 4, "T1", clock=True)
+        self.assertIn("offers no clock lock", option.why)
+        self.states["nebius"][0]["agent"] = {"ok": True, "offers": ["lock_gpu", "lock_clock"]}
+        self.assertEqual(self.place(properties=props, candidates=["NEBIUS_1"]), {"scheduler": "NEBIUS_1"})
+
+
+class Owner(_Placement):
+    def test_a_start_on_demand_is_owned_by_the_command_s_task_and_none_starts_without_one(self):
+        self.assertEqual(self.place(headers={placement.TASK_HEADER: "T61"}), {"scheduler": "MODAL_0"})
+        self.assertEqual(self.started[0][1][-2:], ["--task", "T61"])
+        self.configure()
+        with mock.patch.dict(os.environ, {"FSLA_TASK": ""}):
+            refused = self.place()["refused"]
+            self.assertIn("no ledger task owns the start", refused)
+            #: a warm box needs no start, so no owner
+            self.warm("nebius")
+            self.assertEqual(self.place(operation="op-2"), {"scheduler": "NEBIUS_1"})
+
+    def test_the_front_door_names_the_command_s_task_to_the_router(self):
+        self.assertEqual(placement.task_flags({"FSLA_TASK": "T108"}), ["--remote_exec_header=x-fsla-task=T108"])
+        self.assertEqual(placement.task_flags({}), [])
+
+
+class Money(_Placement):
+    def test_modal_is_priced_at_0_while_its_credits_cover_the_step_and_at_list_after(self):
+        covered = self.placer.assess("MODAL_0", 600, "s", 30.0)
+        self.assertEqual(covered.money, 0.0)
+        self.assertIn("cover it: priced at 0", covered.price_source)
+        self.fakes["modal"]._credits = 0.5
+        self.configure()
+        listed = self.placer.assess("MODAL_0", 600, "s", 30.0)
+        self.assertGreater(listed.money, 0.5)
+        self.assertIn(": list price", listed.price_source)
+
+    def test_the_price_is_the_provider_s_cached_a_day_and_the_config_s_replaces_it(self):
+        self.fakes["nebius"]._price = 2.0
+        said = self.placer.refresh()
+        self.assertTrue(any("nebius: price" in line and "2.0" in line for line in said))
+        dph, source = self.placer.prices.get("nebius", self.placer.entries["NEBIUS_1"]["settings"],
+                                             self.fakes["nebius"], self.now)
+        self.assertEqual((dph, source.split(",")[0]), (2.0, "the fake's source"))
+        self.configure(nebius={"price_dph": 1.25})
+        self.assertEqual(self.placer.assess("NEBIUS_1", 30, "s", 30.0).price_dph, 1.25)
+
+    def test_modal_s_rates_are_its_source_of_truth_else_its_estimate(self):
+        provider = box_modal.Modal(boxes.filled(boxes.schemas()["modal"], {"key_file": "/k", "log": str(self.root / "m.log"),
+                                                                           "ssh_key": "/key"}))
+        rates = {"rates": {"gpu.h100": "0.001097", "cpu": "0.0000131", "memory": "0.00000222", "gpu.a100": "0.000694"}}
+        with mock.patch.object(provider, "call", return_value=(0, rates, "")):
+            found = provider.price()
+        self.assertAlmostEqual(found.dph, 0.001097 * 3600 + 4 * 0.0000131 * 3600 + 32 * 0.00000222 * 3600, places=3)
+        self.assertIn("Modal's rates", found.source)
+        with mock.patch.object(provider, "call", return_value=(1, {}, "no token")):
+            self.assertIn("estimate", provider.price().source)
+        with mock.patch.object(provider, "call", return_value=(0, {"rates": {"gpu.h100": "1", "gpu.h100.sxm": "1"}}, "")):
+            self.assertIn("no single key", provider.price().source)
+
+    def test_nebius_s_spot_price_under_its_policy_s_cap_is_its_price(self):
+        items = [{"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "1.85"}, "region": "a"},
+                 {"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "2.10"}, "region": "b"},
+                 {"compute_instance": {"platform": "gpu-h200-sxm"}, "price": {"value": "3.50"}}]
+        self.assertEqual(box_nebius.spot_price(items, "gpu-h100-sxm"), 2.10)
+        self.assertIsNone(box_nebius.spot_price(items, "gpu-b200"))
+        provider = box_nebius.Nebius(boxes.filled(boxes.schemas()["nebius"], {
+            "key_file": "/k", "image": "i", "policy": "p", "profile": "x", "project": "project-1", "subnet": "s",
+            "log": str(self.root / "n.log"), "ssh_key": "/key"}))
+        with mock.patch.object(provider, "cli", return_value=(0, json.dumps({"items": items}), "")):
+            self.assertEqual(provider.price().dph, round(2.10 + 0.02, 4))
+        with mock.patch.object(provider, "cli", return_value=(0, json.dumps({"items": [
+                {"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "9"}}]}), "")):
+            self.assertEqual(provider.price().dph, round(2.50 + 0.02, 4))
+        #: no billing contract named: its book is not reconciled, and says why
+        self.assertIn("no billing_contract", provider.billed(None).why)
+
+
+class Timeout(unittest.TestCase):
+    def test_a_test_s_timeout_is_reapi_s_a_device_action_s_its_property_else_the_default(self):
+        self.assertEqual(placement.step_timeout({"timeout_s": 300}), 300)
+        self.assertEqual(placement.step_timeout({"timeout_s": 0, "properties": {router.TIMEOUT: "1800"}}), 1800)
+        self.assertEqual(placement.step_timeout({"timeout_s": 0, "properties": {}}), placement.DEFAULT_STEP_SECS)
+        self.assertEqual(placement.step_timeout({"timeout_s": 2.0**64}), placement.DEFAULT_STEP_SECS)
+
+    def test_the_front_door_s_urgency_is_a_header_never_an_action_s_key(self):
+        rest, flags = placement.urgency_flags(["--gpu_urgency=batch", "//x:y"])
+        self.assertEqual((rest, flags), (["//x:y"], ["--remote_exec_header=x-fsla-time-value=0"]))
+        rest, flags = placement.urgency_flags(["--gpu_urgency=120", "//x", "--", "--gpu_urgency=batch"])
+        self.assertEqual((rest, flags), (["//x", "--", "--gpu_urgency=batch"],
+                                         ["--remote_exec_header=x-fsla-time-value=120"]))
+        with self.assertRaises(SystemExit):
+            placement.urgency_flags(["--gpu_urgency=soon"])
+        self.assertEqual(placement.time_value({"headers": {"x-fsla-time-value": "0"}}), 0.0)
+
+
+class ColdStarts(unittest.TestCase):
+    def test_the_wait_and_the_billed_start_are_each_their_own_median_and_an_old_sample_is_its_wait(self):
+        avoids = {"kind": "resume_stopped"}
+        new = [{"kind": "resume_stopped", "secs": w, "billed_secs": b} for w, b in ((300, 250), (320, 260), (310, 270))]
+        self.assertEqual(placement.cold_medians(new, avoids, 999), (310, 260))
+        old = [{"kind": "resume_stopped", "secs": s} for s in (300, 320, 310)]
+        self.assertEqual(placement.cold_medians(old, avoids, 999), (310, 310))
+        self.assertEqual(placement.cold_medians(new[:2], avoids, 999), (999, 999))
+        other = [{"kind": "from_image", "secs": 50}] * 3 + [{"kind": "resume_stopped", "secs": 1, "new_environment": True}]
+        self.assertEqual(placement.cold_medians(other, avoids, 320), (320, 320))
+
+
+class Reconciliation(unittest.TestCase):
+    def test_the_billed_total_replaces_the_booked_and_each_session_s_billed_part_shows_beside_its_booking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            book = boxes.Book(Path(tmp) / "book.json")
+            book.path.write_text(json.dumps({"ceiling": 50.0, "sessions": [
+                {"date": "2026-11-28T10:30Z", "vm": "sb-1", "minutes": 20, "dollars": 1.0},
+                {"date": "2026-11-28T14:10Z", "vm": "sb-2", "minutes": 10, "dollars": 0.5},
+                {"date": "2026-11-29T09:00Z", "vm": "sb-3", "minutes": 5, "dollars": 0.2}]}))
+            items = ({"start": "2026-11-28T10:00:00+00:00", "end": "2026-11-28T11:00:00+00:00", "dollars": 1.4},
+                     {"start": "2026-11-28T14:00:00+00:00", "end": "2026-11-28T15:00:00+00:00", "dollars": 0.6},
+                     {"start": "2026-11-28T20:00:00+00:00", "end": "2026-11-28T21:00:00+00:00", "dollars": 0.05})
+            record = book.reconcile(boxes.Billed(2.05, "2026-11-29T00:00Z", "a report", items=items))
+            self.assertEqual(record["booked_to_then"], 1.5)
+            self.assertEqual([(s["vm"], s["booked"], s["billed"]) for s in record["by_session"]],
+                             [("sb-1", 1.0, 1.4), ("sb-2", 0.5, 0.6)])
+            self.assertEqual(record["unattributed"], 0.05)
+            #: spent is the billed total plus the sessions since
+            self.assertEqual(book.spent(), 2.25)
+
+    def test_a_focus_export_s_rows_of_the_project_are_its_total_by_resource(self):
+        text = ("BilledCost,ChargePeriodStart,ChargePeriodEnd,ResourceId,SubAccountId\n"
+                "1.5,2026-11-28T10:00:00Z,2026-11-28T11:00:00Z,computeinstance-vm-1,project-1\n"
+                "0.25,2026-11-28T11:00:00Z,2026-11-28T12:00:00Z,computedisk-d-1,project-1\n"
+                "9,2026-11-28T11:00:00Z,2026-11-28T12:00:00Z,computeinstance-x,project-2\n")
+        dollars, as_of, items = box_nebius.focus_total(text, "project-1")
+        self.assertEqual((dollars, as_of, len(items)), (1.75, "2026-11-28T12:00Z", 2))
+        parts = boxes.attribute(items, [{"date": "2026-11-28T11:30Z", "vm": "vm-1", "minutes": 80, "dollars": 1.6}])
+        self.assertEqual(parts["by_session"][0]["billed"], 1.75)
+
+    def test_reconcile_reads_the_provider_once_a_day_and_says_why_it_did_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.json"
+            path.write_text(json.dumps({"ceiling": 5.0, "sessions": []}))
+            provider = mock.Mock()
+            provider.billed.return_value = boxes.Billed(None, None, "Nebius's export", "no billing_contract setting")
+            self.assertIn("not reconciled: Nebius's export: no billing_contract", placement.reconcile(
+                "nebius", {"book": str(path)}, provider))
+            provider.billed.return_value = boxes.Billed(0.75, "2026-11-29T00:00Z", "Modal's report")
+            self.assertIn("reconciled: billed $0.75", placement.reconcile("modal", {"book": str(path)}, provider))
+            self.assertIn("reconciled today", placement.reconcile("modal", {"book": str(path)}, provider))
+            self.assertEqual(provider.billed.call_count, 2)
+
+
+class Socket(_Placement):
+    def test_the_router_s_requests_are_answered_on_the_socket_one_line_each_way(self):
+        path = self.root / "router" / placement.SOCKET
+        server = placement._Server(str(path), placement._Handler)
+        server.placer = self.placer
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def ask(request: dict) -> dict:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(path))
+                s.sendall((json.dumps(request) + "\n").encode())
+                return json.loads(s.makefile().readline())
+
+        self.warm("nebius")
+        self.assertEqual(ask({"op": "place", "operation": "o", "candidates": ["MODAL_0", "NEBIUS_1"], "timeout_s": 30,
+                              "properties": {}}), {"scheduler": "NEBIUS_1"})
+        self.assertIn("no op", ask({"op": "nope"})["refused"])
+        #: a placer that fails answers a refusal, never a hang
+        with mock.patch.object(self.placer, "place", side_effect=ZeroDivisionError("x")):
+            self.assertIn("the placer failed: ZeroDivisionError", ask({"op": "place"})["refused"])
+
+    def test_a_socket_path_past_a_unix_socket_s_length_is_refused(self):
+        with self.assertRaises(SystemExit):
+            placement.socket_path(Path("/" + "x" * 120))
+
+
+if __name__ == "__main__":
+    unittest.main()

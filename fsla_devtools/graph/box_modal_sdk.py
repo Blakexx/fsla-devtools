@@ -10,7 +10,14 @@ its own config; nothing in devtools does. Each call prints one JSON object on st
   tier) the key file read here into Modal's secret, the sandbox's `env` variable, and the endpoint's addresses let out;
 - `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
   the app's listing of running sandboxes names it -- two independent reads;
-- `terminate {id}` -> `{terminated}`.
+- `terminate {id}` -> `{terminated}`;
+- `rates {}` -> `{rates}`: the workspace's current rates (`Workspace.billing.rates()`), each a decimal string by its
+  key;
+- `billing {app, start}` -> `{app_id, end, items}`: the workspace's hourly cost report (`Workspace.billing.report`)
+  from `start` (an ISO date) to today's start (UTC; a partial day is excluded), its items of the app alone (by its id
+  or its name), each `{object_id, description, interval_start, cost}`;
+- `summary {}` -> `{start, metered, billed, adjustments}`: this month's cycle (`Workspace.billing.summary()`): the
+  metered cost, the cost billed after adjustments (its plan's credits among them), each adjustment.
 """
 from __future__ import annotations
 
@@ -93,9 +100,42 @@ def terminate(a: dict) -> dict:
     return {"terminated": a["id"]}
 
 
+def rates(a: dict) -> dict:
+    import modal
+
+    found = modal.Workspace.from_context().billing.rates()
+    return {"rates": {k: str(v) for k, v in found.items()}}
+
+
+def billing(a: dict) -> dict:
+    import datetime as dt
+
+    import modal
+
+    end = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = dt.datetime.fromisoformat(a["start"]).replace(tzinfo=dt.timezone.utc)
+    try:
+        app_id = modal.App.lookup(a["app"], create_if_missing=False).app_id
+    except Exception:  # noqa: BLE001 -- an app never deployed has no id; its name still matches its rows
+        app_id = None
+    items = [] if start >= end else modal.Workspace.from_context().billing.report(start=start, end=end, resolution="h")
+    mine = [{"object_id": i.object_id, "description": i.description, "interval_start": i.interval_start.isoformat(),
+             "cost": str(i.cost)} for i in items if i.object_id == app_id or i.description == a["app"]]
+    return {"app_id": app_id, "end": end.isoformat(), "items": mine}
+
+
+def summary(a: dict) -> dict:
+    import modal
+
+    found = modal.Workspace.from_context().billing.summary()
+    return {"start": found.start.isoformat(), "metered": str(found.metered_cost), "billed": str(found.billed_cost),
+            "adjustments": {k: str(v) for k, v in found.adjustments.items()}}
+
+
 def main(argv: list[str]) -> int:
     verb, arg = argv[0], json.loads(argv[1])
-    out = {"create": create, "status": status, "terminate": terminate}[verb](arg)
+    out = {"create": create, "status": status, "terminate": terminate, "rates": rates, "billing": billing,
+           "summary": summary}[verb](arg)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 
