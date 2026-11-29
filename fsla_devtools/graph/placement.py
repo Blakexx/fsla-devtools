@@ -21,8 +21,9 @@ THE RULE, for each step the router asks about (`Placer.place`):
    EXPECTED RUN (below; T140) -- the step, after its start and its queue, ends before the box's end less
    `boxes.END_MARGIN_SECS`: a warm box's absolute end (its start plus its `minutes`, the watchdog's cap: the idle hold
    is the lease, the cap the absolute maximum), a fresh one's `minutes` -- and a warm box ending too soon is replaced by
-   a fresh one only while no step runs on it. ITS TIMEOUT IS THE KILL BOUND: a step whose timeout runs past the box's
-   end (`Option.cut_at`) is placed there all the same and killed at that end like any step past its deadline (the box's
+   a fresh one only while no step runs on it (destroyed first: a stopped box resumes with its own end). ITS TIMEOUT
+   IS THE KILL BOUND: a step whose timeout runs past the box's end (`Option.cut_at`) is placed there all the same and
+   killed at that end like any step past its deadline (the box's
    entrypoint, `boxes.DEADLINE`: a timeout, its result, never placed again), and the placer records that it was (`done`:
    `cut_at_box_end` in its log, the run kept as a bound, never a sample: `History.expected`). The box HAS BUDGET -- the
    step's worst case (its timeout at the booked price, plus a start where none is warm), with every step already placed
@@ -950,9 +951,10 @@ class Placer:
         chosen = min(takers, key=lambda o: (round(o.total, 9), candidates.index(o.scheduler)))
         kind = chosen.kind
         if kind not in HERE and not chosen.warm and not self._starting(kind):
-            replace = None
-            if chosen.replace:
-                replace = "stop" if self.entries[chosen.scheduler]["provider"].stops else "destroy"
+            #: a box too short-lived is DESTROYED, never stopped: a stopped box resumes with its own creation and
+            #: `minutes` (its watchdog's cap, `gpu.start`'s end), so a stop and a start would hand back the same short
+            #: life and every step after would replace it again (live, T143 2026-11-29: four resumes of one box)
+            replace = "destroy" if chosen.replace else None
             self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.task),
                                              self.folder / f"start-{kind}.log")
             self.ready[kind] = self.now() + chosen.start_wait

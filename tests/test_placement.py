@@ -218,7 +218,9 @@ class Filter(_Placement):
         [option] = [o for o in Objective.log(self)[-1]["options"] if o["scheduler"] == "NEBIUS_1"]
         self.assertTrue(option["replace"])
         self.assertEqual(self.started[-1][1][:3], ["bash", "-c", self.started[-1][1][2]])
-        self.assertIn(" stop && ", self.started[-1][1][2])
+        #: destroyed, never stopped: a stopped box resumes with its own creation and minutes, the same short life
+        self.assertIn(" destroy && ", self.started[-1][1][2])
+        self.assertNotIn(" stop && ", self.started[-1][1][2])
         #: with a step on it, it is skipped, naming why
         option = self.placer.assess("NEBIUS_1", 300, "s", 30.0)
         self.assertFalse(option.ok)

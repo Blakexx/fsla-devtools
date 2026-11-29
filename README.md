@@ -1286,7 +1286,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    box's); a box **fits its expected run** (below) -- the step, after its start and its queue, ends 90 s
    (`boxes.END_MARGIN_SECS`) before the box's end: a warm box's absolute end (its start plus its `minutes`, the
    watchdog's cap; the idle hold is the lease, the cap the absolute maximum), a fresh one's `minutes`; a warm box ending
-   too soon is replaced by a fresh one while no step is placed on it. **Its timeout is the kill bound**, not what it
+   too soon is replaced by a fresh one while no step is placed on it (destroyed first: a stopped box resumes with its
+   own creation and `minutes`, the same end). **Its timeout is the kill bound**, not what it
    reserves: a step whose timeout runs past the box's end is placed there all the same, and killed at that end like any
    step past its deadline -- the box's entrypoint runs every step under the sooner of its own timeout and the box's end
    less the margin (`boxes.DEADLINE`, counted once its locks are held; the end each start writes on the box,
