@@ -1,11 +1,12 @@
 """The package's graph tools: the bundle tag's
 read of another workspace's entries from the bundle cache (bundle.py), and the host C++ toolchain's root, unpacked from its
-RPMs (rpm_root.py, the `host_toolchain` tag)."""
+RPMs (rpm_root.py, the `host_toolchain` tag) and the libraries its programs load, linked from that root (elf_needs.py)."""
 
 load("//bazel:workspace.bzl", "tree_part")
 
 exports_files([
     "bundle.py",
+    "elf_needs.py",
     "rpm_root.py",
 ])
 

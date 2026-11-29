@@ -1,8 +1,8 @@
 {
     "name": "host_toolchain",
-    "role": "the host C++ toolchain every FSLA workspace that compiles C++ registers (the environment extension's `host_toolchain` tag), and nvcc's host compiler (`-ccbin`): PyTorch's own -- the gcc-toolset of its manylinux_2_28 builder for CUDA 13 (`pytorch/manylinux2_28-builder:cuda13.*`, .ci/docker/manywheel/build.sh's `DEVTOOLSET_VERSION=13`) on that builder's base, AlmaLinux 8 (glibc 2.28, the floor torch's wheels need) -- the toolset and the sysroot only, never the image: the AlmaLinux 8.10 RPMs below, each by its repository's digest, unpacked into one root. The toolset's libstdc++ links the system's libstdc++.so.6 (GCC 8's, GLIBCXX_3.4.25) and the newer symbols from libstdc++_nonshared.a, so what it links loads beside torch on any glibc >= 2.28.",
+    "role": "the host C++ toolchain every FSLA workspace that compiles C++ registers (the environment extension's `host_toolchain` tag), and nvcc's host compiler (`-ccbin`): PyTorch's own -- the gcc-toolset of its manylinux_2_28 builder for CUDA 13 (`pytorch/manylinux2_28-builder:cuda13.*`, .ci/docker/manywheel/build.sh's `DEVTOOLSET_VERSION=13`) on that builder's base, AlmaLinux 8 (glibc 2.28, the floor torch's wheels need) -- the toolset and the sysroot only, never the image: the AlmaLinux 8.10 RPMs below, each by its repository's digest, unpacked into one root. The toolset's libstdc++ links the system's libstdc++.so.6 (GCC 8's, GLIBCXX_3.4.25) and the newer symbols from libstdc++_nonshared.a, so what it links loads beside torch on any glibc >= 2.28. Beside them, the libraries binutils' readelf and objdump load (libdebuginfod.so.1, elfutils-debuginfod-client's) and their own (libcurl and what it links), so every program of the toolset loads the root's libraries and only the C library from the machine (bazel/private/repo/host_toolchain.bzl's `elf_needs.py` check).",
     "upstream": "https://github.com/pytorch/pytorch/blob/5baab687f6f6ade4649eb9b07ad7c8ccf1898366/.ci/docker/manywheel/build.sh (manylinux2_28-builder:cuda13*: GPU_IMAGE=amd64/almalinux:8, DEVTOOLSET_VERSION=13); .ci/docker/manywheel/Dockerfile_2_28 (gcc-toolset-${DEVTOOLSET_VERSION}-gcc, -gcc-c++)",
-    "version": "gcc-toolset-13 13.3.1-2.2.el8_10, binutils 2.40-21.el8, glibc 2.28-251.el8_10.53 (AlmaLinux 8.10)",
+    "version": "gcc-toolset-13 13.3.1-2.2.el8_10, binutils 2.40-21.el8, elfutils-debuginfod-client 0.190-2.el8.alma.1, glibc 2.28-251.el8_10.53 (AlmaLinux 8.10)",
     "gcc_version": "13.3.1",
     "glibc": "2.28",
     "toolset": "opt/rh/gcc-toolset-13/root/usr",
@@ -205,6 +205,248 @@
                 "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libxcrypt-devel-4.1.1-6.el8.x86_64.rpm",
                 "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libxcrypt-devel-4.1.1-6.el8.x86_64.rpm",
                 "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libxcrypt-devel-4.1.1-6.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "brotli",
+            "file": "brotli-1.0.6-5.el8_10.x86_64.rpm",
+            "sha256": "58360803b2f6d90584b480ccb6af88afb166b6cd2c51e32624d0ff65ab041785",
+            "size": 329676,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/brotli-1.0.6-5.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/brotli-1.0.6-5.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/brotli-1.0.6-5.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "bzip2-libs",
+            "file": "bzip2-libs-1.0.6-28.el8_10.x86_64.rpm",
+            "sha256": "e59bd9d2773dcd2410166e3bcdb7376f0b2eff58e75109a73120e725ae0b5c75",
+            "size": 48244,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/bzip2-libs-1.0.6-28.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/bzip2-libs-1.0.6-28.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/bzip2-libs-1.0.6-28.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "cyrus-sasl-lib",
+            "file": "cyrus-sasl-lib-2.1.27-6.el8_5.x86_64.rpm",
+            "sha256": "ce6fa21ff215a3e18b864d101d2ba4f36bef4dfbf747253c20039a433dc1591c",
+            "size": 125248,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/cyrus-sasl-lib-2.1.27-6.el8_5.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/cyrus-sasl-lib-2.1.27-6.el8_5.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/cyrus-sasl-lib-2.1.27-6.el8_5.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "elfutils-debuginfod-client",
+            "file": "elfutils-debuginfod-client-0.190-2.el8.alma.1.x86_64.rpm",
+            "sha256": "5ce6e3b29c9f072ee7a7e94d5804883e699e2e6629adf4bcf11342e68777c527",
+            "size": 77364,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-debuginfod-client-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-debuginfod-client-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-debuginfod-client-0.190-2.el8.alma.1.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "elfutils-libelf",
+            "file": "elfutils-libelf-0.190-2.el8.alma.1.x86_64.rpm",
+            "sha256": "7b1d2ed47b2cc304eb086e1da22361558d08ab3d11d95905ca3a03ed403afd9a",
+            "size": 237188,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libelf-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libelf-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libelf-0.190-2.el8.alma.1.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "elfutils-libs",
+            "file": "elfutils-libs-0.190-2.el8.alma.1.x86_64.rpm",
+            "sha256": "3ced452c3209ed34c850ece3045777f725c92341343d3b4d4919c77a826bf229",
+            "size": 311320,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libs-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libs-0.190-2.el8.alma.1.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/elfutils-libs-0.190-2.el8.alma.1.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "keyutils-libs",
+            "file": "keyutils-libs-1.5.10-9.el8.x86_64.rpm",
+            "sha256": "a4ea8367bcedc758a3d0978f4ec53315847ac0397fe578efdd0e52ab4ad985f5",
+            "size": 33692,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/keyutils-libs-1.5.10-9.el8.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/keyutils-libs-1.5.10-9.el8.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/keyutils-libs-1.5.10-9.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "krb5-libs",
+            "file": "krb5-libs-1.18.2-34.el8_10.x86_64.rpm",
+            "sha256": "fccdb0b269912b7a8e43c8eb2a33fa64bc10d2976efeaaa7702aa4462d901c2d",
+            "size": 863812,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/krb5-libs-1.18.2-34.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/krb5-libs-1.18.2-34.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/krb5-libs-1.18.2-34.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libcom_err",
+            "file": "libcom_err-1.45.6-7.el8_10.x86_64.rpm",
+            "sha256": "07d47ada3925fbbe765d1f1190464e4d04acd89541f92f54ab03a14d4e23d904",
+            "size": 49672,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libcom_err-1.45.6-7.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libcom_err-1.45.6-7.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libcom_err-1.45.6-7.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libcurl",
+            "file": "libcurl-7.61.1-34.el8_10.9.x86_64.rpm",
+            "sha256": "1b49693a2192653cfe19043b98dad6986f9966095fd477dc3f1e8fba496bcbe2",
+            "size": 311288,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libcurl-7.61.1-34.el8_10.9.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libcurl-7.61.1-34.el8_10.9.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libcurl-7.61.1-34.el8_10.9.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libdb",
+            "file": "libdb-5.3.28-42.el8_4.x86_64.rpm",
+            "sha256": "da390da03d4d2038e845b603f107699e6616c38462c80df8f012cd5d3eb78186",
+            "size": 768308,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libdb-5.3.28-42.el8_4.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libdb-5.3.28-42.el8_4.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libdb-5.3.28-42.el8_4.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libidn2",
+            "file": "libidn2-2.2.0-1.el8.x86_64.rpm",
+            "sha256": "d4f112cb5782ecbc4873cdc4256badcbcdeef94928b3c7930c9e4b10134bd4a6",
+            "size": 95580,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libidn2-2.2.0-1.el8.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libidn2-2.2.0-1.el8.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libidn2-2.2.0-1.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libnghttp2",
+            "file": "libnghttp2-1.33.0-6.el8_10.3.x86_64.rpm",
+            "sha256": "fd59f1aa18f3e60304fde4f71c959fbc22c82c86c136fea775276dd55419b609",
+            "size": 79284,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libnghttp2-1.33.0-6.el8_10.3.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libnghttp2-1.33.0-6.el8_10.3.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libnghttp2-1.33.0-6.el8_10.3.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libpsl",
+            "file": "libpsl-0.20.2-6.el8.x86_64.rpm",
+            "sha256": "d7cc641cc61b2acbd5f230d43c309d2023a649399e49056e87c3a45e549cf323",
+            "size": 62420,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libpsl-0.20.2-6.el8.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libpsl-0.20.2-6.el8.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libpsl-0.20.2-6.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libselinux",
+            "file": "libselinux-2.9-9.el8_10.x86_64.rpm",
+            "sha256": "69a6092d02645fb8a18be71d4c6cc68e225b4abea610f0919df8f8a085a2bf45",
+            "size": 168688,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libselinux-2.9-9.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libselinux-2.9-9.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libselinux-2.9-9.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libssh",
+            "file": "libssh-0.9.6-17.el8_10.x86_64.rpm",
+            "sha256": "3d82f558bca7198c88d89e7404ac13caa653e8de35118a1ba932304cd326db0a",
+            "size": 225592,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libssh-0.9.6-17.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libssh-0.9.6-17.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libssh-0.9.6-17.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libunistring",
+            "file": "libunistring-0.9.9-3.el8.x86_64.rpm",
+            "sha256": "0d1d497fe2b0eb54c88093c2aca92292fb4e94e6e1437af3bdefbb0f5adeb06b",
+            "size": 432204,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libunistring-0.9.9-3.el8.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libunistring-0.9.9-3.el8.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libunistring-0.9.9-3.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "libverto",
+            "file": "libverto-0.3.2-2.el8.x86_64.rpm",
+            "sha256": "cca258084dfb37287271ca92cb796dde3c507203b4e5f1ffafcf8449eed7eee3",
+            "size": 23512,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libverto-0.3.2-2.el8.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/libverto-0.3.2-2.el8.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/libverto-0.3.2-2.el8.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "openldap",
+            "file": "openldap-2.4.46-21.el8_10.x86_64.rpm",
+            "sha256": "4d0d6f746efa1333a576650ea0461aab696c2eac15c6801e2ea8253e141f25ee",
+            "size": 360896,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/openldap-2.4.46-21.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/openldap-2.4.46-21.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/openldap-2.4.46-21.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "openssl-libs",
+            "file": "openssl-libs-1.1.1k-19.el8_10.x86_64.rpm",
+            "sha256": "c52cc76e36c7223497336afea50d6f911f1fe9463348d25787db3481cb269e28",
+            "size": 1543584,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/openssl-libs-1.1.1k-19.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/openssl-libs-1.1.1k-19.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/openssl-libs-1.1.1k-19.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "pcre2",
+            "file": "pcre2-10.32-4.el8_10.x86_64.rpm",
+            "sha256": "0428bf11f8571658fb6e619d87e77377a0be405ffa42f8695336c778b1eadc89",
+            "size": 251916,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/pcre2-10.32-4.el8_10.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/pcre2-10.32-4.el8_10.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/pcre2-10.32-4.el8_10.x86_64.rpm"
+            ]
+        },
+        {
+            "name": "xz-libs",
+            "file": "xz-libs-5.2.4-4.el8_6.x86_64.rpm",
+            "sha256": "eab633cd7e81de007792509bfbea6cbd48dec90e4c0f18a4c1c337cb9c06ee51",
+            "size": 95020,
+            "urls": [
+                "https://repo.almalinux.org/almalinux/8.10/BaseOS/x86_64/os/Packages/xz-libs-5.2.4-4.el8_6.x86_64.rpm",
+                "https://mirrors.kernel.org/almalinux/8.10/BaseOS/x86_64/os/Packages/xz-libs-5.2.4-4.el8_6.x86_64.rpm",
+                "https://mirror.rackspace.com/almalinux/8.10/BaseOS/x86_64/os/Packages/xz-libs-5.2.4-4.el8_6.x86_64.rpm"
             ]
         }
     ]
