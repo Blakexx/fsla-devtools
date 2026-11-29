@@ -268,6 +268,17 @@ class Filter(_Placement):
         self.assertIn("its start failed", retry["why"])
         self.assertIn("unhealthy", self.placer.assess("MODAL_0", 30, "s", 30.0).why)
 
+    def test_a_box_warm_after_its_failed_start_is_healthy_again(self):
+        #: an on-demand start stops at an image this recipe has not prepared (exit 3): the provider is faulted
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+        self.procs["modal"].returncode = 3
+        (self.root / "router" / "start-modal.log").write_text("gpu: the box's image is not prepared by this recipe\n")
+        self.assertIn("unhealthy", self.placer.assess("MODAL_0", 30, "s", 30.0).why)
+        #: `bazel --gpu prepare` and a start by hand bring its worker up within the fault's hold: the warm box takes steps
+        self.warm("modal")
+        option = self.placer.assess("MODAL_0", 30, "s", 30.0)
+        self.assertTrue(option.ok, option.why)
+
     def test_a_step_whose_box_is_lost_is_faulted_and_placed_again(self):
         self.warm("nebius")
         self.assertEqual(self.place(), {"scheduler": "NEBIUS_1"})

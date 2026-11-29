@@ -8,7 +8,7 @@
   {"doc": "README.md", "pinned_at": "d206c004b383", "reviewed": true, "sha256": "70e006c50ba275c8", "target": "README.md#gpu-boxes"},
   {"doc": "README.md", "pinned_at": "ccd36cdcc0e7", "reviewed": true, "sha256": "434c3107f5698f2d", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "21654767729b", "reviewed": true, "sha256": "b78d87369e2ee2cb", "target": "README.md#instruments"},
-  {"doc": "README.md", "pinned_at": "d206c004b383", "reviewed": true, "sha256": "33d1f8c51cf8dcf5", "target": "README.md#placement"},
+  {"doc": "README.md", "pinned_at": "6890a4eed6c8", "reviewed": true, "sha256": "22ff35e65cfea15b", "target": "README.md#placement"},
   {"doc": "README.md", "pinned_at": "f7d9c52692a5", "reviewed": true, "sha256": "4aa9758dca03eab2", "target": "README.md#remote"},
   {"doc": "README.md", "pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "17f6ab7e4fe5bdb1", "target": "README.md#tests-and-the-gate"},
   {"doc": "README.md", "pinned_at": "6038cdea3b40", "reviewed": true, "sha256": "a07a654fa53f6b67", "target": "README.md#the-bootstrap"},

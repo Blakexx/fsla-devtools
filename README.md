@@ -1291,7 +1291,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    history as a bound, never a sample: its expected run at least twice that run, at most its timeout). The box **has
    budget** (the step's worst case, its timeout at the booked price plus a start where none is warm, with every step
    already placed there, within the book's ceiling, the month's cap and a start's own cap) and every executor is
-   **healthy** (the key file present, no failed start in the last 10 minutes, a tier it reads up);
+   **healthy** (the key file present, no failed start in the last 10 minutes unless its box is warm since -- a start
+   that stopped at an unprepared image, then `bazel --gpu prepare` and a start by hand -- a tier it reads up);
 2. **the cost** of each (Blake: "we are always billing for my time rate, and then sometimes billing the providers rate,
    and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that

@@ -27,8 +27,10 @@ THE RULE, for each step the router asks about (`Placer.place`):
    `cut_at_box_end` in its log, the run kept as a bound, never a sample: `History.expected`). The box HAS BUDGET -- the
    step's worst case (its timeout at the booked price, plus a start where none is warm), with every step already placed
    on it, within the provider's spend book ceiling, its calendar month's cap and its start's own cap (`limits`); it is
-   HEALTHY -- its key file present, no start of it failed in the last `FAULT_SECS`, and a tier it reads up (the fork's
-   survey: a provider whose executors or tiers are down is absent from placement).
+   HEALTHY -- its key file present, no start of it failed in the last `FAULT_SECS` unless its box is warm since (a later
+   start brought its worker up: a start that stopped at an unprepared image, then `bazel --gpu prepare` and a start by
+   hand), and a tier it reads up (the fork's survey: a provider whose executors or tiers are down is absent from
+   placement).
 2. THE COST of each left (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
    providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
@@ -636,6 +638,11 @@ class Placer:
             return why
         self._start_failed(kind)
         fault = self.faults.get(kind)
+        if fault and not self._starting(kind) and self._box(kind)[1]:
+            #: a failed start leaves no warm box (`gpu.start` closes the tunnel when its worker fails), so a warm one is a
+            #: later start's, whose worker is up: the fault is past
+            del self.faults[kind]
+            fault = None
         if fault and self.now() - fault[0] < FAULT_SECS:
             return f"unhealthy for {FAULT_SECS} s after a fault {self.now() - fault[0]:.0f} s ago: {fault[1]}"
         return None
