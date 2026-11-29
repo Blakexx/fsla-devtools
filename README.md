@@ -1033,7 +1033,8 @@ executor's platform the device is held by the platform's resources: the test sta
 **A device test's JIT compiles with the graph's tools.** Triton compiles its driver's C when a kernel first runs, with the
 compiler it finds, against the interpreter's `Python.h` and the driver's libcuda; the sandbox has none of the three where
 Triton looks (no compiler on `PATH`, the environment's venv holds no headers, no `/sbin/ldconfig`). So a device test
-takes them as inputs and environment: `CC`, the graph's C toolchain's compiler (`@rules_cc//cc:current_cc_toolchain`,
+that names `python_headers` (a tier that JITs; one that names none sees no compiler, its workspace registers no C
+toolchain) takes them as inputs and environment: `CC`, the graph's C toolchain's compiler (`@rules_cc//cc:current_cc_toolchain`,
 its files the test's runfiles), `CPATH`, the headers of the target the tier names as `python_headers` (a `cc_library`
 of the pinned interpreter's), `TRITON_CACHE_DIR` under the test's temporary directory, and `TRITON_LIBCUDA_PATH`, its
 backend's: this machine's driver directory (the one `LD_LIBRARY_PATH` names), an executor's `/usr/lib/x86_64-linux-gnu`.

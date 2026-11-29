@@ -52,8 +52,9 @@ exec "$venv/bin/python" -m pytest -p no:cacheprovider -p fsla_devtools.graph.pyt
 #: a tier with no device sees none; every tier reads the machine's dev config (its locks)
 _NO_DEVICE = 'export CUDA_VISIBLE_DEVICES=""\n'
 
-#: A DEVICE TEST'S JIT COMPILER (Triton compiles its driver's C with the compiler it finds, against the interpreter's
-#: headers and the driver's libcuda): the graph's own C toolchain (`CC`, its files inputs), the pinned interpreter's headers
+#: A DEVICE TEST'S JIT COMPILER, where the tier names the interpreter's headers (Triton compiles its driver's C with the
+#: compiler it finds, against the interpreter's headers and the driver's libcuda): the graph's own C toolchain (`CC`, its
+#: files inputs), the pinned interpreter's headers
 #: (`CPATH`: the environment's venv carries none) and a cache of its own in the test's temporary directory -- never a
 #: compiler on the machine's `PATH`, a header of the machine's Python or the home directory. The driver's directory
 #: (`TRITON_LIBCUDA_PATH`) is its backend's, beside `LD_LIBRARY_PATH`
@@ -64,21 +65,23 @@ def _runfiles_path(f):
     return f.short_path[len("../"):] if f.short_path.startswith("../") else "_main/" + f.short_path
 
 def _jit_env(ctx, carried):
-    """The lines that give a device test the graph's compiler (`CC`) and, where the tier names them, the interpreter's
-    headers (`CPATH`); their files join `carried`."""
+    """The lines that give a device test that names the interpreter's headers (`python_headers`: a tier that JITs) the
+    graph's compiler (`CC`) and the headers (`CPATH`), their files joining `carried`; a tier that names none sees no
+    compiler (nothing of it compiles), and every tier keeps its own JIT cache."""
+    if not ctx.attr.python_headers:
+        return _JIT_CACHE
     cc = find_cc_toolchain(ctx)
     found = [f for f in cc.all_files.to_list() if f.path == cc.compiler_executable]
     if len(found) != 1:
         fail("%s: the C toolchain's compiler %s is not one of its files" % (ctx.label, cc.compiler_executable))
     carried.append(cc.all_files)
     lines = 'export CC="$TEST_SRCDIR/%s"\n' % _runfiles_path(found[0])
-    if ctx.attr.python_headers:
-        headers = ctx.attr.python_headers[CcInfo].compilation_context.headers
-        roots = {f.dirname: f for f in headers.to_list() if f.basename == "Python.h"}
-        if len(roots) != 1:
-            fail("%s: `python_headers` holds %d Python.h, not one" % (ctx.label, len(roots)))
-        carried.append(headers)
-        lines += 'export CPATH="$(dirname "$TEST_SRCDIR/%s")"\n' % _runfiles_path(roots.values()[0])
+    headers = ctx.attr.python_headers[CcInfo].compilation_context.headers
+    roots = {f.dirname: f for f in headers.to_list() if f.basename == "Python.h"}
+    if len(roots) != 1:
+        fail("%s: `python_headers` holds %d Python.h, not one" % (ctx.label, len(roots)))
+    carried.append(headers)
+    lines += 'export CPATH="$(dirname "$TEST_SRCDIR/%s")"\n' % _runfiles_path(roots.values()[0])
     return lines + _JIT_CACHE
 
 def _tier_impl(ctx):
