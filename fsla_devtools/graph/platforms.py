@@ -13,7 +13,8 @@ before it cannot serve it:
   executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
   Bazel would run its test on this machine's device; a platform a router's provider serves also carries the router's
   routing properties (its architecture and grants: `fsla_devtools.graph.router.routing_properties`), by which the
-  router routes its actions to the provider's boxes;
+  router routes its actions to the provider's boxes, and is registered only while its box is up
+  (fsla_devtools.graph.gpu);
 - the `unmatched` platforms last, one an architecture with every grant, whose backend fails the analysis of a test
   that resolved onto it, naming its needs and this machine's platforms: Bazel's own failure names neither.
 
@@ -49,6 +50,13 @@ MODULE = "@fsla_devtools//platforms"
 #: Bazel's own host platform (an alias of `@platforms//host`, the default every build runs its actions on), visible to
 #: every root module
 HOST = "@bazel_tools//tools:host_platform"
+#: the platform HOST resolves to, as a flag names it in every workspace that depends on this module (whose `platforms`
+#: is the registry's module, canonically `platforms+`, whether or not the root module sees it)
+HOST_RESOLVED = "@@platforms+//host:host"
+#: THE STRATEGIES OF BAZEL'S HOST PLATFORM under a router of boxes alone (no default route): the workspace's hermetic
+#: sandbox, then local for an action tagged out of it, never the router, which serves its GPU platforms alone (checked
+#: on Bazel 9.3.1: the alias HOST names no resolved platform and keeps nothing here)
+HOST_STRATEGIES = "linux-sandbox,local"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -109,11 +117,16 @@ def remote() -> list[dict]:
 
     if not router.executor():
         return []
+    from fsla_devtools.graph import gpu
+
     routed = router.provider_platforms()
+    live = gpu.up_platforms() if routed else set()
     out = []
     for entry in config.machine("host.gpu_platforms") or []:
         p = {"grants": [], "exec_properties": {}} | entry
         if p["name"] in routed:
+            if p["name"] not in live:
+                continue
             p["exec_properties"] = {**p["exec_properties"], **router.routing_properties(p)}
         out.append(p)
     return out
@@ -124,8 +137,15 @@ def described(own: dict, remotes: list[dict]) -> str:
     def one(p: dict) -> str:
         arch = p["arch"] or ("no GPU" if not p.get("cap") else f"compute capability {p['cap']}, which no architecture names")
         return f"{p['name']} ({arch}; grants {', '.join(p['grants']) or 'nothing'})"
+    from fsla_devtools.graph import gpu, router
+
     declared = len(config.machine("host.gpu_platforms") or [])
-    if remotes:
+    routed = router.provider_platforms()
+    down = sorted(set(routed) - (gpu.up_platforms() if routed else set()))
+    if down:
+        rest = (f"; host.gpu_platforms {down}: served by a box that is not up (`bazel --gpu start` starts it)"
+                + "".join(f"; {one(p)}" for p in remotes))
+    elif remotes:
         rest = "; host.gpu_platforms: " + "; ".join(one(p) for p in remotes)
     elif declared:
         rest = (f"; host.gpu_platforms' {declared} entries are not registered while no executor is set "
@@ -185,9 +205,14 @@ def rc_lines(root: Path) -> list[str]:
     names = [LOCAL, *(p["name"] for p in remote()), *unmatched_names()]
     platforms = [HOST, *(f"@{REPO}//:{name}" for name in names)]
     toolchains = [f"{MODULE}:local", f"{MODULE}:executor", f"@{REPO}//:unmatched"]
+    from fsla_devtools.graph import router
+
+    routing = router.settings() if config.machine("host.remote") == "router" else None
+    kept = ([f"build --allowed_strategies_by_exec_platform={HOST_RESOLVED}={HOST_STRATEGIES}"]
+            if routing and router.provider_platforms(routing) and not router.buildbuddy(routing) else [])
     return [f"common --inject_repository={REPO}={where}",
             f"common --extra_execution_platforms={','.join(platforms)}",
-            f"common --extra_toolchains={','.join(toolchains)}"]
+            f"common --extra_toolchains={','.join(toolchains)}", *kept]
 
 
 __all__ = ["ARCHS", "BACKENDS", "GRANTS", "HOST", "LOCAL", "REPO", "build_file", "described", "invalid", "local",

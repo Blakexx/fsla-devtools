@@ -1,0 +1,23 @@
+{
+  "remote": "router",
+  "router": {
+    "port": 50051,
+    "cache": [
+      {"path": "~/.cache/fsla/nativelink", "size_gb": 60}
+    ],
+    "executors": [
+      {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
+                  "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
+                  "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
+                  "ssh_key": "~/.ssh/fsla_box", "minutes": 90},
+       "platforms": ["h100", "h100_exclusive"]}
+    ]
+  },
+  "gpu_platforms": [
+    {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [],
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "1"}},
+    {"name": "h100_exclusive", "arch": "sm_90a", "backend": "executor",
+     "grants": ["gpu_counters", "gpu_clock_lock", "gpu_exclusive"],
+     "exec_properties": {"gpu-identity": "NVIDIA H100 80GB HBM3 / 580", "resources:gpu_share": "4"}}
+  ]
+}

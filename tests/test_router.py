@@ -33,6 +33,9 @@ H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
         "exec_properties": {"Pool": "h100", "resources:gpu_share": "1"}}
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
+#: a Nebius box's settings beside its key file (fsla_devtools.graph.box_nebius.SETTINGS' required ones)
+NEBIUS = {"image": "fsla-box", "policy": "spot", "profile": "bench", "project": "project-1", "subnet": "subnet-1",
+          "book": "/book.json", "log": "/api.log", "ssh_key": "/key"}
 
 #: a NativeLink of the pin's name: `--version` says the pin's text; run on a config it records it, prints a line that
 #: carries its key header, and answers /status on the config's port
@@ -92,7 +95,7 @@ class Machine(unittest.TestCase):
     def boxed(self, **over) -> dict:
         """The router with BuildBuddy for the host platform and a BuildBuddy pool (a100), and a Nebius box for h100."""
         executors = [{"buildbuddy": {"key_file": str(self.key)}, "platforms": ["host", "a100"]},
-                     {"nebius": {"key_file": "/n", "image": "fsla-box", "policy": "spot", "disk_gib": 100},
+                     {"nebius": {**NEBIUS, "key_file": "/n", "disk_gib": 100},
                       "platforms": ["h100"]}]
         return self.routed(executors=executors) | over
 
@@ -122,14 +125,14 @@ class Schema(Machine):
             "needs the BuildBuddy cache tier": self.routed(cache=[{"path": "/x", "size_gb": 2}]),
             "is served by executors 0 and 1": self.routed(executors=[
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["host"]},
-                {"nebius": {"key_file": "/n", "image": "fsla-box", "policy": "spot"}, "platforms": ["host"]}]),
+                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["host"]}]),
             "names its credentials' key_file": self.routed(executors=[
                 *self.routed()["executors"], {"nebius": {"image": "fsla-box"}, "platforms": ["h100"]}]),
             "are strings or numbers": self.routed(executors=[
                 *self.routed()["executors"], {"nebius": {"key_file": "/n", "ok": True}, "platforms": ["h100"]}]),
             "never \"host\"": self.routed(executors=[
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["h100"]},
-                {"nebius": {"key_file": "/n"}, "platforms": ["host"]}]),
+                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["host"]}]),
             "2 BuildBuddy entries": self.routed(executors=[
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["host"]},
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["a100"]}]),
@@ -239,7 +242,8 @@ class NativeLinkConfig(Machine):
         exclusive = {**H100, "name": "h100_exclusive", "exec_properties": {"Pool": "h100", "resources:gpu_share": "4"}}
         self.host(gpu_platforms=[shared, exclusive])
         value = self.boxed(executors=[self.routed()["executors"][0],
-                                      {"nebius": {"key_file": "/n"}, "platforms": ["h100_shared", "h100_exclusive"]}])
+                                      {"nebius": {**NEBIUS, "key_file": "/n"},
+                                       "platforms": ["h100_shared", "h100_exclusive"]}])
         [box] = router.providers(router.expanded(value))
         self.assertEqual(box["worker_port"], router.DEFAULT_PORT + router.WORKER_PORT_OFFSET)
         #: NativeLink's worker shape; a resource's capacity the most a platform asks, so the exclusive one runs alone
@@ -253,7 +257,7 @@ class NativeLinkConfig(Machine):
     def test_a_router_of_boxes_alone_has_no_default(self):
         self.host(gpu_platforms=[H100])
         value = {"cache": [{"path": str(self.root / "hdd"), "size_gb": 10}],
-                 "executors": [{"nebius": {"key_file": "/n", "minutes": 90}, "platforms": ["h100"]}]}
+                 "executors": [{"nebius": {**NEBIUS, "key_file": "/n", "minutes": 90}, "platforms": ["h100"]}]}
         self.assertIsNone(router.invalid(value))
         cfg = router.nativelink_config(router.expanded(value))
         self.assertEqual([s["name"] for s in cfg["schedulers"]], ["ROUTER", "NEBIUS_0"])
@@ -264,7 +268,7 @@ class NativeLinkConfig(Machine):
         second = {**H100, "name": "h100_pcie"}
         self.host(gpu_platforms=[H100, second])
         value = self.boxed(executors=[*self.boxed()["executors"],
-                                      {"nebius": {"key_file": "/m"}, "platforms": ["h100_pcie"]}])
+                                      {"nebius": {**NEBIUS, "key_file": "/m"}, "platforms": ["h100_pcie"]}])
         with self.assertRaises(SystemExit) as refused:
             router.providers(router.expanded(value))
         self.assertIn("would take platform", str(refused.exception))
@@ -337,7 +341,9 @@ class MachineRc(Machine):
 
     def test_a_provider_s_platform_carries_the_routing_properties_and_a_pool_s_does_not(self):
         self.host(gpu_platforms=[H100, POOL], remote="router", router=self.boxed())
-        got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
+        #: a provider's platform registers while its box is up (fsla_devtools.graph.gpu, tests/test_boxes.py)
+        with mock.patch("fsla_devtools.graph.gpu.up_platforms", return_value={"h100"}):
+            got = {p["name"]: p["exec_properties"] for p in platforms.remote()}
         self.assertEqual(got["h100"], {"Pool": "h100", "resources:gpu_share": "1", "gpu_arch": "sm_90a",
                                        "gpu_counters": "granted", "gpu_clock_lock": "granted",
                                        "gpu_exclusive": "granted"})
@@ -401,7 +407,7 @@ class Check(Machine):
         self.key.chmod(0o600)
 
     def test_an_undeclared_platform_is_named(self):
-        nebius = {"nebius": {"key_file": str(self.key), "image": "fsla-box", "policy": "spot"}, "platforms": ["h100"]}
+        nebius = {"nebius": {**NEBIUS, "key_file": str(self.key)}, "platforms": ["h100"]}
         self.host(remote="router", router=self.routed(executors=[*self.routed()["executors"], nebius]))
         failing = " | ".join(self.failing())
         self.assertIn("which host.gpu_platforms does not declare", failing)

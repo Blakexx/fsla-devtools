@@ -19,7 +19,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the GPU box behind a provider (`boxes`, `box_nebius`, `gpu`: [GPU boxes](#gpu-boxes)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
@@ -837,7 +837,8 @@ machine does not declare, the release.
 **The samples** (`samples/dev-config/`): `local/host.json` is the default path, `"remote": "local"`, nothing else to
 set. `router/host.json` is the router: an SSD tier (20 GiB) and the big disk's (100 GiB) before BuildBuddy's; the
 BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform (`host.gpu_platforms`), its key
-file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler.
+file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler. `box/host.json` is a router of a
+Nebius box alone, for a shared and an exclusive H100 platform ([GPU boxes](#gpu-boxes)).
 
 ## <a id="gpu-routing"></a>GPU routing: execution platforms
 
@@ -862,11 +863,72 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
 | `local` | `host.devices` | this machine's device: the architecture of its compute capability, `gpu_exclusive` (the GPU lock), backend `local`; no exec properties, which would key every action on it |
-| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`; one a router's provider serves also carries the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself |
+| each entry of `host.gpu_platforms` | the dev config, registered only while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), and one a router's provider serves only while its box is up ([GPU boxes](#gpu-boxes)) | a remote GPU pool: `{"name", "arch", "backend": "executor", "grants", "exec_properties"}`, e.g. `{"Pool": "h100", "use-self-hosted-executors": "true", "resources:gpu_share": "1"}`; one a router's provider serves also carries the routing properties (`gpu_arch`, each grant: [the router](#the-router)), which no entry names itself |
 | `unmatched_<arch>` | always last | every grant, backend `unmatched`: a test resolved onto one fails its analysis naming its needs, this machine's platforms and the key that adds one (Bazel's own failure names neither) |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.
+
+## <a id="gpu-boxes"></a>GPU boxes
+
+A rented GPU box is reached through one interface (`fsla_devtools.graph.boxes`, Blake, 2026-11-29): `start(image,
+minutes)`, `status` (verified when the box's record by id and a successful listing agree), `stop` and `resume` (a
+stopped box keeps its disk, where the provider bills it for its disk alone), `destroy` (gone by the same two reads, the
+delete repeated until then), `save_image` and `cost` against the provider's spend book, whose ceiling refuses a start
+before anything is rented. Every implementation logs each call to its provider, arms a watchdog on this machine that
+ends the box at its cap and is never disarmed, and reads no credential: the provider's own program does, from its own
+config. Nebius is one implementation (`fsla_devtools.graph.box_nebius`, from the rented-box sessions' tool: a
+preemptible H100 at the spot price under a pricing policy's cap, stopped when preempted and never restarted after a
+guest power-off). A provider is a router executor entry ([the router](#the-router)); its settings, which the router
+holds to the provider's schema (`box_nebius.SETTINGS`; `samples/dev-config/box/host.json`):
+
+| setting | what it is |
+|---|---|
+| `key_file`, `profile` | the CLI profile's credentials file (checked by existence and mode, never read) and the profile the calls act as |
+| `image`, `policy`, `project`, `subnet` | the image family the box boots from (the project's own: the prepared image), the spot pricing policy, where the box lives |
+| `book`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices) and the API log |
+| `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
+| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap (90 min), the CLI |
+
+**The box's worker** (`gpu.worker_config`) is written from the router's contract (`router.providers`,
+`router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its
+platforms asks, so a shared platform's `resources:gpu_share=1` runs four correctness actions at once and an exclusive
+one's `=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnel the front door
+opens (`gpu.tunnel_argv`: ssh `-R <worker_port>`, so the box needs no port but ssh) for the worker API and the router's
+own copy as its CAS and AC. The CAS it executes from lives on the box -- a filesystem store over the router's copy,
+seeded by the prepared image -- so a blob it already holds never crosses the home link; what it lacks it reads from the
+router, and its outputs and action results it writes there. A provider's platforms register only while its box is up
+(`gpu.up`: started by this machine and its tunnel open); a test that needs one while it is down fails its analysis
+naming `bazel --gpu start`. Under a router of boxes alone (no BuildBuddy entry, so no default route) the workspace rc
+keeps every action of Bazel's host platform here (`platforms.HOST_RESOLVED`'s
+`--allowed_strategies_by_exec_platform=@@platforms+//host:host=linux-sandbox,local`; Bazel's alias of the host platform
+names no resolved platform).
+
+**The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
+FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
+(`fsla-box-action`, the worker's entrypoint: the action's directory at its own path, its environment, the GPU's
+libraries and devices mounted read-only by the runtime, no network), the pinned NativeLink, the worker's unit, and the
+guards its platforms grant at boot: the SM clock held at its maximum (`gpu_clock_lock`, `fsla-box-clock.service`) and
+the driver's counters open to every user (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`). No action gets a
+privilege. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
+own disk.
+
+**The lifetime** (`fsla_devtools.graph.gpu`, one box a machine, the router's first provider's; starting on demand and
+the idle hold are the front door's next part):
+
+```bash
+bazel --gpu start [--minutes N]   # rent (or resume) the box, reach it, open the tunnel, start its worker
+bazel --gpu status                # the box by its provider's two reads, the tunnel, the worker, the book
+bazel --gpu prepare               # run the prepared image's recipe on the running box
+bazel --gpu image FAMILY          # stop the box and save its disk as an image of FAMILY
+bazel --gpu stop                  # close the tunnel, stop the box (its disk kept); `start` resumes it
+bazel --gpu destroy               # close the tunnel, destroy the box and its disk, book the session
+bazel --gpu ssh COMMAND           # a command on the box as root
+```
+
+A start is refused when the book plus its worst case (the cap's minutes at the cap price) passes the ceiling; the
+provider's watchdog deletes the box at the cap, and the box holds its own `shutdown -h` at the same cap. The state
+(`host.build_cache`'s `gpu/state.json`) names the box, so a second start takes the same box, never a second one.
 
 ## Tests and the gate
 

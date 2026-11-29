@@ -3,7 +3,8 @@
  "references": [
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
   {"doc": "README.md", "pinned_at": "23c42e09e112", "reviewed": true, "sha256": "e9232c42b8d05927", "target": "README.md#bundles"},
-  {"doc": "README.md", "pinned_at": "e67a62f825be", "reviewed": true, "sha256": "5717619cb21a24a7", "target": "README.md#gpu-routing"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "1abeda37c77f8677", "target": "README.md#gpu-boxes"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "0640ac83bb433602", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "514722aac50ac1fa", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "1c89202378ded5f5", "target": "README.md#remote"},
   {"doc": "README.md", "pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "17f6ab7e4fe5bdb1", "target": "README.md#tests-and-the-gate"},
@@ -13,7 +14,7 @@
   {"doc": "README.md", "pinned_at": "8b0402e0889f", "reviewed": true, "sha256": "bcea9260e509a380", "target": "README.md#the-doc-references"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "1a83c5cd4aad8f84", "target": "README.md#the-hermetic-check"},
   {"doc": "README.md", "pinned_at": "b6ae42e0eacc", "reviewed": true, "sha256": "53d6a4d1e6a81a6a", "target": "README.md#the-machines-disk"},
-  {"doc": "README.md", "pinned_at": "e67a62f825be", "reviewed": true, "sha256": "7c2b880ead632c50", "target": "README.md#the-router"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "22b75c8654cc6b2c", "target": "README.md#the-router"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "4fdad893259caf14", "target": "README.md#the-shell-layer"},
   {"doc": "README.md", "pinned_at": "130cb197f0f7", "reviewed": true, "sha256": "d9f799b223c13201", "target": "README.md#the-starlark-layout"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "836be60d986ed515", "target": "README.md#the-stub"},
@@ -36,12 +37,15 @@
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/docrefs.py"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "5e59f79617e87d11", "target": "fsla_devtools/docrefs.py::verdict"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/__init__.py"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/boxes.py"},
   {"doc": "README.md", "pinned_at": "6781f2a752a4", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/build_limit.py"},
   {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/bundle.py"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/credentials.py"},
   {"doc": "README.md", "pinned_at": "26a281c8cd8d", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/devices.py"},
   {"doc": "README.md", "pinned_at": "3653364a6c48", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/elf_needs.py"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/front_door.py"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/gpu.py"},
   {"doc": "README.md", "pinned_at": "dfedabb73926", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/platforms.py"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/router.py"},
   {"doc": "README.md", "pinned_at": "9903e3039757", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/rpm_root.py"},
@@ -71,6 +75,7 @@
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "", "target": "pins/devbox_base_pin.json"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "pins/nativelink_pin.json"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "samples/dev-config"},
+  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "samples/dev-config/box/host.json"},
   {"doc": "README.md", "pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "", "target": "tests/rules"}
  ]
 }

@@ -116,9 +116,8 @@ def _kind_invalid(kind: str, value: Any) -> str | None:
 
 def _provider_invalid(kind: str, value: Any) -> str | None:
     """Why a provider entry's settings are refused here, or None: an object holding its `key_file` (the provider's
-    credentials, checked by existence and mode, never read) and its other settings, each a string or a number. The
-    provider's own schema is its implementation's (`fsla_devtools.graph.boxes`), read where a box is rented: the
-    router needs only the platforms the entry serves."""
+    credentials, checked by existence and mode, never read) and its other settings, each a string or a number, then
+    held to the provider's own schema (`fsla_devtools.graph.boxes.schemas`: the box provider's settings)."""
     if not isinstance(value, dict):
         return f"{kind} is an object of its settings, got {value!r}"
     if not isinstance(value.get("key_file"), str) or not value["key_file"]:
@@ -127,7 +126,10 @@ def _provider_invalid(kind: str, value: Any) -> str | None:
                    or v == "")
     if loose:
         return f"{kind}'s settings are strings or numbers: {loose} are not"
-    return None
+    from fsla_devtools.graph import boxes
+
+    why = boxes.invalid_settings(boxes.schemas()[kind], value)
+    return f"{kind} {why}" if why else None
 
 
 def invalid(value: Any) -> str | None:

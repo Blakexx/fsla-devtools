@@ -42,6 +42,10 @@ is the command's `--remote_cache` and, where it forwards to an executor, its `--
 status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
 (`fsla_devtools.graph.credentials`), whose `--credential_helper` lines the machine rc writes.
 
+It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|status|stop|destroy|
+image|prepare|ssh` starts, reads, stops and ends the provider's box, its worker on the provider's scheduler through
+ssh's tunnel.
+
 It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
 [PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
 `host.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
@@ -319,8 +323,9 @@ def commit_gate(workspace: Path) -> int:
 def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--commit-gate`, the commit hook's run
     of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--router ...`, the
-    router's status, start and stop (`fsla_devtools.graph.router`); `--bootstrap
-    ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by the machine's `python3`."""
+    router's status, start and stop (`fsla_devtools.graph.router`); `--gpu ...`, the GPU box's
+    (`fsla_devtools.graph.gpu`); `--bootstrap ...`, the machine's one step before `bazel` exists
+    (`fsla_devtools.pinned`), run by the machine's `python3`."""
     if argv[:1] == ["--bootstrap"]:
         return pinned.main(argv[1:])
     if argv == ["--commit-gate"]:
@@ -329,6 +334,10 @@ def main(argv: list[str], workspace: Path) -> int:
         return worktrees.main(argv[1:], workspace)
     if argv[:1] == ["--router"]:
         return router.main(argv[1:])
+    if argv[:1] == ["--gpu"]:
+        from fsla_devtools.graph import gpu
+
+        return gpu.main(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))

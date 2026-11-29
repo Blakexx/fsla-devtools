@@ -9,7 +9,10 @@
     ],
     "executors": [
       {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"]},
-      {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "spot"},
+      {"nebius": {"key_file": "~/.config/nebius/credentials.json", "image": "fsla-box", "policy": "<pricing policy id>",
+                  "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
+                  "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
+                  "ssh_key": "~/.ssh/fsla_box"},
        "platforms": ["h100"]}
     ]
   },
