@@ -1203,6 +1203,16 @@ elif verb == "delete":
     state["deletes"] = state.get("deletes", 0) + 1
     if state["deletes"] > state.get("deletes_before_gone", 0):
         items.pop(rid(), None)
+elif verb == "create" and kind == "image":
+    name = args[args.index("--name") + 1]
+    n = len(state.get("image", {})) + state.get("images_made", 0) + 1
+    state["images_made"] = state.get("images_made", 0) + 1
+    ident = f"img-{n}"
+    items[ident] = {"metadata": {"id": ident, "name": name, "created_at": f"2026-11-29T12:00:{n:02d}Z"},
+                    "spec": {"image_family": args[args.index("--image-family") + 1]}}
+    print(json.dumps(items[ident]))
+elif verb == "stop":
+    items[rid()]["status"]["state"] = "STOPPED"
 elif verb == "create":
     name = args[args.index("--name") + 1]
     items["vm-9"] = {"metadata": {"id": "vm-9", "name": name}, "status": {"state": "RUNNING",
@@ -1254,6 +1264,25 @@ class NebiusCli(_Box):
         self.assertEqual((final["instance"], final["disk"]), ({}, {}))
         log = [json.loads(line) for line in (self.root / "api.log").read_text().splitlines()]
         self.assertTrue(all("args" in e and "exit" in e for e in log))
+
+    def test_a_saved_image_is_labelled_by_its_recipe_and_its_family_keeps_the_last_two(self):
+        #: amendment 8: the box image is a cached build output, labelled by the recipe's digest, its last two kept
+        self.state({"instance": {}, "image": {
+            "img-a": {"metadata": {"id": "img-a", "name": "fsla-box-old", "created_at": "2026-11-28T00:00:00Z"},
+                      "spec": {"image_family": "fsla-box"}},
+            "img-b": {"metadata": {"id": "img-b", "name": "fsla-box-older", "created_at": "2026-11-27T00:00:00Z"},
+                      "spec": {"image_family": "fsla-box"}},
+            "img-x": {"metadata": {"id": "img-x", "name": "other-1", "created_at": "2026-11-01T00:00:00Z"},
+                      "spec": {"image_family": "other"}}}})
+        with mock.patch.object(box_nebius, "arm_watchdog", return_value=4242):
+            box = self.nebius.start("fsla-box", 20)
+        made = self.nebius.save_image(box, "fsla-box", "ab12" * 16)
+        calls = (self.dir / "calls.txt").read_text()
+        self.assertIn(f"--name fsla-box-rab12ab12ab12-{box.name} --image-family fsla-box", calls)
+        self.assertIn("compute instance stop --id vm-9", calls)
+        self.assertEqual(self.nebius.prune_images("fsla-box"), ["img-b"])
+        left = json.loads((self.dir / "state.json").read_text())["image"]
+        self.assertEqual(sorted(left), sorted([made, "img-a", "img-x"]))
 
     def test_the_cost_books_running_minutes_at_the_cap_and_every_minute_s_disk(self):
         self.assertEqual(self.nebius.cost(60, 120), round((2.5 * 60 + 0.02 * 120) / 60, 3))

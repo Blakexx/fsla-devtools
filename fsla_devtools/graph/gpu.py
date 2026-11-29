@@ -1114,6 +1114,12 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
 
         prepared = (f"test -x {one.LAYER}/bin/fsla-action" if hasattr(provider, "setup") else
                     f"test \"$(cat {RECIPE_MARK} 2>/dev/null)\" = {recipe_digest_of(grants_of(names))}")
+        if ssh(settings, box.address, prepared, 60).returncode and refreshed(kind, provider, settings, names, state, box):
+            #: THE BOX IMAGE IS A CACHED BUILD OUTPUT (amendment 8): the start prepared the stale image's box itself and
+            #: saved it as the family's newest; the box resumed from it, prepared
+            box = boxes.Box.from_json(state["box"])
+            if not reach(settings, box.address):
+                raise SystemExit(f"gpu: the box {box.id} took no ssh key after its image was saved")
         if ssh(settings, box.address, prepared, 60).returncode:
             if state.get("start") and state.get("cold") is None:
                 #: a box booted from an image this recipe has not prepared: its cold start, when it comes, is a fresh one
@@ -1256,7 +1262,7 @@ def destroy(kind: str | None = None) -> int:
 def image(family: str, kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
-    kind, settings, _, _ = _served(kind)
+    kind, settings, names, _ = _served(kind)
     provider = boxes.provider(kind, settings)
     with host.file_lock(LOCK, label="gpu image"):
         state = read_state(kind)
@@ -1265,12 +1271,39 @@ def image(family: str, kind: str | None = None) -> int:
             ssh(settings, box.address, "systemctl stop fsla-box-worker.service; docker ps -q | xargs -r docker stop; "
                 "shutdown -c 2>/dev/null; sync", 180)
         close_tunnel(state)
-        made = provider.save_image(box, family)
+        made = provider.save_image(box, family, recipe_digest_of(grants_of(names)))
         state["state"], state["box"], state["image"] = "stopped", box.to_json(), made
         _mark(state, "image saved")
         write_state(state, kind)
         print(f"gpu: image {made} of family {family} from box {box.id}'s disk; the box is stopped")
     return 0
+
+
+def refreshed(kind: str, provider: object, settings: dict, names: list[str], state: dict, box: boxes.Box) -> bool:
+    """A STALE IMAGE PREPARED AND SAVED BY THE START ITSELF (amendment 8): a box of a provider that saves images
+    (`save_image`, Nebius) booted from an image an earlier recipe prepared runs this recipe now (`prepare_script`), is
+    saved as its family's newest image labelled by the recipe's digest, the family pruned to its last two
+    (`prune_images`), and resumed from its own disk -- so the next start boots prepared; False where the provider saves
+    no image (Modal's sandbox is set up at every start) or the recipe failed (the start then stops naming `prepare`)."""
+    if hasattr(provider, "setup") or not hasattr(provider, "save_image") or not settings.get("image"):
+        return False
+    grants = grants_of(names)
+    print("gpu: the box's image is of an earlier recipe: the start prepares it and saves the new image", file=sys.stderr)
+    done = subprocess.run(ssh_argv(settings, box.address, "bash -s"), input=prepare_script(grants), text=True,
+                          capture_output=True, timeout=1800)
+    if done.returncode:
+        print(f"gpu: the recipe failed on the box (exit {done.returncode}): {done.stderr[-400:]}", file=sys.stderr)
+        return False
+    close_tunnel(state)
+    made = provider.save_image(box, settings["image"], recipe_digest_of(grants))
+    pruned = provider.prune_images(settings["image"]) if hasattr(provider, "prune_images") else []
+    resumed = provider.resume(box)
+    state["box"], state["image"] = resumed.to_json(), made
+    _mark(state, "image saved")
+    write_state(state, kind)
+    print(f"gpu: image {made} saved to family {settings['image']} (recipe {recipe_digest_of(grants)[:12]}); "
+          f"{len(pruned)} older deleted; the box resumed", file=sys.stderr)
+    return True
 
 
 def prepare(kind: str | None = None) -> int:

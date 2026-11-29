@@ -1459,8 +1459,12 @@ and `fsla-box-action` denies every masked path and every write under a read-only
 container and in each sandbox in it. The recipe writes the host's options (`/etc/fsla-box/security-opts`; a host
 without AppArmor keeps docker's masks) and the worker container's run reads them.
 `python -m fsla_devtools.graph.box_sandbox prove BAZEL` is the desk's proof under docker (needs no AppArmor, which
-WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
-worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
+WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`). THE BOX IMAGE IS A CACHED BUILD
+OUTPUT (amendment 8): a start whose box booted from an image of another recipe prepares it itself (`gpu.refreshed`: the
+recipe over ssh), saves its disk as the family's newest image, named by the recipe's digest
+(`box_nebius.IMAGE_LABEL`), deletes the family's images but its last two (`box_nebius.prune_images`, `KEEP_IMAGES`) and
+resumes the box from its own disk, prepared -- so the next start boots prepared; where the recipe fails there the start
+stops before its worker, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
 own disk.
 
 <a id="the-warm-up"></a>**The warm-up** (`fsla_devtools.graph.warmup`, Blake, 2026-11-29: a provider warms its own cache at start). The

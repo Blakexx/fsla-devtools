@@ -60,6 +60,12 @@ EXPORT_SECS = 900
 WAIT_SECS = 600
 
 
+#: THE BOX IMAGE IS A CACHED BUILD OUTPUT (amendment 8): an image a start saves after the recipe prepared its box is named
+#: by the recipe's digest after this label (`save_image`), and a family keeps its newest `KEEP_IMAGES` (`prune_images`)
+IMAGE_LABEL = "r"
+KEEP_IMAGES = 2
+
+
 def as_json(text: str) -> dict:
     """The JSON object in a CLI reply (a waiting line may precede it), {} if none."""
     at = text.find("{")
@@ -287,19 +293,39 @@ class Nebius:
         box.start_kind = "resume_stopped"
         return self._running(box, asked, f"resumed {round(asked - box.created)}")
 
-    def save_image(self, box: Box, family: str) -> str:
+    def save_image(self, box: Box, family: str, recipe: str | None = None) -> str:
+        """The box's boot disk saved as the newest image of `family` (the box stopped first), its name labelled with the
+        recipe that prepared it (`recipe`, its digest: `IMAGE_LABEL`)."""
         if self.status(box).state != "STOPPED":
             self.stop(box)
         disk = self._disk(box)
         if not disk:
             raise SystemExit(f"box {box.id}'s boot disk {box.name}-boot is not listed: no image saved")
+        name = f"{family}-{IMAGE_LABEL}{recipe[:12]}-{box.name}" if recipe else f"{family}-{box.name}"
         code, out, err = self.cli("compute", "image", "create", "--parent-id", self.s["project"],
-                                  "--name", f"{family}-{box.name}", "--image-family", family, "--source-disk-id", disk,
+                                  "--name", name, "--image-family", family, "--source-disk-id", disk,
                                   "--format", "json", timeout=2400)
         image = as_json(out).get("metadata", {}).get("id") if code == 0 else None
         if not image:
             raise SystemExit(f"image not saved (exit {code}): {(out + err)[:600]}")
         return image
+
+    def prune_images(self, family: str, keep: int = KEEP_IMAGES) -> list[str]:
+        """The images of `family` but the newest `keep` deleted (amendment 8: the box image is a cached build output, its
+        last two kept); the ids deleted. A listing that fails deletes nothing."""
+        code, out, _ = self.cli("compute", "image", "list", "--parent-id", self.s["project"], "--format", "json")
+        if code != 0:
+            return []
+        mine = [i for i in as_json(out).get("items", [])
+                if (i.get("spec", {}).get("image_family") == family
+                    or str(i.get("metadata", {}).get("name", "")).startswith(f"{family}-"))]
+        mine.sort(key=lambda i: str(i.get("metadata", {}).get("created_at", "")), reverse=True)
+        gone = []
+        for image in mine[keep:]:
+            ident = image.get("metadata", {}).get("id")
+            if ident and self.cli("compute", "image", "delete", "--id", ident)[0] == 0:
+                gone.append(ident)
+        return gone
 
     def destroy(self, box: Box) -> bool:
         """The VM, then its boot disk, each gone only when both answers agree; the delete repeated until then."""
