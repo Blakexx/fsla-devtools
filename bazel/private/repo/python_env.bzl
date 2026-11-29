@@ -35,12 +35,30 @@ py_environment(
 )
 """
 
+#: THE SHARED HUB: the name every FSLA workspace gives its own lock's `pip.parse` hub. rules_python keys a wheel's
+#: repository on its definition, which names its hub (`dep_template`, `config_load`) and otherwise only the wheel (its
+#: URL, digest, filename, requirement), and Bazel's repo contents cache shares a definition across every workspace on the
+#: machine: so a wheel that fsla's, fsla-devtools' and the bench's locks each hold is extracted once under this name, and
+#: once more for each hub of another name (a bundle's lock, another stack's: `own_hub`)
+SHARED_HUB = "fsla_pypi"
+
+def _hub(rctx):
+    """The tag's hub by its own name, held to the shared name -- or, for an `own_hub`, apart from it."""
+    named = rctx.attr.requirements.repo_name.split("+")[-1]
+    if rctx.attr.own_hub and named == SHARED_HUB:
+        fail("%s: an own_hub is named apart from the shared hub %s; name the pip.parse hub for its lock" % (rctx.original_name, SHARED_HUB))
+    if not rctx.attr.own_hub and named != SHARED_HUB:
+        fail(("%s: the workspace's own lock's hub is %s, not %s: name its pip.parse hub %s (hub_name), so its wheels are " +
+              "the ones every FSLA workspace extracts; a hub of another lock (a bundle's, another stack's) is own_hub = True") %
+             (rctx.original_name, named, SHARED_HUB, SHARED_HUB))
+    return rctx.attr.requirements
+
 def _requirements(rctx):
     """The hub's every locked library, by canonical label: `all_requirements` of its `requirements.bzl` names them by
     the hub's apparent name, which this repository does not see."""
-    hub = rctx.attr.requirements
-    if hub == None:
+    if rctx.attr.requirements == None:
         return []
+    hub = _hub(rctx)
     text = rctx.read(hub)
     start = text.find("all_requirements = [")
     if start < 0:
@@ -98,7 +116,10 @@ def _python_impl(rctx):
 PYTHON_ATTRS = {
     "lock": attr.label(mandatory = True, doc = "the hash-pinned lock (`uv pip compile --generate-hashes`) the hub reads"),
     "requirements": attr.label(doc = "the lock's `pip.parse` hub's `requirements.bzl` (`@<hub>//:requirements.bzl`): " +
-                                     "every locked wheel's library; none for a lock that holds no package"),
+                                     "every locked wheel's library; none for a lock that holds no package. The " +
+                                     "workspace's own lock's hub is named `SHARED_HUB` (`@fsla_pypi`)"),
+    "own_hub": attr.bool(doc = "the hub is another lock's, named apart from the shared hub (a bundle's lock, another " +
+                               "stack's): its wheels are extracted under its own name"),
     "interpreter": attr.label(mandatory = True, doc = "the graph's actions' interpreter: rules_python's runtime repository " +
                                                       "at the environment's version, by any of its files " +
                                                       "(`@python_3_11_x86_64-unknown-linux-gnu//:python`)"),

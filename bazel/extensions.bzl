@@ -12,7 +12,7 @@ repositories. Docs: README.md#the-build-graph.
 
     environment = use_extension("@fsla_devtools//bazel:extensions.bzl", "environment")
     environment.pinned(name = "uv", pin = "@fsla_devtools//pins:uv_pin.json", build = UV_BUILD)
-    environment.python(name = "env", lock = "//:requirements.lock", requirements = "@pypi//:requirements.bzl",
+    environment.python(name = "env", lock = "//:requirements.lock", requirements = "@fsla_pypi//:requirements.bzl",
                        interpreter = "@python_3_11_x86_64-unknown-linux-gnu//:python")
     environment.tree(name = "tree")
     use_repo(environment, "env", "tree", "uv")

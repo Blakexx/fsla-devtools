@@ -28,17 +28,19 @@ use_repo(python, "python_3_11_x86_64-unknown-linux-gnu", "python_3_14_host")
 #: the lock's wheels, one repository each (rules_python's `pip.parse`, Bazel's downloader against the lock's hashes): torch
 #: and its CUDA wheels from the torch index the lock was compiled against; the indexes searched one at a time, in their
 #: order (`parallel_download = False`: rules_python 2.4.6's parallel search puts an index whose page the lock's facts hold
-#: ahead of one it must fetch, so a new Bazel server read back from the lock computes other facts than the lock's)
+#: ahead of one it must fetch, so a new Bazel server read back from the lock computes other facts than the lock's); the
+#: hub by the FSLA workspaces' shared name, so a wheel fsla's or the bench's lock also holds is one extracted repository
+#: on the machine (`bazel/private/repo/python_env.bzl`'s `SHARED_HUB`, which the `python` tag holds it to)
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip", dev_dependency = True)
 pip.parse(
     enable_implicit_namespace_pkgs = True,
     extra_pip_args = ["--extra-index-url", "https://download.pytorch.org/whl/cu130"],
-    hub_name = "devtools_pypi",
+    hub_name = "fsla_pypi",
     parallel_download = False,
     python_version = "3.11",
     requirements_lock = "//:requirements.lock",
 )
-use_repo(pip, "devtools_pypi")
+use_repo(pip, "fsla_pypi")
 environment.pinned(
     name = "uv",
     build = 'exports_files(["{binary}"], visibility = ["//visibility:public"])\n',
@@ -48,7 +50,7 @@ environment.python(
     name = "devtools_env",
     interpreter = "@python_3_11_x86_64-unknown-linux-gnu//:python",
     lock = "//:requirements.lock",
-    requirements = "@devtools_pypi//:requirements.bzl",
+    requirements = "@fsla_pypi//:requirements.bzl",
 )
 environment.tree(name = "devtools_tree")
 #: the central cells, which the measurement rules' own targets run on (tests/rules/)

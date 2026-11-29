@@ -203,10 +203,10 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%environment": {
       "general": {
-        "bzlTransitiveDigest": "ylxZ8ZtSOH8YZ7nniJSOA+/xxrbcKwfuz4bgs6bq1LM=",
-        "usagesDigest": "OXmZpBySUOyDRZWVrL13lEMzY+p0CStxnt+c2jPSdGA=",
+        "bzlTransitiveDigest": "nhzpD6kYkC78qKMO27r5BwIA8Toh7DSsQh4pzURwSJo=",
+        "usagesDigest": "0kaq9QZKcry3X/FnPnXnhCkMt59Sy76OG2fZlptZ+5o=",
         "recordedInputs": [
-          "REPO_MAPPING:,devtools_pypi rules_python++pip+devtools_pypi",
+          "REPO_MAPPING:,fsla_pypi rules_python++pip+fsla_pypi",
           "REPO_MAPPING:,python_3_11_x86_64-unknown-linux-gnu rules_python++python+python_3_11_x86_64-unknown-linux-gnu",
           "REPO_MAPPING:,python_3_14_host rules_python++python+python_3_14_host"
         ],
@@ -215,7 +215,8 @@
             "repoRuleId": "@@//bazel/private/repo:python_env.bzl%python_repo",
             "attributes": {
               "lock": "@@//:requirements.lock",
-              "requirements": "@@rules_python++pip+devtools_pypi//:requirements.bzl",
+              "requirements": "@@rules_python++pip+fsla_pypi//:requirements.bzl",
+              "own_hub": false,
               "interpreter": "@@rules_python++python+python_3_11_x86_64-unknown-linux-gnu//:python",
               "devtools": true,
               "packages": [],

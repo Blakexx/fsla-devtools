@@ -16,6 +16,10 @@ build --workspace_status_command=bazel/status.sh
 run  --run_env=PYTHONDONTWRITEBYTECODE=1 --run_env=RUFF_NO_CACHE=true
 test --test_env=PYTHONDONTWRITEBYTECODE=1 --test_env=RUFF_NO_CACHE=true
 
+# A py_binary starts on its own hermetic runtime, never the machine's `python3` (rules_python's default bootstrap runs
+# `python3` from PATH, whose standard library no action declares: a wheel's RECORD rewrite fails in the hermetic sandbox)
+common --@rules_python//python/config_settings:bootstrap_impl=script
+
 
 # THE HERMETIC SANDBOX (fsla-devtools' `hermetic.SANDBOX_FLAGS`, which the hermetic check's `sandbox = True` reads here): an
 # action sees only its declared inputs and these mounts -- each named with why in fsla-devtools' allowlist
