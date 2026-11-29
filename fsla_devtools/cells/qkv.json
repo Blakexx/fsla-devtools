@@ -15,6 +15,7 @@
   {"kind": "qkv", "seed": 0, "tokens": 4096},
   {"kind": "qkv", "seed": 0, "tokens": 16384},
   {"kind": "qkv", "seed": 0, "tokens": 65536},
-  {"kind": "qkv", "seed": 0, "tokens": 65536, "H": 4}
+  {"kind": "qkv", "seed": 0, "tokens": 65536, "H": 4},
+  {"kind": "qkv", "seed": 0, "tokens": 65536, "H": 64}
  ]
 }
