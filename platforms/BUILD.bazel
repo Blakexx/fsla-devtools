@@ -35,6 +35,24 @@ constraint_value(
     constraint_setting = ":gpu_arch",
 )
 
+#: THE DEVICE, whatever its architecture (the need `gpu_device`): a platform that has one carries `gpu_device`, so a test
+#: that wants a device and no architecture in particular (the checks of a device's own tooling) is routed to the first
+#: platform that has one
+constraint_setting(
+    name = "gpu_device_present",
+    default_constraint_value = ":gpu_device_absent",
+)
+
+constraint_value(
+    name = "gpu_device",
+    constraint_setting = ":gpu_device_present",
+)
+
+constraint_value(
+    name = "gpu_device_absent",
+    constraint_setting = ":gpu_device_present",
+)
+
 #: THE CAPABILITIES, one setting each, granted (the value a test needs) or absent (the default): the profiler can read
 #: the counters; the SM clock is held by the machine's guard; one action at a time on the device. A platform declares
 #: what its machine grants; an action never gets the privilege itself
@@ -139,6 +157,16 @@ toolchain(
     toolchain = ":executor_backend",
     toolchain_type = ":backend",
 )
+
+#: THE DEV CONFIG A CPU TIER READS (tier.bzl): the front door sets this flag to `@host_platforms//:local_config/host.json`,
+#: the locks' keys of this machine's config, so a tier is keyed on them and reads no other; unset (a build by a commit's own
+#: pins), a tier reads the defaults
+label_flag(
+    name = "dev_config",
+    build_setting_default = ":no_dev_config",
+)
+
+filegroup(name = "no_dev_config")
 
 #: the parent of every platform the front door writes: the machine's OS and CPU, which a test's own exec group's
 #: toolchains (Bazel's test toolchain) resolve on

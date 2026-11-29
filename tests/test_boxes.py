@@ -492,7 +492,7 @@ class Registration(_Box):
     def test_under_a_router_of_boxes_alone_bazel_s_host_platform_keeps_its_actions_here(self):
         line = (f"build --allowed_strategies_by_exec_platform={platforms.HOST_RESOLVED}="
                 f"{platforms.HOST_STRATEGIES}")
-        lines = platforms.rc_lines(self.root / "platforms")
+        lines = platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/locks": "test"})
         self.assertIn(line, lines)
         #: the repository's canonical name in every workspace (Bazel 9.3.1); this machine's own platform's line is the
         #: local sandbox's alone, by its canonical name (a test's spawn follows its test exec group's platform)
@@ -507,7 +507,7 @@ class Registration(_Box):
         self.host(executors=[{**bb, "platforms": ["host"]}, {"nebius": self.settings(), "platforms": ["h100"]}],
                   cache=[{"path": str(self.root / "tier"), "size_gb": 4},
                          {"buildbuddy": {"key_file": str(key), "providers_key_file": str(key)}}])
-        self.assertNotIn(line, platforms.rc_lines(self.root / "platforms"))
+        self.assertNotIn(line, platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/locks": "test"}))
 
     def test_up_needs_the_state_running_and_the_tunnel_open(self):
         self.assertFalse(gpu.up({"state": "running", "tunnel": None}))

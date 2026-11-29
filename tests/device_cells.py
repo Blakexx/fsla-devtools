@@ -1,7 +1,7 @@
 """Every carry cell and the layer and qkv cells realize on the device, hold the GPU lock shared with the machine's lock
 settings but `host.nice` off (so this process's priority is left for the lock tests to observe), and reproduce from their
-names. Needs torch and a CUDA device -- a missing device fails rather than skips -- so it runs where the card's driver is
-mounted (`//:device_tests`), not in the hermetic sandbox.
+names. Needs torch and a CUDA device -- a missing device fails rather than skips -- so it runs on a platform with a device
+(`//:device_tests`, which needs `gpu_device`): in the hermetic sandbox with the driver mounted, here.
 `python -m unittest discover -s tests -p 'device_*.py'`"""
 from __future__ import annotations
 

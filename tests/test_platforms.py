@@ -140,7 +140,10 @@ class Platforms(_Config):
         self.assertEqual(platforms.local([])["exec_properties"], {})
 
     def test_the_need_sets_served_are_every_subset_of_a_platform_s_architecture_and_grants(self):
-        self.assertEqual(platforms.served([platforms.local([CARD])]), ["gpu_exclusive", "sm_86", "sm_86+gpu_exclusive"])
+        #: a platform with an architecture has a device of it, the need `gpu_device` of no architecture in particular
+        self.assertEqual(platforms.served([platforms.local([CARD])]),
+                         ["gpu_device", "gpu_device+gpu_exclusive", "gpu_exclusive", "sm_86", "sm_86+gpu_device",
+                          "sm_86+gpu_device+gpu_exclusive", "sm_86+gpu_exclusive"])
         self.assertEqual(platforms.served([platforms.local([])]), [])
         self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
         sets = platforms.served([platforms.local([CARD]), *platforms.remote()])
@@ -150,8 +153,11 @@ class Platforms(_Config):
         self.assertNotIn("sm_90a+gpu_counters+gpu_clock_lock", sets)
         self.assertFalse([s for s in sets if "gpu_clock_lock" in s])
         whole = {**H100, "grants": ["gpu_clock_lock", "gpu_exclusive"]}
-        self.assertEqual(platforms.served([whole]), ["gpu_clock_lock+gpu_exclusive", "gpu_exclusive", "sm_90a",
-                                                     "sm_90a+gpu_clock_lock+gpu_exclusive", "sm_90a+gpu_exclusive"])
+        self.assertEqual(platforms.served([whole]), [
+            "gpu_clock_lock+gpu_exclusive", "gpu_device", "gpu_device+gpu_clock_lock+gpu_exclusive",
+            "gpu_device+gpu_exclusive", "gpu_exclusive", "sm_90a", "sm_90a+gpu_clock_lock+gpu_exclusive",
+            "sm_90a+gpu_device", "sm_90a+gpu_device+gpu_clock_lock+gpu_exclusive", "sm_90a+gpu_device+gpu_exclusive",
+            "sm_90a+gpu_exclusive"])
         #: no platform has sm_90a with the GPU lock's exclusivity, nor sm_86 with the counters
         self.assertNotIn("sm_90a+gpu_exclusive", sets)
         self.assertNotIn("sm_86+gpu_counters", sets)
@@ -196,8 +202,11 @@ class Platforms(_Config):
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib", lock_dir=str(self.root / "locks"), gpu_shared_slots=3)
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), moved)
         #: a machine that serves nothing sets no flag: its default serves nothing
-        self.host()
-        self.assertFalse([line for line in platforms.rc_lines(self.root / "platforms") if "served" in line])
+        self.host(lock_dir=str(self.root / "locks"))
+        lines = platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/locks": "test"})
+        self.assertFalse([line for line in lines if "served" in line])
+        #: every machine's CPU tiers read its config as an input: the flag names its file in the injected repository
+        self.assertIn("common --@fsla_devtools//platforms:dev_config=@host_platforms//:local_config/host.json", lines)
 
     def test_the_local_backend_hands_a_device_test_its_config_and_the_driver_s_directory(self):
         text = platforms.build_file(platforms.local([CARD]), [], "/usr/lib/wsl/lib")
@@ -283,10 +292,16 @@ class Platforms(_Config):
         self.assertFalse(platforms.declared(("/usr/lib/wsl", "/usr/lib/wsl"), allow))
         self.assertFalse(platforms.declared(("/srv", "/srv"), allow))
 
-    def test_a_machine_with_no_device_mounts_nothing_and_keeps_its_platform_in_the_sandbox(self):
+    def test_a_machine_with_no_device_mounts_the_lock_directory_alone_and_keeps_its_platform_in_the_sandbox(self):
         self.assertEqual(platforms.driver_mounts([]), ([], None))
-        self.assertEqual(platforms.sandbox_lines([], {}),
-                         [f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
+        self.host(lock_dir=str(self.root / "locks"))
+        locks = self.root / "locks"
+        #: a CPU tier's shards take the quiet lock there; no driver, no device node
+        self.assertEqual(platforms.sandbox_lines([], {f"host:{locks}": "test"}),
+                         [f"build --sandbox_add_mount_pair={locks}:{locks}", f"build --sandbox_writable_path={locks}",
+                          f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
+        with self.assertRaises(SystemExit):
+            platforms.sandbox_lines([], {})
 
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()

@@ -6,15 +6,19 @@ declares what it needs (`needs = ["sm_90a"]`), never where: the machine's execut
 Docs: README.md#gpu-routing.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
+
 #: THE BACKEND TOOLCHAIN TYPE, resolved in a device test's `test` exec group: the toolchain of the platform's
 #: `gpu_backend` value gives the test action its execution requirements
 BACKEND = Label("//platforms:backend")
 
-#: EVERY NEED a test may declare, each a constraint value of `//platforms`: an architecture, or a capability granted
+#: EVERY NEED a test may declare, each a constraint value of `//platforms`: an architecture, a device of any architecture
+#: (`gpu_device`: every platform with an architecture has one), or a capability granted
 NEEDS = {
     "sm_86": Label("//platforms:sm_86"),
     "sm_90a": Label("//platforms:sm_90a"),
     "sm_100a": Label("//platforms:sm_100a"),
+    "gpu_device": Label("//platforms:gpu_device"),
     "gpu_counters": Label("//platforms:gpu_counters"),
     "gpu_clock_lock": Label("//platforms:gpu_clock_lock"),
     "gpu_exclusive": Label("//platforms:gpu_exclusive"),
@@ -86,6 +90,22 @@ def backend(ctx):
     """The device test's backend, its resolved platform's: its execution requirements, the environment its test runs with
     and the dev config it reads (a file, or None: the defaults)."""
     return ctx.exec_groups["test"].toolchains[BACKEND]
+
+def config_line(config, files):
+    """THE DEV CONFIG A TEST READS: the script's line exporting `FSLA_DEV_CONFIG` as the directory of `config`, a file of
+    the runfiles (`files` takes it, an input of the test's pass), or none -- an empty directory, the defaults."""
+    if not config:
+        return 'export FSLA_DEV_CONFIG="$TEST_TMPDIR/dev-config"\n'
+    path = config.short_path
+    where = path[len("../"):] if path.startswith("../") else "_main/" + path
+    files.append(config)
+    return 'export FSLA_DEV_CONFIG="$(dirname "$TEST_SRCDIR/%s")"\n' % where
+
+def device_environment(ctx, files):
+    """A device test's dev config and environment, its backend's: the backend's `host.json` (an input, `files` takes it)
+    or none -- the defaults -- and what the backend exports."""
+    own = backend(ctx)
+    return config_line(own.config, files) + "".join(["export %s=%s\n" % (k, shell.quote(v)) for k, v in sorted(own.env.items())])
 
 def _gpu_backend_impl(ctx):
     return [platform_common.ToolchainInfo(requirements = ctx.attr.requirements, env = ctx.attr.env, config = ctx.file.config)]

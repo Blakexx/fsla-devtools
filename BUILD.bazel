@@ -85,19 +85,17 @@ tree_test(
     git = True,
 )
 
-#: the tests of the device: the cells realized on the card (torch's CUDA runtime through the machine's driver) and the timing
-#: session's memory pass, which the hermetic sandbox does not mount the driver for, so they run outside it and on this
-#: machine's card, never a remote executor, like a tier test (hermetic.json's `kind:_tier_test`)
+#: the tests of the device: the cells realized on the card (torch's CUDA runtime through the driver) and the timing session's
+#: memory pass. They need a device of any architecture (`gpu_device`), so the first execution platform with one runs them:
+#: on this machine's platform in the hermetic sandbox with the driver mounted, or on an executor's; a machine with none
+#: skips them
 tree_test(
     name = "device_tests",
     size = "medium",
     cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "device_*.py"],
     data = [":tree"],
     git = True,
-    tags = [
-        "no-remote-exec",
-        "no-sandbox",
-    ],
+    needs = ["gpu_device"],
 )
 
 tree_test(

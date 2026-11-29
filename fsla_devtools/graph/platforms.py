@@ -32,12 +32,15 @@ THE BACKENDS, registered with them (`--extra_toolchains`): an executor's platfor
 test is that executor's action in its own isolation, and this machine's (`@host_platforms//:local_toolchain`, written
 here), whose test runs in the workspace's hermetic sandbox on this machine and nowhere else -- the platform's strategies
 are the sandbox's alone (`--allowed_strategies_by_exec_platform`), so no test opts out of the sandbox or the executor. THE
-LOCAL SANDBOX sees what the device needs of the host and nothing else (`sandbox_lines`): the driver's user-space
-libraries and its device nodes (`driver_mounts`), and the lock directory, writable, where the tests take the machine's
-GPU lock beside every other holder on it; each one a `mounts` entry of `bazel/hermetic.json` with why, or the rc is
-refused. A test's dev config is an input, never the checkout's link: on `local`, the locks' keys of this machine's
-config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a changed lock setting reruns its tests; on an
-executor's, none -- the defaults, and the GPU lock held by the platform (its resources), never a lock of the box.
+LOCAL SANDBOX sees what a test needs of the host and nothing else (`sandbox_lines`): the lock directory, writable, where
+the tests take the machine's locks beside every other holder on it (a CPU tier's shards the quiet lock, a device test
+the GPU lock), and where the machine has a device its driver's user-space libraries and device nodes (`driver_mounts`);
+each one a `mounts` entry of `bazel/hermetic.json` with why, or the rc is refused. A test's dev config is an input,
+never the checkout's link: a CPU tier's (on any platform, the flag `//platforms:dev_config`) and a device test's on
+`local` are the locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a
+changed lock setting reruns its tests; a device test's on an executor's platform is none -- the defaults, and the GPU
+lock held by the platform (its resources), never a lock of the box. A CPU tier runs in the workspace's hermetic sandbox,
+or on the remote executor where Bazel has one: it opts out of neither.
 """
 from __future__ import annotations
 
@@ -54,6 +57,9 @@ from fsla_devtools.graph import devices
 #: architecture, the capabilities a platform may grant, and the backend kinds a dev config may name
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
 GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive")
+#: the need of a device of any architecture (gpu.bzl's `NEEDS`): every platform with an architecture satisfies it, so it is
+#: no grant a config declares nor a routing property, only a need set's word, named between the architecture and the grants
+DEVICE_NEED = "gpu_device"
 #: a need that needs another (gpu.bzl's `REQUIRES`): a step that locks the clock needs the device to itself
 REQUIRES = {"gpu_clock_lock": "gpu_exclusive"}
 #: the router's routing property of a platform's architecture (`fsla_devtools.graph.router.ARCH_PROPERTY`), and the
@@ -222,7 +228,7 @@ def remote() -> list[dict]:
 def need_set(needs: list[str]) -> str:
     """A need set's name, as gpu.bzl's `need_set` writes it: its architecture, then its grants in `GRANTS`' order, joined
     by `+`."""
-    return "+".join([n for n in needs if n in ARCHS.values()] + [g for g in GRANTS if g in needs])
+    return "+".join([n for n in needs if n in ARCHS.values()] + [g for g in (DEVICE_NEED, *GRANTS) if g in needs])
 
 
 def served(platforms: list[dict]) -> list[str]:
@@ -230,7 +236,7 @@ def served(platforms: list[dict]) -> list[str]:
     a test may declare (none holding a need without the need it needs, `REQUIRES`)."""
     out = set()
     for p in platforms:
-        values = ([p["arch"]] if p["arch"] else []) + list(p["grants"])
+        values = ([p["arch"], DEVICE_NEED] if p["arch"] else []) + list(p["grants"])
         for bits in range(1, 1 << len(values)):
             subset = [v for i, v in enumerate(values) if bits & (1 << i)]
             if all(REQUIRES[n] in subset for n in subset if n in REQUIRES):
@@ -280,7 +286,8 @@ def unserved_hint(output: str) -> str | None:
 
 
 def _platform(p: dict) -> str:
-    values = ([f'"{MODULE}:{p["arch"]}"'] if p["arch"] else []) + [f'"{MODULE}:{g}"' for g in p["grants"]] + [
+    values = ([f'"{MODULE}:{p["arch"]}"', f'"{MODULE}:{DEVICE_NEED}"'] if p["arch"] else []) + [
+        f'"{MODULE}:{g}"' for g in p["grants"]] + [
         f'"{MODULE}:backend_{p["backend"]}"']
     props = "".join(f"        {json.dumps(k)}: {json.dumps(v)},\n" for k, v in sorted(p["exec_properties"].items()))
     return (f'platform(\n    name = "{p["name"]}",\n    constraint_values = [\n'
@@ -360,19 +367,18 @@ def declared(pair: tuple[str, str], mounts: dict[str, str]) -> bool:
 
 
 def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
-    """THE LOCAL SANDBOX's rc lines: where `found` names a device, the driver's mounts (a library's placeholder made here)
-    and the lock directory (`host.lock_dir`, made here so the mount's source exists), writable, each one a `mounts` entry
-    (`mounts`, by default `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the
-    sandbox's alone. The mounts are no part of an action's key (the workspace rc's mount set is,
-    `front_door.sandbox_key`): a device test here is keyed on the platform's devices and driver (`gpu_devices`), and an
-    action that opens no device does not move with the machine's driver."""
+    """THE LOCAL SANDBOX's rc lines: the lock directory (`host.lock_dir`, made here so the mount's source exists), writable,
+    where a CPU tier's shards take the quiet lock and a device test the GPU lock; where `found` names a device, also the
+    driver's mounts (a library's placeholder made here); each one a `mounts` entry (`mounts`, by default
+    `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. The
+    mounts are no part of an action's key (the workspace rc's mount set is, `front_door.sandbox_key`): a device test here
+    is keyed on the platform's devices and driver (`gpu_devices`), and an action that opens no device does not move with
+    the machine's driver."""
     from fsla_devtools import shell_layer
 
     allow = json.loads(shell_layer.ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
     strategies = [f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
-    if not found:
-        return strategies
-    pairs, _ = driver_mounts(found, host)
+    pairs = driver_mounts(found, host)[0]
     locks = config.machine("host.lock_dir")
     pairs.append((locks, locks))
     undeclared = [f"{s}:{t}" for s, t in pairs if not declared((s, t), allow)]
@@ -427,9 +433,10 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
     return [f"common --inject_repository={REPO}={where}",
             f"common --extra_execution_platforms={','.join(platforms)}",
             f"common --extra_toolchains={','.join(toolchains)}",
-            *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept, *sandbox_lines(found, mounts, host)]
+            *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept,
+            f"common --{MODULE}:dev_config=@{REPO}//:local_config/host.json", *sandbox_lines(found, mounts, host)]
 
 
-__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL", "LOCAL_RESOLVED", "LOCK_KEYS",
-           "REPO", "build_file", "declared", "driver_mounts", "invalid", "local", "local_config", "need_set", "rc_lines",
-           "remote", "repository", "sandbox_lines", "served"]
+__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL", "LOCAL_RESOLVED",
+           "LOCK_KEYS", "REPO", "build_file", "declared", "driver_mounts", "invalid", "local", "local_config", "need_set",
+           "rc_lines", "remote", "repository", "sandbox_lines", "served"]

@@ -422,11 +422,12 @@ library; realizing a cell needs torch.
 ## The dev config and the machine's locks
 
 Every value that depends on the machine lives in one directory of JSON files, one a section: `~/.config/fsla/`, or the
-directory `FSLA_DEV_CONFIG` names (a container, a test). A CPU tier or a check of the commit, which run on this machine
-alone, read the directory the front door ran with through the checkout's `.bazel/dev-config`, the front door's link
+directory `FSLA_DEV_CONFIG` names (a container, a test). A check of the commit, which runs on this machine alone, reads
+the directory the front door ran with through the checkout's `.bazel/dev-config`, the front door's link
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A
-device test reads no path of the checkout: its dev config is its platform's backend's, an input -- on this machine the
-locks' keys of its config (`@host_platforms//:local_config/host.json`), on an executor's platform none, the defaults
+test tier reads no path of the checkout: a CPU tier's dev config is the flag `//platforms:dev_config`'s, which the front
+door sets to the locks' keys of this machine's config (`@host_platforms//:local_config/host.json`), an input; a device
+test's is its platform's backend's -- the same file on this machine, on an executor's platform none, the defaults
 ([GPU routing](#gpu-routing)). A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
@@ -811,11 +812,10 @@ router serves BuildBuddy for every machine; with it set, every build runs its ac
 | `remote_exec_properties` | null: the executor's default platform | `--remote_default_exec_properties=<key>=<value>`, one a property: the executor's platform, e.g. `{"OSFamily": "Linux", "container-image": "docker://<image>@sha256:<digest>"}` -- an image with glibc >= 2.28, the pinned host toolchain's floor (fsla's dev box base, so a remote action and a local one run on one glibc) |
 
 What runs here under an executor: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the
-executor; `no-sandbox` alone does not). Every CPU test tier is (`pytest_tier`: `no-sandbox` and `no-remote-exec`,
-`tier.bzl`'s `MACHINE`), since it takes the machine's locks; a device tier or lane runs as its platform's backend says
-(this machine's platform: `no-sandbox` and `no-remote-exec`; an executor's: on the executor: [GPU routing](#gpu-routing)), and so is this
-repository's `//:device_tests`; a check of the commit and the doc references are `local`. Their passes are still
-cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
+executor; `no-sandbox` alone does not). No test tier is: a CPU tier (`pytest_tier`) runs in the hermetic sandbox here, or
+on the executor where Bazel has one, its dev config an input; a device tier or lane runs as its platform's backend says
+(this machine's platform: the sandbox with the driver mounted; an executor's: on the executor: [GPU routing](#gpu-routing)).
+A check of the commit and the doc references are `local`. Their passes are still cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
 on its declared inputs alone, as in the hermetic sandbox: the interpreter's standard library through `python_inputs`, a
 compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote object and a local one are the same bytes.
 
@@ -920,7 +920,9 @@ Nebius box alone, for a shared and an exclusive H100 platform ([GPU boxes](#gpu-
 GPU work is routed by Bazel execution platforms and constraints (Blake, 2026-11-29). A device test declares what it
 needs, never where: `pytest_tier(..., needs = ["sm_90a"])`, `device_lane(..., needs = ["sm_90a", "gpu_counters"])`.
 A need is a constraint value of `//platforms` (`bazel/private/build/gpu.bzl`'s `NEEDS`): an architecture (`sm_86`,
-`sm_90a`, `sm_100a`; one a target, so a tier wanted on two is two targets) or a capability granted (`gpu_counters`,
+`sm_90a`, `sm_100a`; one a target, so a tier wanted on two is two targets), a device of any architecture (`gpu_device`,
+which every platform with an architecture has: this repository's `//:device_tests`, a check of a device's own tooling,
+runs on whichever platform has one first) or a capability granted (`gpu_counters`,
 the profiler reads the counters; `gpu_clock_lock`, a step there may lock the SM clock -- a sudoers rule allowing exactly
 `nvidia-smi -lgc *` and `nvidia-smi -rgc`, never a clock held locked, since each step that needs a fixed clock locks and
 unlocks it itself through the counted lock (`fsla_devtools.locks.clock`: the first holder locks, the last one out
@@ -937,9 +939,9 @@ box's share of its GPU is its platform's exec property `gpu_slots=N`, never unde
 Bazel reads a `resources:<name>` exec property as its own resource manager's request, also for a remote action, and
 refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix in `host.gpu_platforms`.
 
-<a id="the-local-sandbox"></a>**On this machine a device test runs in the workspace's hermetic sandbox, which mounts
-the device and nothing else of the host** (`fsla_devtools.graph.platforms.sandbox_lines`, written into the workspace rc
-where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
+<a id="the-local-sandbox"></a>**On this machine a test runs in the workspace's hermetic sandbox, which mounts
+the lock directory and, for a device test, the device and nothing else of the host** (`fsla_devtools.graph.platforms.sandbox_lines`,
+written into the workspace rc; the driver where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
 front door refuses one no entry names): under WSL (`host.wsl_lib`) the driver's libraries `/usr/lib/wsl/lib`, the
 driver store beside them `/usr/lib/wsl/drivers` (WSL's libcuda opens the store's own: without it CUDA finds no driver)
 and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space libraries -- the files of
@@ -947,9 +949,9 @@ and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space librar
 `libnvidia-<part>.so.<driver>`) and the links naming them -- each onto an empty placeholder of the same name the front
 door makes in `/var/tmp/fsla-driver` (Bazel 9.3.1 mounts only onto a path the machine has, and a file mounted at its own
 path in the shell layer's copy of the loader's directory fails, "Invalid cross-device link"); and the lock directory
-(`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where the test takes the machine's GPU lock itself beside
-every other holder (a measurement holding it exclusively keeps it waiting). Bazel's mounts are a server's, never an
-action's, so every sandboxed action of such a machine sees them; only a device test opens them. This machine's backend gives the test its
+(`host.lock_dir`, `/tmp/fsla-locks`) at itself and writable, where a device test takes the machine's GPU lock itself and a
+CPU tier's shards the quiet lock, beside every other holder (a measurement holding one exclusively keeps it waiting).
+Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
 `LD_LIBRARY_PATH` (the driver's library directory in the sandbox) and its dev config (the locks' keys of this machine's
 config, `LOCK_KEYS`, an input: a changed lock setting reruns its tests). The mounts are no part of any action's key
 (the workspace rc's mount set is, [the shell layer](#the-shell-layer)): a device test here is keyed on its platform's

@@ -1,5 +1,5 @@
-"""The timing session's memory pass, which reads the device: it runs where the card's driver is mounted (`//:device_tests`),
-not in the hermetic sandbox.
+"""The timing session's memory pass, which reads the device: it runs on a platform with a device (`//:device_tests`, which
+needs `gpu_device`): in the hermetic sandbox with the driver mounted, here.
 `python -m unittest discover -s tests -p 'device_*.py'`"""
 from __future__ import annotations
 
