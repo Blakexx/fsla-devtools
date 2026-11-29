@@ -58,7 +58,8 @@ MACHINE: dict[str, dict[str, Key]] = {
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
-                           "and the bundles' checkouts (`bazel/`), the results index (`results/`); wipeable"),
+                           "(`bazel/`), the bundles by content and the commits they are built from (`bundles/`), the "
+                           "results index (`results/`); wipeable"),
         #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
@@ -66,6 +67,9 @@ MACHINE: dict[str, dict[str, Key]] = {
         "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
                                           "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
                                           "(each move of a module's pin extracts its toolkits again); null: never"),
+        #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
+        "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
+                              "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),
         "tools_dir": Key("path", "~/.local/share/fsla/tools", "where fsla's `tools/dev.py init` installs pinned tools"),
         #: THE MACHINE'S DISK (fsla_devtools.disk): a cap on live worktrees, and a free-space floor under every build
         "repositories": Key("paths?", None, "the main checkouts of the machine's FSLA repositories, whose linked "

@@ -185,24 +185,10 @@ def busy(server: Server, locks: Path = Path("/proc/locks")) -> bool:
     return _held(server.output_base / "lock", locks)
 
 
-def _ancestors(proc: Path = Path("/proc")) -> set[int]:
-    """This process and every process above it: a server among them is waiting on this command (a bundle built from a
-    repository rule), never building beside it."""
-    seen, pid = set(), os.getpid()
-    while pid > 1 and pid not in seen:
-        seen.add(pid)
-        try:
-            stat = (proc / str(pid) / "stat").read_text()
-        except OSError:
-            break
-        pid = int(stat.rsplit(")", 1)[1].split()[1])
-    return seen
-
-
 def refuse_busy(workspace: Path, *, proc: Path = Path("/proc"), locks: Path = Path("/proc/locks")) -> None:
     """Under "server": refused while another server of the machine is busy, naming "machine"."""
-    mine, above = workspace.resolve(), _ancestors()
-    others = [s for s in servers(proc) if s.workspace.resolve() != mine and s.pid not in above and busy(s, locks)]
+    mine = workspace.resolve()
+    others = [s for s in servers(proc) if s.workspace.resolve() != mine and busy(s, locks)]
     if not others:
         return
     if os.environ.get(OVERRIDE):

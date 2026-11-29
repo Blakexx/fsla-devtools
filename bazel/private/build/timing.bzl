@@ -36,8 +36,9 @@ Everything a session needs is a build output: each cell's description (its recor
 it, never its tensors), each entry's description (written here, nothing imported) and its BUNDLE -- the runfiles (the
 code it imports, its library, the files laid out where that code reads them) and `<bundle>.bundle.json` (the
 workspace's stamped commit, the bundle's content digest, its environment) -- and the session's manifest. An entry of
-another commit is the same description over a bundle that commit's own workspace built and the `bundle` tag copied into
-a repository (`exported_entry`), so two commits are entries of ONE session. The interleaving itself, the locks and the
+another commit is the same description over a bundle that commit's own workspace built, which the `bundle` tag reads
+from the bundle cache into a repository (`exported_entry`, on an environment composed here from the bundle's lock), so
+two commits are entries of ONE session. The interleaving itself, the locks and the
 store are the session program's (`fsla_devtools.timing.session`), which the run target's launcher starts on the
 environment's interpreter; nothing is timed by an action and nothing outlives the run.
 
@@ -214,6 +215,7 @@ def diff_side(name, params = {}, **kwargs):
 
 def _exported_entry_impl(ctx):
     here = ctx.label.workspace_name + "/"
+    env = environment(ctx)
     description = ctx.actions.declare_file(ctx.label.name + ".entry.json")
     ctx.actions.write(description, _description(
         label_owner(ctx.label),
@@ -225,10 +227,10 @@ def _exported_entry_impl(ctx):
         [here + c for c in ctx.attr.cells],
         here + ctx.attr.root,
         here + ctx.attr.manifest,
-        here + ctx.attr.venv,
+        env.mark,
         source = ctx.attr.source,
     ))
-    runfiles = ctx.runfiles(files = [description], transitive_files = depset(ctx.files.tree))
+    runfiles = ctx.runfiles(files = [description], transitive_files = depset(ctx.files.tree)).merge(env.runfiles)
     return [
         DefaultInfo(files = depset([description]), runfiles = runfiles),
         TimingEntryInfo(owner = label_owner(ctx.label), kind = ctx.attr.kind, device = ctx.attr.device,
@@ -247,10 +249,12 @@ exported_entry = rule(
         "cells": attr.string_list(doc = "its cells' descriptions, by their paths in this repository"),
         "root": attr.string(mandatory = True, doc = "the bundle's root, by its path in this repository"),
         "manifest": attr.string(mandatory = True, doc = "the bundle's manifest, by its path in this repository"),
-        "venv": attr.string(mandatory = True, doc = "the bundle's environment: its completion mark, by its path in this " +
-                                                    "repository (the bundle tag's link to the store venv)"),
+        #: the bundle's environment: the one this workspace composes from the bundle's lock and source packages (the
+        #: `bundle` tag's `environment`), its runfiles the entry's
+        "venv": VENV_ATTR,
         "tree": attr.label(mandatory = True, allow_files = True, doc = "the bundle's files, as the workspace built them"),
     },
     doc = "A timing entry, clock reader or side BUILT IN ANOTHER WORKSPACE, by its own commit's pins (the environment " +
-          "extension's `bundle` tag generates these): its description, its paths in this repository's runfiles.",
+          "extension's `bundle` tag generates these): its description, its paths in this repository's runfiles, on the " +
+          "environment composed here from the bundle's lock.",
 )

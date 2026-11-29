@@ -1,0 +1,215 @@
+"""The bundles as their own cached builds (`fsla_devtools.graph.bundle`) without a Bazel: a file's runfiles path and its
+source in the build, the generated `exported_entry` on the reading workspace's environment, the environment's source
+packages picked from its links, a checkout's state, the bundle stored by its manifest's digest and read back through
+the workspace's pointer -- refused, naming its build, when the pointer is missing, its source moved, or the cache lost
+a file -- the cache's bound, and the front door's reading of a module's bundle tags and its pre-step. The build itself
+-- a commit checked out under the cache and built by its own pins, a checkout built in place -- is the bench's.
+`python -m unittest tests.test_bundle`"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fsla_devtools.graph import bundle
+
+IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@example.org"]
+DESCRIPTION = {"owner": "//measure:solve_c", "kind": "timed", "executor": "measure.provider:timed",
+               "params": {"arm": "entmax_solve"}, "binds": ["fsla", "fsla_cu13._C"],
+               "cells": ["fsla_devtools++environment+fsla_cells/c.json"],
+               "bundle": {"root": "_main", "manifest": "_main/measure/bundle.bundle.json",
+                          "venv": "fsla_env.venv/pyvenv.cfg"}}
+MODULE = '''
+environment = use_extension("@fsla_devtools//bazel:extensions.bzl", "environment")
+#: the candidate (a comment with a paren ")")
+environment.bundle(
+    name = "candidate",
+    environment = "candidate_env",
+    worktree_env = "FSLA_CANDIDATE",
+)
+environment.bundle(
+    name = "reference",
+    commit = "abc",
+    environment = "reference_env",
+    packages = ["//measure:all", "//tests:sides"],
+    remote = "https://example.org/fsla.git",
+)
+'''
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *IDENTITY, *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def repository(at: Path) -> Path:
+    at.mkdir()
+    git(at, "init", "-q")
+    (at / "a.py").write_text("x = 1\n")
+    git(at, "add", "-A")
+    git(at, "commit", "-q", "-m", "a")
+    return at
+
+
+class Paths(unittest.TestCase):
+    def test_a_file_is_found_by_its_place_in_the_build_and_laid_at_its_runfiles_path(self):
+        root, execroot, base = Path("/c"), Path("/x/execroot/_main"), Path("/x")
+        self.assertEqual(bundle.source("bazel-out/k8/bin/m/a.json", root, execroot, base),
+                         execroot / "bazel-out/k8/bin/m/a.json")
+        self.assertEqual(bundle.source("external/r+/c.json", root, execroot, base), base / "external/r+/c.json")
+        self.assertEqual(bundle.source("measure/a.py", root, execroot, base), root / "measure/a.py")
+        self.assertEqual(bundle.runfiles_path("../r+/c.json"), "r+/c.json")
+        self.assertEqual(bundle.runfiles_path("measure/a.py"), "_main/measure/a.py")
+
+    def test_an_exported_entry_names_its_paths_in_the_repository_and_runs_on_the_reader_s_environment(self):
+        text = bundle.exported("solve_c", "//measure:solve_c", DESCRIPTION, "tree")
+        call = ast.parse(text).body[0].value  #: a Starlark call of plain literals is a Python one
+        fields = {k.arg: k.value for k in call.keywords}
+        self.assertEqual(ast.literal_eval(fields["root"]), "tree/_main")
+        self.assertEqual(ast.literal_eval(fields["manifest"]), "tree/_main/measure/bundle.bundle.json")
+        self.assertEqual(ast.literal_eval(fields["cells"]), ["tree/fsla_devtools++environment+fsla_cells/c.json"])
+        self.assertEqual(ast.literal_eval(fields["params"]), '{"arm": "entmax_solve"}')
+        #: the environment is the reading workspace's, named by the BUILD file's VENV, never a path
+        self.assertEqual(fields["venv"].id, "VENV")
+        self.assertIs(ast.literal_eval(fields["device"]), False)
+        self.assertEqual(bundle.starlark({"b": [True, None], "a": "true"}), '{"a": "true", "b": [True, None]}')
+
+    def test_the_environment_s_packages_are_at_their_paths_in_their_repositories(self):
+        paths = ["external/fsla_devtools++environment+fsla_env/fsla_devtools/x.py",
+                 "external/+http_archive+zoology/zoology/y.py", "mypkg/z.py"]
+        self.assertEqual(bundle.package_files(paths), {"fsla_devtools/x.py": paths[0], "zoology/y.py": paths[1],
+                                                       "mypkg/z.py": paths[2]})
+        with self.assertRaisesRegex(SystemExit, "collide"):
+            bundle.package_files(["external/r/tree/a.py"])
+
+
+class State(unittest.TestCase):
+    def test_a_checkout_s_state_is_its_head_and_its_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = repository(Path(tmp) / "r")
+            clean = bundle.state(repo)
+            self.assertEqual(clean, {"commit": git(repo, "rev-parse", "HEAD"), "diff_sha256": None})
+            (repo / "a.py").write_text("x = 2\n")
+            edited = bundle.state(repo)
+            self.assertEqual(edited["commit"], clean["commit"])
+            self.assertIsNotNone(edited["diff_sha256"])
+            (repo / "a.py").write_text("x = 3\n")
+            self.assertNotEqual(bundle.state(repo)["diff_sha256"], edited["diff_sha256"])
+
+
+class Cache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.cache, self.workspace = self.dir / "bundles", self.dir / "bench"
+        self.workspace.mkdir()
+        self.checkout = repository(self.dir / "fsla")
+        self.lib = self.dir / "lib.so"
+        self.lib.write_bytes(b"\x7fELF")
+        os.chmod(self.lib, 0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def built(self, name="candidate"):
+        files = {"tree/_main/lib.so": self.lib, "requirements.lock": self.checkout / "a.py",
+                 "fsla_devtools/x.py": self.checkout / "a.py"}
+        texts = {"exports.BUILD": "exported_entry()\n", "exports.bzl": "ENTRIES = {}\n"}
+        origin = bundle.state(self.checkout)
+        digest = bundle.put(self.cache, files, texts, bundle.manifest(files, texts, origin, ["fsla_devtools"]))
+        return digest, bundle.point(self.workspace, name, digest, origin, self.checkout, None)
+
+    def test_a_bundle_is_stored_by_its_manifest_s_digest_once_and_read_back_whole(self):
+        digest, pointer = self.built()
+        self.assertEqual(self.built()[0], digest)
+        self.assertEqual([p.name for p in self.cache.iterdir()], [digest])
+        out = self.dir / "repo"
+        result = bundle.read("candidate", pointer, self.cache, out, checkout=self.checkout)
+        self.assertEqual(result["packages"], ["fsla_devtools"])
+        self.assertEqual(result["checkout"], str(self.checkout.resolve()))
+        self.assertEqual((out / "tree/_main/lib.so").read_bytes(), b"\x7fELF")
+        self.assertTrue(os.access(out / "tree/_main/lib.so", os.X_OK))
+        self.assertEqual((out / "exports.bzl").read_text(), "ENTRIES = {}\n")
+
+    def test_a_missing_pointer_refuses_naming_the_build(self):
+        with self.assertRaisesRegex(SystemExit, r"bazel --bundle candidate PATH"):
+            bundle.read("candidate", self.workspace / ".bazel/bundles/candidate.json", self.cache, self.dir / "o")
+        with self.assertRaisesRegex(SystemExit, r"bazel --bundle reference$"):
+            bundle.read("reference", self.workspace / ".bazel/bundles/reference.json", self.cache, self.dir / "o",
+                        commit="abc")
+
+    def test_a_checkout_moved_past_its_bundle_is_refused(self):
+        _digest, pointer = self.built()
+        (self.checkout / "a.py").write_text("x = 9\n")
+        with self.assertRaisesRegex(SystemExit, "changed since its bundle was built"):
+            bundle.read("candidate", pointer, self.cache, self.dir / "o", checkout=self.checkout)
+        with self.assertRaisesRegex(SystemExit, "the run names"):
+            bundle.read("candidate", pointer, self.cache, self.dir / "o", checkout=self.dir)
+
+    def test_another_commit_or_a_damaged_cache_is_refused(self):
+        digest, pointer = self.built("reference")
+        with self.assertRaisesRegex(SystemExit, "the module names"):
+            bundle.read("reference", pointer, self.cache, self.dir / "o", commit="0" * 40)
+        commit = bundle.state(self.checkout)["commit"]
+        (self.cache / digest / "tree/_main/lib.so").write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "missing or changed in the cache"):
+            bundle.read("reference", pointer, self.cache, self.dir / "o", commit=commit)
+        (self.cache / digest / "manifest.json").write_text("{}")
+        with self.assertRaisesRegex(SystemExit, "holds no manifest"):
+            bundle.read("reference", pointer, self.cache, self.dir / "o", commit=commit)
+
+    def test_the_bound_sweeps_the_least_recently_built_first_never_the_new_one(self):
+        old, new = self.cache / ("a" * 64), self.cache / ("b" * 64)
+        for i, d in enumerate((old, new)):
+            d.mkdir(parents=True)
+            (d / "f").write_bytes(b"x" * 100)
+            os.utime(d, (1000 + i, 1000 + i))
+        (self.cache / "checkouts").mkdir()
+        self.assertEqual(bundle.sweep(self.cache, 150, keep=old.name), ["b" * 64])
+        self.assertEqual(bundle.sweep(self.cache, 0, keep=old.name), [])
+        self.assertTrue(old.is_dir() and (self.cache / "checkouts").is_dir())
+
+
+class FrontDoor(unittest.TestCase):
+    def test_a_build_in_another_workspace_runs_bazelisk_again_not_the_outer_run_s_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / "bench" / "bazel"
+            wrapper.mkdir(parents=True)
+            (wrapper.parent / ".bazeliskrc").write_text("")
+            env = bundle.outer_free({"PATH": f"{wrapper}:/usr/bin", "BAZEL_REAL": "/b", "BAZELISK_SKIP_WRAPPER": "true",
+                                     bundle.OWN_PINS: "1", "HOME": "/h"})
+        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/h"})
+
+    def test_a_module_s_bundle_tags_are_read_with_their_packages(self):
+        candidate, reference = bundle.tags(MODULE)
+        self.assertEqual(candidate, {"name": "candidate", "environment": "candidate_env",
+                                     "worktree_env": "FSLA_CANDIDATE", "packages": ["//measure:all"]})
+        self.assertEqual(reference["commit"], "abc")
+        self.assertEqual(reference["packages"], ["//measure:all", "//tests:sides"])
+
+    def test_the_pre_step_builds_the_named_checkout_and_a_commit_on_its_first_miss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace, cache = Path(tmp) / "bench", Path(tmp) / "bundles"
+            workspace.mkdir()
+            (workspace / "MODULE.bazel").write_text(MODULE)
+            with mock.patch.object(bundle, "build") as build:
+                bundle.first(workspace, ["//measure:session"], cache, 30)
+                self.assertEqual([c.kwargs.get("commit") for c in build.call_args_list], ["abc"])
+                build.reset_mock()
+                (cache / ("d" * 64)).mkdir(parents=True)
+                (cache / ("d" * 64) / "manifest.json").write_text("{}")
+                (workspace / ".bazel/bundles").mkdir(parents=True)
+                (workspace / ".bazel/bundles/reference.json").write_text(json.dumps({"commit": "abc",
+                                                                                      "digest": "d" * 64}))
+                bundle.first(workspace, ["--repo_env=FSLA_CANDIDATE=/c", "//measure:session"], cache, 30)
+                self.assertEqual([(c.args[1], c.kwargs.get("checkout")) for c in build.call_args_list],
+                                 [("candidate", Path("/c"))])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,11 @@ filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree .
 the cap, the census, a removal that takes the output base with it), which starts no Bazel build; and every Bazel
 command first trims the repository cache's downloads unused for `host.downloads_max_age_days`, at most once a day
 (`disk.downloads`).
+
+It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
+[PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
+`host.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
+checkout's bundle a command names (`--repo_env=<worktree_env>=PATH`) and a commit's bundle on its first miss.
 """
 from __future__ import annotations
 
@@ -35,7 +40,7 @@ from pathlib import Path
 
 from fsla_devtools import config
 from fsla_devtools.disk import downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, devices
+from fsla_devtools.graph import build_limit, bundle, devices
 from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -62,6 +67,15 @@ def _cache() -> Path:
     return Path(config.machine("host.build_cache")) / "bazel"
 
 
+def bundles() -> Path:
+    """The bundle cache (fsla_devtools.graph.bundle): the bundles by content, and the commits they are built from."""
+    return Path(config.machine("host.build_cache")) / "bundles"
+
+
+#: the commands that read no repository, so no bundle is built before them
+NO_BUNDLES = (None, "shutdown", "clean", "version", "help", "info", "license")
+
+
 def _write(path: Path, text: str) -> Path:
     """`text` at `path`, replaced through a rename only when it differs, so a concurrent reader sees a whole file."""
     if not path.is_file() or path.read_text() != text:
@@ -80,6 +94,10 @@ def machine_rc() -> Path:
         "# written by fsla_devtools.graph.front_door from the dev config's host.build_cache; regenerated every run\n"
         f"common --disk_cache={cache / 'disk'}\n"
         f"common --repository_cache={cache / 'repository'}\n"
+        #: the bundle cache the `bundle` tag's repositories read (fsla_devtools.graph.bundle)
+        f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
+        #: read by no graph since the environment is composed in the graph; an older commit a bundle builds by its own
+        #: pins still builds its store venv there, under this front door
         f"common --repo_env=FSLA_GRAPH_STORE={cache / 'store'}\n"
         #: read by no graph since a compile's `--threads` became its architecture count; an older commit a `bundle` builds
         #: by its own pins still writes its flags from it, under this front door
@@ -207,6 +225,9 @@ def main(argv: list[str], workspace: Path) -> int:
         return commit_gate(workspace)
     if argv[:1] == ["--worktree"]:
         return worktrees.main(argv[1:], workspace)
+    if argv[:1] == ["--bundle"]:
+        floor.hold("build")
+        return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
     real = os.environ.get("BAZEL_REAL")
     if not real:
         raise SystemExit("bazel/bazel is the graph's front door, which bazelisk runs in Bazel's place: run `bazel`, the "
@@ -219,6 +240,10 @@ def main(argv: list[str], workspace: Path) -> int:
     if command in floor.FLOORED:
         floor.hold(command)
     dev_config_link(workspace)
+    if command not in NO_BUNDLES:
+        #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
+        #: by its own workspace's front door before this command starts its server
+        bundle.first(workspace, rest, bundles(), config.machine("host.bundles_max_gb"))
     own = workspace_rc(workspace)
     if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
         raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")

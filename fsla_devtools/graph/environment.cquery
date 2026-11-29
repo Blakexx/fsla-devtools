@@ -1,0 +1,16 @@
+# THE BUNDLE'S ENVIRONMENT (fsla_devtools.graph.bundle runs `bazel cquery --output=starlark --starlark:file=` this file
+# over the entries' `py_environment` targets): each as one JSON line, its label and its root in a runfiles tree, which
+# the entries' descriptions name it by. Its lock and its source packages are `labels(lock, ...)` and
+# `labels(packages, ...)` of it, read by `--output=files`.
+
+def _info(target):
+    for key, value in providers(target).items():
+        if key.endswith("%PyEnvironmentInfo"):
+            return value
+    return None
+
+def format(target):
+    info = _info(target)
+    if info == None:
+        return ""
+    return json.encode({"label": str(target.label), "root": info.root})

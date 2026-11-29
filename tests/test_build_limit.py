@@ -8,7 +8,7 @@ a fake lock table and a fake cgroup tree, never a live slice (the live one is `f
 - The process table's Bazel servers are found with their workspace, output base and cgroup; one is busy while its output
   base's lock is held.
 - Under "server" a command is refused while another server is busy, naming "machine"; never for its own workspace's
-  server, an ancestor of the command, or under the override.
+  server, or under the override.
 - The machine check's rows: under "server" one row; under "machine" each missing piece -- systemd, the delegated
   controllers, the slice's unit and limits, a server outside its scope -- red with its fix.
 - `dev_slice` refuses under "server", and under "machine" writes the unit even before the user manager answers.
@@ -147,11 +147,8 @@ class Refusal(Limit):
         os.environ[bl.OVERRIDE] = "the other build stops now"
         bl.refuse_busy(self.mine, proc=self.proc, locks=self.locks)
 
-    def test_its_own_server_and_an_ancestor_are_never_refused(self):
+    def test_its_own_server_is_never_refused(self):
         bl.refuse_busy(self.mine, proc=self.proc, locks=self.locks.parent / "l2")
-        ancestor = self.tmp / "proc2"
-        ob = self.fake_server(ancestor, os.getppid(), self.tmp / "outer", "/non-systemd")
-        bl.refuse_busy(self.mine, proc=ancestor, locks=self.locks_holding(ob / "lock", self.tmp / "l3"))
 
 
 class Checks(Limit):

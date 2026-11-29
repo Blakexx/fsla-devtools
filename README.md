@@ -18,7 +18,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the environment's store builder, the bundle tag's export of another workspace's entries, the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
@@ -146,28 +146,57 @@ and what it holds outside the allocator, stored at its own label.
 ## <a id="bundles"></a>Bundles: another commit in the same session
 
 A timing compares only inside the session that interleaved it, so two commits are entries of ONE run. Each commit is
-built in ITS OWN workspace by its own pins, and the environment extension's `bundle` tag consumes what it built:
+built in ITS OWN workspace by its own pins, as an ordinary cached build there through that workspace's front door,
+and kept by content in the machine's BUNDLE CACHE (`fsla_devtools.graph.bundle`); the environment extension's `bundle`
+tag only reads it:
 
 ```python
-environment.bundle(name = "reference", commit = SHA, remote = "https://github.com/Blakexx/fsla.git", uv = UV, uv_pin = UV_PIN)
-environment.bundle(name = "candidate", worktree_env = "FSLA_CANDIDATE", uv = UV, uv_pin = UV_PIN)  # --repo_env=FSLA_CANDIDATE=PATH
+environment.bundle(name = "reference", commit = SHA, remote = "https://github.com/Blakexx/fsla.git",
+                   environment = "reference_env")
+environment.bundle(name = "candidate", worktree_env = "FSLA_CANDIDATE", environment = "candidate_env")
 ```
 
-The repository rule (`fsla_devtools.graph.export`) checks a commit out once under the store (`$FSLA_GRAPH_STORE/
-checkouts/<sha>`: a shallow fetch of the commit) and builds it through its own front door WITHOUT the machine's
-fsla-devtools override (`FSLA_GRAPH_OWN_PINS`), so an old commit never builds against today's rules, and shuts its
-server down after; a local checkout (`worktree_env`: a module names no machine path, so the run names the checkout) is
-built in place with the override, again every invocation, incrementally. Either way `bazel cquery` reads each
-`_timing_entry` target of `packages` (default `//measure:all`: entries, clock readers and diff sides) and its runfiles
-(`export.cquery`), `bazel build` builds them, and every file is COPIED into the repository's `tree/` -- a link into
-another output base dangles once that base is cleaned -- but a bundle's environment, which is a link `venvs/<key>` to
-the store venv its completion mark resolves to, so an exported description names it by its path in the repository. The repository holds one `exported_entry` a target, by the
-target's own name (`@reference//:clock`), carrying the same provider as `timing_entry` with its paths this workspace's,
-and `exports.bzl` (`ENTRIES`: each target's kind, executor, parameters and cells by name) for a workspace's macros. A
-record names the entry by the role the workspace gives its repository (`@reference//:...`) and by its bundle's digest
-and stamp, so two runs of one commit are samples of one record. A commit older than the `timing_entry` rule cannot be
-a bundle. The costs: a fetch is a whole Bazel build in the other workspace (its failure is the fetch's), and one
-library compile a commit a machine unless the disk cache holds it.
+```sh
+bazel --bundle candidate PATH      # build the candidate's bundle from the checkout at PATH, and point this checkout at it
+bazel --bundle reference           # build the reference commit's
+bazel run //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the candidate's bundle first, then runs
+```
+
+**The build** (the front door's `--bundle NAME [PATH]`). A commit is checked out once under the cache
+(`<host.build_cache>/bundles/checkouts/<sha>`: a shallow fetch of the commit) and built through its own front door
+WITHOUT the machine's fsla-devtools override (`FSLA_GRAPH_OWN_PINS`), so a commit never builds against today's rules,
+its server shut down after; a local checkout is built in place with the override, incrementally. Either way `bazel
+cquery` reads each `_timing_entry` target of `packages` (default `//measure:all`: entries, clock readers and diff
+sides) and its runfiles (`bundle.cquery`), `bazel build` builds them, and the bundle is every runfile COPIED into
+`tree/` -- a link into another output base dangles once that base is cleaned -- and its ENVIRONMENT by what composes
+it, never by a path: the lock its `py_environment` reads (`requirements.lock`) and its source packages' files at their
+import paths (`fsla_devtools/` at the commit's own pin), which `environment.cquery` finds from the root its
+descriptions' mark names; then `exports.BUILD` (one `exported_entry` a target, by the target's own name), `exports.bzl`
+(`ENTRIES`: each target's kind, executor, parameters and cells by name, for a workspace's macros) and `manifest.json`
+(every file's sha256, the source's commit and its uncommitted diff's digest). The bundle's directory is
+`<host.build_cache>/bundles/<sha256 of manifest.json>`, written whole through a rename, so one built twice is stored
+once; the workspace's POINTER `.bazel/bundles/<name>.json` names its digest and its source (the commit, the diff's
+digest, the checkout or the remote). The cache is bounded like the disk cache: each build sweeps the least recently
+built or reused bundles past `host.bundles_max_gb` (30 GiB).
+
+**The front door builds first.** Before any command that reads repositories, it builds the bundle of the checkout a
+command names (`--repo_env=<worktree_env>=PATH`), and a commit's bundle the workspace has none of (no pointer, another
+commit, or swept), so today's one-command run stays and a reference is built on its first miss.
+
+**The read** (`bazel/private/repo/bundle.bzl`). The repository rule reads the pointer (watched), refuses -- naming
+`bazel --bundle NAME [PATH]` -- when it is missing, when its source is not the tag's commit or not the checkout as it is
+now (its HEAD and diff: a stale pointer is never silent), and when the cache lost the manifest it names or a file of it,
+and copies the bundle in; for a checkout it watches the checkout's tracked files, index and HEAD, so an edit reads
+again. It starts no Bazel. The repository holds `:tree`, `:packages` and `requirements.lock`, and its exported entries
+run on the environment the tag's `environment` names, composed in this workspace from the bundle's lock (a `pip.parse`
+hub over `@<bundle>//:requirements.lock`, at the bundle's own torch index) and packages (`packages =
+["@<bundle>//:packages"]`, `devtools = False`): the same wheels, stored once in the shared repository cache, with the
+bundle's own fsla_devtools. The bundles' wheels are this workspace's pip facts, in its `MODULE.bazel.lock`: a bundle
+whose lock moved is a lock update here (`bazel mod deps --lockfile_mode=update`). A record names the entry by the role
+the workspace gives its repository (`@reference//:...`) and by its bundle's digest and stamp, so two runs of one
+commit are samples of one record. A commit older than the environment composed in the graph cannot be a bundle. The
+costs: a build is a whole Bazel build in the other workspace, and one library compile a commit a machine unless the
+disk cache holds it.
 
 ## <a id="instruments"></a>The instruments and the records of build outputs
 
@@ -412,12 +441,14 @@ fsla-devtools it has).
 **The front door.** bazelisk runs a repository's `bazel/bazel` (the wrapper its `.bazeliskrc` names) in place of the
 Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door`, found through the machine's fsla-devtools checkout,
 so every Bazel command in a checkout goes through one implementation. It hands Bazel the machine's settings from the
-dev config (the shared caches and the environment's store), overrides the repository's pin of this module with the
+dev config (the shared caches and the bundle cache), overrides the repository's pin of this module with the
 machine's checkout (an rc file of the workspace's own), so a change made here is the one every graph on the machine
 runs, holds the quiet lock shared around each build phase and holds the build's limit ([below](#the-builds-limit)).
 It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
-first trims the repository cache's unused downloads when a trim is due. `bazel --commit-gate` is the commit gate below.
+first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
+and every command that reads repositories builds the bundles it needs first ([above](#bundles)). `bazel --commit-gate`
+is the commit gate below.
 
 **The environment extension** (`bazel/extensions.bzl`). Its tags make the repositories a graph runs on:
 
@@ -430,7 +461,7 @@ first trims the repository cache's unused downloads when a trim is due. `bazel -
 | `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
-| `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins and copied in (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`): a commit (`commit`, `remote`) or a local checkout the run names (`worktree_env`), exported on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`), [above](#bundles) |
+| `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins through the front door (`bazel --bundle`) and read from the bundle cache by the workspace's pointer (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`; `:packages` and `requirements.lock`, which `environment` composes): a commit (`commit`, `remote`) or a local checkout (`worktree_env`), read on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`), [above](#bundles) |
 | `docrefs` | the doc references' tool as `@<name>//:docrefs.py`, a copy of `fsla_devtools/docrefs.py` a workspace's `docrefs_test` runs ([below](#the-doc-references)) |
 | `hermetic` | the hermetic check's and the layout lint's code as `@<name>//:check`, a copy of `fsla_devtools.hermetic` and `fsla_devtools.starlark_layout` (standard library only) a workspace with no environment of this module's runs its `hermetic_test` and `starlark_layout_test` with ([below](#the-hermetic-check)) |
 | `host_toolchain` | the host C++ toolchain a workspace that compiles C++ registers (`register_toolchains("@<name>//:toolchain")`, and nvcc's `-ccbin`): PyTorch's own -- its manylinux_2_28 builder's gcc-toolset (GCC 13) on that builder's AlmaLinux 8 sysroot (glibc 2.28) -- from `pin`'s RPMs by digest, unpacked (`fsla_devtools/graph/rpm_root.py`) on `python`, a standard-library interpreter (rules_python's `@python_<version>_host//:python`) |
@@ -439,7 +470,7 @@ first trims the repository cache's unused downloads when a trim is due. `bazel -
 is fixed by their pins and the files they read), so Bazel unpacks each once into the repo contents cache
 (`host.build_cache`'s `repository/contents`) and every checkout's output base links it; `host_gpu` reads the dev config's
 `host.devices` and `tree` the workspace, `cells` and `docrefs` are made from this module's source, `bundle` is another
-workspace's build, and each is made per checkout.
+workspace's build read from the bundle cache, and each is made per checkout.
 
 <a id="the-hermetic-check"></a>**The hermetic check** (`hermetic_test`, `fsla_devtools.hermetic`):
 every tool an action runs is pinned, and the machine gives only what an allowlist names with its reason. A workspace's
@@ -474,7 +505,7 @@ host toolchain's RPMs, every environment). This module's Starlark is laid out so
 |---|---|
 | `bazel/defs.bzl` | every build rule, macro and provider, re-exported: the one file a workspace loads them from; it defines nothing |
 | `bazel/extensions.bzl` | the environment extension and its tags, loading each tag's repository rule |
-| `bazel/private/repo/<rule>.bzl` | one repository rule a file (`python_env`, `pinned`, `host_gpu`, `cuda_toolkit`, `tree`, `data`, `cells`, `docrefs`, `hermetic_code`, `host_toolchain`, `bundle`), each loading only `common.bzl` beside it (the store's root, a BUILD file's text, a tag's name, the interpreter attribute) |
+| `bazel/private/repo/<rule>.bzl` | one repository rule a file (`python_env`, `pinned`, `host_gpu`, `cuda_toolkit`, `tree`, `data`, `cells`, `docrefs`, `hermetic_code`, `host_toolchain`, `bundle`), each loading only `common.bzl` beside it (a BUILD file's text, a tag's name, the interpreter attribute) |
 | `bazel/private/build/<family>.bzl` | one build-rule family a file: `common.bzl` (the environment by label, the store's naming), `tree`, `checkout`, `tool`, `tier`, `bazel_version`, `hermetic`, `layout`, `cell`, `timing`, `session`, `instrument`, `diff`, `results` |
 | `bazel/private/python/interpreter.bzl` | the interpreter an action runs and `python_inputs` |
 
@@ -530,8 +561,8 @@ detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at
 - **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
   told the budget (`--local_resources` cpu, memory, and `gpu` = `host.gpu_shared_slots`), and nothing is set up. A
   command is refused while another server on the machine is busy with one (its output base's lock held), naming
-  "machine"; the override says why, `BUILD_LIMIT_OVERRIDE="<why>"`. An idle server, and a server waiting on this
-  command (a bundle built from its repository rule), is never a refusal.
+  "machine"; the override says why, `BUILD_LIMIT_OVERRIDE="<why>"`. An idle server is never a refusal (a bundle
+  is built by the front door before its workspace's server starts, never from inside a build).
 - **"machine"** (a desk, where several checkouts build at once). Every server runs inside one systemd user slice,
   `fsla-build.slice`, whose `MemoryHigh=`, `MemoryMax=` and `CPUQuota=` are the budget, so the sum over every server is
   the kernel's to hold: memory past MemoryHigh is throttled and reclaimed, a process is killed only past MemoryMax. Each

@@ -1,6 +1,7 @@
-# THE BUNDLE TAG'S READING of a workspace's entries (fsla_devtools.graph.export runs `bazel cquery --output=starlark
+# THE BUNDLE'S READING of a workspace's entries (fsla_devtools.graph.bundle runs `bazel cquery --output=starlark
 # --starlark:file=` this file): each `_timing_entry` target as one JSON line -- its label, its description's path and
-# every file of its runfiles by its path there and in the build (a laid-out file by the path it is laid out at).
+# every file of its runfiles by its path there and in the build (a laid-out file by the path it is laid out at). The
+# environment's own links (its runfiles' root symlinks) are not the bundle's: environment.cquery reads what composes it.
 
 def _info(target):
     for key, value in providers(target).items():
