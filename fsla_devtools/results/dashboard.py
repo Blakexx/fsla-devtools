@@ -1,8 +1,8 @@
-"""THE SUITE'S DASHBOARD: one run's timing sessions, memory rows and instrument records as one standalone page.
+"""THE SUITE'S DASHBOARD: one run's timing sessions, memory rows and diff verdicts as one standalone page.
 
     python -m fsla_devtools.results dashboard --out suite.html [--reference LABEL] [--run RUN] [--session S]
 
-A reading of the index (`timing_members`, `timing_samples`, `memory_rows`, the instrument targets), rebuilt each time it
+A reading of the index (`timing_members`, `timing_samples`, `memory_rows`, `diff_cells`), rebuilt each time it
 is asked for and never stored. The run is the newest stored unless `--run` names one. For each of its sessions, every
 member's median and interquartile range over its samples, the LEVEL it prices (`kernel`, `op`, `layer`: a reading
 compares one level), its paired ratio to the reference label's member of the same arm on the same cell (the median of
@@ -24,8 +24,6 @@ _MEMBERS = """SELECT target, run, key, utc, session, member, label, arm, cell, l
               FROM timing_members WHERE run = ? ORDER BY session, cell, label"""
 _SAMPLES = "SELECT target, run, member, round, ms FROM timing_samples WHERE run = ?"
 _MEMORY = "SELECT label, arm, cell, peak_bytes, peak_reserved_total_bytes FROM memory_rows WHERE run = ? AND status = 'ok'"
-_INSTRUMENTS = """SELECT label, count(DISTINCT key), max(utc) FROM samples
-                  WHERE ok AND json_type(semantics, '$.inputs') = 'object' GROUP BY label ORDER BY label"""
 _DIFFS = """SELECT target, run, strategy, expect, held, compared, quantities, minimum, cell, cell_status, why, quantity,
                    same, quantity_why, ratio, bound_by FROM diff_cells WHERE run = ? ORDER BY target, cell, quantity"""
 
@@ -77,7 +75,6 @@ def render(root: Path | str | None = None, *, reference: str | None = None, run:
         rounds.setdefault((target, srun, member), {}).setdefault(rnd, []).append(ms)
     _, memory = index.query(_MEMORY, (run,), root=root)
     peaks = {(label, arm, cell): (peak, reserved) for label, arm, cell, peak, reserved in memory}
-    _, instruments = index.query(_INSTRUMENTS, root=root)
     sessions: dict[tuple, list[dict]] = {}
     for m in members:
         sessions.setdefault((m["session"], m["target"], m["key"], m["run"]), []).append(m)
@@ -111,11 +108,7 @@ def render(root: Path | str | None = None, *, reference: str | None = None, run:
                        f"<td><code>{html.escape((m['git_sha'] or '')[:8])}</code></td></tr>")
         out.append("</table></div>")
     out += _diff_sections(root, run)
-    out.append("<h2>Instrument records</h2><div class='scroll'><table><tr><th>target</th><th>semantics</th>"
-               "<th>newest sample</th></tr>")
-    out += [f"<tr><td><code>{html.escape(loc)}</code></td><td class='num'>{count}</td><td>{html.escape(utc)}</td></tr>"
-            for loc, count, utc in instruments]
-    out.append("</table></div></main>")
+    out.append("</main>")
     return "\n".join(out) + "\n"
 
 
