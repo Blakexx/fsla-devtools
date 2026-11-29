@@ -961,6 +961,15 @@ make fails the test loudly instead of falling back to `local`, as the workspace'
 executor's platform the device is held by the platform's resources: the test starts with the GPU lock held
 (`FSLA_GPU_LOCK_HELD=platform`, the executor backend's environment) and reads the dev config's defaults.
 
+**A device test's JIT compiles with the graph's tools.** Triton compiles its driver's C when a kernel first runs, with the
+compiler it finds, against the interpreter's `Python.h` and the driver's libcuda; the sandbox has none of the three where
+Triton looks (no compiler on `PATH`, the environment's venv holds no headers, no `/sbin/ldconfig`). So a device test
+takes them as inputs and environment: `CC`, the graph's C toolchain's compiler (`@rules_cc//cc:current_cc_toolchain`,
+its files the test's runfiles), `CPATH`, the headers of the target the tier names as `python_headers` (a `cc_library`
+of the pinned interpreter's), `TRITON_CACHE_DIR` under the test's temporary directory, and `TRITON_LIBCUDA_PATH`, its
+backend's: this machine's driver directory (the one `LD_LIBRARY_PATH` names), an executor's `/usr/lib/x86_64-linux-gnu`.
+No compiler, header or library of the machine is read, and a changed toolchain or interpreter reruns the tests.
+
 **A pass is keyed on the platform it ran on.** A device test's Command carries its platform's exec properties, and the
 action's digest (and this machine's action cache) holds them, so a pass is the platform's and never replayed for
 another: every GPU platform carries its architecture and grants (the routing properties, `gpu_arch` and each grant

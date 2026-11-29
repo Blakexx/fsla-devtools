@@ -290,9 +290,10 @@ def _platform(p: dict) -> str:
 
 
 def _local_backend(library_dir: str | None) -> str:
-    env = f"    env = {{\"LD_LIBRARY_PATH\": {json.dumps(library_dir)}}},\n" if library_dir else ""
+    where = json.dumps(library_dir)
+    env = f"    env = {{\"LD_LIBRARY_PATH\": {where}, \"TRITON_LIBCUDA_PATH\": {where}}},\n" if library_dir else ""
     return ("#: this machine's backend: a test resolved onto `local` reads the locks' keys of this machine's config, an\n"
-            "#: input, and finds the driver's libraries where the sandbox mounts them\n"
+            "#: input, and finds the driver's libraries (the loader's, Triton's) where the sandbox mounts them\n"
             f'gpu_backend(\n    name = "local_backend",\n    config = "local_config/host.json",\n{env})\n\n'
             f'toolchain(\n    name = "local_toolchain",\n    exec_compatible_with = ["{MODULE}:backend_local"],\n'
             f'    toolchain = ":local_backend",\n    toolchain_type = "{MODULE}:backend",\n)\n\n')

@@ -203,7 +203,7 @@ class Platforms(_Config):
         text = platforms.build_file(platforms.local([CARD]), [], "/usr/lib/wsl/lib")
         backend = text.split("gpu_backend(")[1].split("\n)\n")[0]
         self.assertIn('config = "local_config/host.json"', backend)
-        self.assertIn('env = {"LD_LIBRARY_PATH": "/usr/lib/wsl/lib"}', backend)
+        self.assertIn('env = {"LD_LIBRARY_PATH": "/usr/lib/wsl/lib", "TRITON_LIBCUDA_PATH": "/usr/lib/wsl/lib"}', backend)
         #: no requirement: nothing takes it out of the sandbox; the platform's strategies keep it here
         self.assertNotIn("requirements", backend)
         self.assertNotIn("env =", platforms.build_file(platforms.local([]), []).split("gpu_backend(")[1].split("\n)\n")[0])

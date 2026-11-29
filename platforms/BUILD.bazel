@@ -125,7 +125,12 @@ toolchain_type(name = "backend")
 
 gpu_backend(
     name = "executor_backend",
-    env = {"FSLA_GPU_LOCK_HELD": "platform"},
+    env = {
+        "FSLA_GPU_LOCK_HELD": "platform",
+        #: the driver's libraries where the executor's container runtime puts them (the loader's directory): Triton's
+        #: link finds libcuda there by this name, never by `ldconfig`
+        "TRITON_LIBCUDA_PATH": "/usr/lib/x86_64-linux-gnu",
+    },
 )
 
 toolchain(

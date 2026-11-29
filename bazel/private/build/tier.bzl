@@ -8,6 +8,8 @@ checkout.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
 load(":gpu.bzl", "BACKEND", "backend", "needs_compatibility", "needs_constraints")
 
@@ -66,6 +68,35 @@ def _device_config(ctx, files):
         line = 'export FSLA_DEV_CONFIG="$TEST_TMPDIR/dev-config"\n'
     return line + "".join(["export %s=%s\n" % (k, shell.quote(v)) for k, v in sorted(own.env.items())])
 
+#: A DEVICE TEST'S JIT COMPILER (Triton compiles its driver's C with the compiler it finds, against the interpreter's
+#: headers and the driver's libcuda): the graph's own C toolchain (`CC`, its files inputs), the pinned interpreter's headers
+#: (`CPATH`: the environment's venv carries none) and a cache of its own in the test's temporary directory -- never a
+#: compiler on the machine's `PATH`, a header of the machine's Python or the home directory. The driver's directory
+#: (`TRITON_LIBCUDA_PATH`) is its backend's, beside `LD_LIBRARY_PATH`
+_JIT_CACHE = 'export TRITON_CACHE_DIR="$TEST_TMPDIR/triton-cache"\n'
+
+def _runfiles_path(f):
+    """A file's path in the test's runfiles, under `$TEST_SRCDIR`."""
+    return f.short_path[len("../"):] if f.short_path.startswith("../") else "_main/" + f.short_path
+
+def _jit_env(ctx, carried):
+    """The lines that give a device test the graph's compiler (`CC`) and, where the tier names them, the interpreter's
+    headers (`CPATH`); their files join `carried`."""
+    cc = find_cc_toolchain(ctx)
+    found = [f for f in cc.all_files.to_list() if f.path == cc.compiler_executable]
+    if len(found) != 1:
+        fail("%s: the C toolchain's compiler %s is not one of its files" % (ctx.label, cc.compiler_executable))
+    carried.append(cc.all_files)
+    lines = 'export CC="$TEST_SRCDIR/%s"\n' % _runfiles_path(found[0])
+    if ctx.attr.python_headers:
+        headers = ctx.attr.python_headers[CcInfo].compilation_context.headers
+        roots = {f.dirname: f for f in headers.to_list() if f.basename == "Python.h"}
+        if len(roots) != 1:
+            fail("%s: `python_headers` holds %d Python.h, not one" % (ctx.label, len(roots)))
+        carried.append(headers)
+        lines += 'export CPATH="$(dirname "$TEST_SRCDIR/%s")"\n' % _runfiles_path(roots.values()[0])
+    return lines + _JIT_CACHE
+
 def _tier_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     env = environment(ctx)
@@ -95,7 +126,7 @@ def _tier_impl(ctx):
     device = hasattr(ctx.attr, "needs")
     own = []
     if device:
-        config = _device_config(ctx, own)
+        config = _device_config(ctx, own) + _jit_env(ctx, carried)
     elif ctx.file.anchor:
         config = _CHECKOUT_CONFIG.format(anchor = shell.quote(ctx.file.anchor.short_path))
         own.append(ctx.file.anchor)
@@ -126,12 +157,16 @@ _TIER_ATTRS = {
     "toolkit": attr.label(doc = "a pinned CUDA toolkit the tests compile, assemble and disassemble with: an input, " +
                                 "so a new one reruns them"),
     "nvcc": attr.label(allow_single_file = True, doc = "the toolkit's nvcc, by which the tests find it"),
+    "python_headers": attr.label(providers = [CcInfo], doc = "a device test's: the pinned interpreter's headers (a " +
+                                                              "`cc_library`), which its JIT compiles against (`CPATH`)"),
+    "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
 }
 
 _tier_test = rule(
     implementation = _tier_impl,
     test = True,
     attrs = _TIER_ATTRS,
+    toolchains = use_cc_toolchain(),
 )
 
 #: A DEVICE TEST: the backend toolchain resolved in its `test` exec group, which runs the test action; its needs, the
@@ -141,6 +176,7 @@ _device_tier_test = rule(
     test = True,
     attrs = _TIER_ATTRS | {"needs": attr.string_list(doc = "what the test needs of its platform (gpu.bzl's `NEEDS`)")},
     exec_groups = {"test": exec_group(toolchains = [BACKEND])},
+    toolchains = use_cc_toolchain(),
 )
 
 #: a device's test takes the server's GPU resource (the front door's `--local_resources=gpu`, the GPU lock's shared
