@@ -35,9 +35,11 @@ sets as `//platforms:served`; a device test whose needs are not among them is in
 
 THE BACKENDS, registered with them (`--extra_toolchains`): an executor's platform's (`//platforms:executor`), whose
 test is that executor's action in its own isolation, and this machine's (`@host_platforms//:local_toolchain`, written
-here), whose test runs in the workspace's hermetic sandbox on this machine and nowhere else -- the platform's strategies
-are the sandbox's alone (`--allowed_strategies_by_exec_platform`), so no test opts out of the sandbox or the executor. THE
-LOCAL SANDBOX sees what a test needs of the host and nothing else (`sandbox_lines`): the lock directory, writable, where
+here), whose test runs in Bazel's linux-sandbox on this machine and nowhere else -- the platform's strategies are the
+sandbox's alone (`--allowed_strategies_by_exec_platform`). Under the router (the one build path) the desk's cards are the
+router's (`routed_cards`), so `local` holds no device: what runs there is the results store's step, which writes this
+machine's store (fsla_devtools.results.store_step). THE LOCAL SANDBOX sees what a test needs of the host and nothing
+else (`sandbox_lines`): the lock directory, writable, where
 a CPU tier's shards take the machine's quiet lock beside every other holder on it, and where the machine has a device its
 driver's user-space libraries and device nodes (`driver_mounts`) and the host agent's directory (`host.agent_dir`), whose
 socket is the one way a device test takes the machine's GPU lock and clock lock beside every other holder; each one a
@@ -45,8 +47,8 @@ socket is the one way a device test takes the machine's GPU lock and clock lock 
 checkout's link: a CPU tier's (on any platform, the flag `//platforms:dev_config`) and a device test's on `local` are the
 locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a changed lock setting
 reruns its tests; a device test's on an executor's platform is none -- the defaults, and the GPU lock held by the
-platform (its resources), never a lock of the box. A CPU tier runs in the workspace's hermetic sandbox, or on the remote
-executor where Bazel has one: it opts out of neither.
+platform's step (its worker's entrypoint holds its card's lock: fsla_devtools.graph.worker). A CPU tier runs on the
+router's workers.
 """
 from __future__ import annotations
 
@@ -106,6 +108,8 @@ HOST_RESOLVED = "@@platforms//host:host"
 #: sandbox, then local for an action tagged out of it, never the router, which serves its GPU platforms alone (checked
 #: on Bazel 9.3.1: the alias HOST names no resolved platform and keeps nothing here)
 HOST_STRATEGIES = "linux-sandbox,local"
+#: the module's default allowlist, whose `mounts` name this machine's platform's host inputs
+ALLOWLIST = Path(__file__).resolve().parents[2] / "bazel" / "hermetic.json"
 #: THIS MACHINE'S PLATFORM BY ITS CANONICAL NAME, as `--allowed_strategies_by_exec_platform` takes it: Bazel 9.3.1 names
 #: an injected repository `+local_repository+<name>` (`bazel mod dump_repo_mapping ""`), and silently ignores the flag
 #: given the apparent `@host_platforms//:local` or `@@+inject+host_platforms//:local` (a test's spawns stayed
@@ -258,15 +262,11 @@ def local(found: list[dict], grants: list[str] | None = None, offered: list[str]
 
 
 def routed_cards() -> bool:
-    """Whether this machine's cards are the router's (`host.remote` "router" with executors and the desk running steps:
-    fsla_devtools.graph.router.desk_gpus), so a device test runs on a need set's platform the router places, never on
-    `local`; the plain path (no router) keeps `local`'s device."""
+    """Whether this machine's cards are the router's (the desk running steps: fsla_devtools.graph.router.desk_gpus), so a
+    device test runs on a need set's platform the router places, never on `local`."""
     from fsla_devtools.graph import router
 
-    if config.machine("host.remote") != "router":
-        return False
-    routing = router.settings()
-    return bool(routing and routing["executors"] and router.desk_runs(routing))
+    return router.desk_runs(router.settings())
 
 
 def _keyed(p: dict, own: dict) -> dict[str, str]:
@@ -277,8 +277,8 @@ def _keyed(p: dict, own: dict) -> dict[str, str]:
 
 
 def remote() -> list[dict]:
-    """The remote GPU platforms registered: `host.gpu_platforms`' entries while Bazel has an executor (the direct
-    `host.remote_executor`, or the router's: `fsla_devtools.graph.router.executor`), in the config's order, each with
+    """The remote GPU platforms registered: `host.gpu_platforms`' entries while the router serves an executor
+    (`fsla_devtools.graph.router.executor`), in the config's order, each with
     its routing properties -- a platform the router's providers serve also the image their boxes run its actions in
     (`router.box_image`) -- and then the need sets the desk's cards serve that none of them declares
     (`router.desk_platforms`). Whether a box is up is the router's at dispatch, never Bazel's."""
@@ -286,8 +286,8 @@ def remote() -> list[dict]:
 
     if not router.executor():
         return []
-    routing = router.settings() if config.machine("host.remote") == "router" else None
-    routed = router.provider_platforms(routing) if routing else {}
+    routing = router.settings()
+    routed = router.provider_platforms(routing)
     out = []
     for entry in router.gpu_platforms_of(routing):
         p = {"grants": [], "exec_properties": {}} | entry
@@ -339,17 +339,15 @@ def unserved_hint(output: str) -> str | None:
     own = local(devices.configured())
     offered = ([own] if own["arch"] or own["grants"] else []) + remote()
     named = [e["name"] for e in config.machine("host.gpu_platforms") or []]
-    executors = []
-    if router.mode() == "router":
-        executors = [f"{router.kind_of(e)} -> {', '.join(e['platforms']) or 'none'}"
-                     for e in router.settings()["executors"]]
+    executors = [f"{router.kind_of(e)} -> {', '.join(e['platforms']) or 'none'}"
+                 for e in router.settings()["executors"]]
     return "\n".join([
         f"front door: no platform on this machine serves {', '.join(needs)}, so a test that needs it is refused when "
         "named (a suite skips it).",
         "  this machine's platforms: " + (", ".join(_offer(p) for p in offered) or "none (host.devices names no device and "
                                           "no remote platform is registered)"),
         "  host.gpu_platforms names: " + (", ".join(named) or "none") + (
-            "; they register only while Bazel has an executor (host.remote_executor, or the router's)"
+            "; they register only while the router serves an executor"
             if named and not router.executor() else ""),
         "  router executors (host.router.executors): " + ("; ".join(executors) or "none"),
         "  A platform that has the needs is added by a host.gpu_platforms entry (README.md#gpu-routing), served by an "
@@ -478,9 +476,7 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     an action's key (the workspace rc's mount set is, `front_door.sandbox_key`): a device test here is keyed on the
     platform's devices and driver (`gpu_devices`), and an action that opens no device does not move with the machine's
     driver."""
-    from fsla_devtools import shell_layer
-
-    allow = json.loads(shell_layer.ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
+    allow = json.loads(ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
     strategies = [f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
     pairs = driver_mounts(found, host)[0]
     agent_dir = config.machine("host.agent_dir")
@@ -540,13 +536,15 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
     sets = served([own, *remotes])
     from fsla_devtools.graph import router
 
-    routing = router.settings() if config.machine("host.remote") == "router" else None
-    #: Bazel's host platform's, under a router of boxes alone; this machine's own is the local sandbox's
+    routing = router.settings()
+    #: Bazel's host platform's, under a router of boxes alone (no desk worker, no BuildBuddy); this machine's own is the
+    #: local sandbox's
     #: (`sandbox_lines`), by its canonical name, which binds the tests routed to it alone: Bazel 9.3.1 filters a test's
     #: spawn by its `test` exec group's platform (a line for the host platform moved a local test's build actions, not
     #: its test; one for `local` moved neither a test routed to a pool's platform; 2026-11-29)
     kept = ([f"build --allowed_strategies_by_exec_platform={HOST_RESOLVED}={HOST_STRATEGIES}"]
-            if routing and router.provider_platforms(routing) and not router.buildbuddy(routing) else [])
+            if router.provider_platforms(routing) and not router.buildbuddy(routing) and not router.desk_runs(routing)
+            else [])
     return [f"common --inject_repository={REPO}={where}",
             f"common --extra_execution_platforms={','.join(platforms)}",
             f"common --extra_toolchains={','.join(toolchains)}",

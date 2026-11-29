@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from fsla_devtools import config
-from fsla_devtools.graph import front_door
+from fsla_devtools.graph import front_door, platforms, router
 
 
 class FrontDoor(unittest.TestCase):
@@ -23,12 +23,10 @@ class FrontDoor(unittest.TestCase):
         (root / "agent").mkdir()
         (root / "config" / "host.json").write_text(json.dumps({"build_cache": str(root / "cache"),
                                                                "agent_dir": str(root / "agent")}))
-        from fsla_devtools import shell_layer
-
-        allow = json.loads(shell_layer.ALLOWLIST.read_text())
+        allow = json.loads(platforms.ALLOWLIST.read_text())
         allow["mounts"][f"host:{root}/agent"] = "test"
         (root / "hermetic.json").write_text(json.dumps(allow))
-        patch = mock.patch.object(shell_layer, "ALLOWLIST", root / "hermetic.json")
+        patch = mock.patch.object(platforms, "ALLOWLIST", root / "hermetic.json")
         patch.start()
         self.addCleanup(patch.stop)
         self._saved = os.environ.get(config.POINTER)
@@ -69,25 +67,14 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("--workspace_status_command=", text)
         self.assertNotIn("--override_module", text)
 
-    def test_the_sandbox_s_mount_set_is_in_every_action_s_key_and_moves_with_it(self):
+    def test_no_mount_set_keys_an_action_any_more(self):
+        #: the plain sandbox and its shell layer are gone: what an action sees is its worker's image, in its key by digest
         workspace = self._workspace('module(name = "w")\nbazel_dep(name = "fsla_devtools", version = "0.1.0")\n')
-        self.assertNotIn(front_door.SANDBOX_PROPERTY, front_door.workspace_rc(workspace).read_text())
-        texts = []
-        for target in ("/bin", "/usr/bin"):
-            (workspace / ".bazelrc").write_text(f"build --sandbox_add_mount_pair={target}\n")
-            texts.append(front_door.workspace_rc(workspace).read_text())
-            self.assertIn(f"build --remote_default_exec_properties={front_door.SANDBOX_PROPERTY}=", texts[-1])
-        self.assertNotEqual(texts[0], texts[1])
+        (workspace / ".bazelrc").write_text("build --sandbox_add_mount_pair=/bin\n")
+        self.assertNotIn("fsla-sandbox", front_door.workspace_rc(workspace).read_text())
 
     def test_a_workspace_that_does_not_gets_no_override(self):
         self.assertIsNone(front_door.workspace_rc(self._workspace('module(name = "w")\nbazel_dep(name = "other")\n')))
-
-    def test_a_workspace_that_does_not_still_keys_its_actions_on_its_mount_set(self):
-        workspace = self._workspace('module(name = "fsla_devtools")\n')
-        (workspace / ".bazelrc").write_text("build --sandbox_add_mount_pair=/bin\n")
-        text = front_door.workspace_rc(workspace).read_text()
-        self.assertIn(f"--remote_default_exec_properties={front_door.SANDBOX_PROPERTY}=", text)
-        self.assertNotIn("--override_module", text)
 
     def test_the_machine_rc_names_the_machine_s_caches(self):
         text = front_door.machine_rc().read_text()
@@ -119,31 +106,34 @@ class FrontDoor(unittest.TestCase):
     def test_the_machine_rc_builds_without_runfile_links(self):
         self.assertIn("build --nobuild_runfile_links\n", front_door.machine_rc().read_text())
 
-    def test_the_machine_rc_builds_without_the_bytes_and_executes_here_by_default(self):
-        text = front_door.machine_rc().read_text()
-        self.assertIn("common --remote_download_outputs=toplevel\n", text)
-        self.assertIn("common --experimental_remote_cache_eviction_retries=5\n", text)
-        self.assertNotIn("--remote_executor", text)
-        self.assertNotIn("--jobs", text)
-        self.assertNotIn("--spawn_strategy", text)
-
-    def test_a_configured_executor_runs_the_build_remotely_with_its_jobs_and_platform(self):
-        self._host(remote_executor="grpcs://executor.example", remote_exec_properties={
-            "container-image": "docker://example/base@sha256:00", "OSFamily": "Linux"})
+    def test_the_machine_rc_builds_without_the_bytes_on_the_local_only_router_s_workers_by_default(self):
+        #: the default machine config is the local-only router: the desk's workers run every action, in the action
+        #: environment's image, which is the platform's one property
         lines = front_door.machine_rc().read_text().splitlines()
-        self.assertIn("build --remote_executor=grpcs://executor.example", lines)
+        self.assertIn("common --remote_download_outputs=toplevel", lines)
+        self.assertIn("common --experimental_remote_cache_eviction_retries=5", lines)
+        self.assertIn("build --remote_executor=grpc://localhost:50051", lines)
         self.assertIn("build --jobs=80", lines)
         self.assertIn(f"build {front_door.REMOTE_STRATEGY}", lines)
+        self.assertEqual([line for line in lines if "exec_properties" in line],
+                         [f"build --remote_default_exec_properties=container-image=docker://{router.box_image()}"])
+
+    def test_the_configured_platform_and_jobs_are_the_executor_s(self):
+        self._host(remote_jobs=12, remote_exec_properties={"container-image": "docker://example/base@sha256:00",
+                                                           "OSFamily": "Linux"})
+        lines = front_door.machine_rc().read_text().splitlines()
+        self.assertIn("build --jobs=12", lines)
         self.assertEqual([line for line in lines if "exec_properties" in line],
                          ["build --remote_default_exec_properties=OSFamily=Linux",
                           "build --remote_default_exec_properties=container-image=docker://example/base@sha256:00"])
 
-    def test_the_executor_s_jobs_are_the_config_s(self):
-        self._host(remote_executor="grpcs://executor.example", remote_jobs=12)
-        self.assertIn("build --jobs=12", front_door.machine_rc().read_text().splitlines())
+    def test_the_direct_executor_is_gone(self):
+        self._host(remote_executor="grpcs://executor.example")
+        with self.assertRaises(SystemExit):
+            front_door.machine_rc()
 
     def test_a_platform_property_is_an_object_of_strings(self):
-        self._host(remote_executor="grpcs://executor.example", remote_exec_properties={"cores": 8})
+        self._host(remote_exec_properties={"cores": 8})
         with self.assertRaises(SystemExit):
             front_door.machine_rc()
 

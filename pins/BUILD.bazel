@@ -11,6 +11,7 @@ exports_files([
     "clang_tidy_pin.json",
     "cuda_toolkit_pin.json",
     "devbox_base_pin.json",
+    "linux_sandbox_pin.json",
     "host_toolchain_pin.json",
     "mold_pin.json",
     "nativelink_pin.json",

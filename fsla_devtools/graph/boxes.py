@@ -344,7 +344,7 @@ def step_run(command: str, lock: str = "", after: str = "") -> str:
 
 #: THE WORKER'S COMMANDS on a box whose image runs it as a systemd unit (a provider's `worker` replaces them)
 WORKER = {
-    "restart": "systemctl restart fsla-box-worker.service",
+    "restart": "systemctl restart fsla-box-relay.service fsla-box-worker.service",
     "registered": "journalctl -u fsla-box-worker.service --since '-10min' --no-pager -o cat | "
                   "grep -ciE 'connected to scheduler|worker registered|registered with' || true",
     "active": "systemctl is-active fsla-box-worker.service",

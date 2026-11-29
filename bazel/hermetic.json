@@ -5,7 +5,8 @@
     "/usr/bin": "the action search path Bazel fixes (never the client's): in the sandbox the shell layer's coreutils, which copy, list and print, transforming no content the graph keys on",
     "/usr/local/bin": "the action search path Bazel fixes for its own C++ and genrule actions (never the client's)",
     "/usr/bin/env": "rules_python's own wheel-record rewriter (`wheel_record_rewriter_py`, a script rules_python expands for a wheel whose scripts it rewrites): its shebang, which no graph action runs -- the environment runs every Python file on its own interpreter",
-    "/usr/lib/wsl/lib": "a device test's LD_LIBRARY_PATH under WSL, written into its script from this machine's backend (fsla_devtools.graph.platforms): the sandbox's mount of the driver's libraries (the `mounts` entry host:/usr/lib/wsl/lib), a path the test reads inside the sandbox, keyed by its platform's `gpu_devices`"
+    "/usr/lib/wsl/lib": "a device test's LD_LIBRARY_PATH under WSL, written into its script from this machine's backend (fsla_devtools.graph.platforms): the sandbox's mount of the driver's libraries (the `mounts` entry host:/usr/lib/wsl/lib), a path the test reads inside the sandbox, keyed by its platform's `gpu_devices`",
+    "/usr/lib/x86_64-linux-gnu": "a device test's TRITON_LIBCUDA_PATH on an executor's platform (//platforms:executor's backend): where the NVIDIA container runtime puts the driver's libcuda in a worker's container -- a desk card's, a box's -- and Modal in its sandbox, a path of the worker's image the test reads there, never this machine's; a device test is keyed by its platform's properties"
   },
   "repositories": {},
   "environment": {},
@@ -13,20 +14,6 @@
     "git": "the tree is the checkout's git index and the stamp its commit: git is the owner of that format, and its listing of one index is the same on every machine"
   },
   "mounts": {
-    "/bin/bash": "the shell layer's (pins/devbox_base_pin.json, fsla_devtools.shell_layer): Bazel's shell, in which its test wrapper, genrule setup and every script the graph writes run",
-    "/bin/sh": "the shell layer's: the POSIX shell (dash) a `#!/bin/sh` script a rule ships starts in",
-    "/usr/bin/env": "the shell layer's: the `#!/usr/bin/env` a rule's script starts through (rules_python's bootstrap, rules_oci's descriptor)",
-    "dpkg:coreutils": "the shell layer's coreutils, every program of the package: the plumbing an action's script copies, lists, prints and names paths with (cat, cp, ln, mkdir, dirname, readlink, ...), transforming no content the graph keys on",
-    "dpkg:libc6": "the shell layer's C library, every shared object of glibc's package (libc, libm, libpthread, libdl, librt, libutil, the loader...): what a binary built for glibc -- the pinned Python, the pinned toolchain's programs -- loads by name from the system, never a file of its own release",
-    "dpkg:libstdc++6": "the shell layer's C++ runtime (libstdc++.so.6): torch's extension modules and every wheel built against the system's C++ library load it by name, never from their own release; to be declared by the environment that needs it (owed)",
-    "dpkg:libgcc-s1": "the shell layer's GCC runtime (libgcc_s.so.1), which libstdc++ and C++ wheels load by name",
-    "dpkg:sed": "the shell layer's sed: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
-    "dpkg:grep": "the shell layer's grep: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
-    "dpkg:findutils": "the shell layer's find: Bazel's own test runner (tools/test/test-setup.sh, generate-xml.sh) and rules_python's bootstrap script run it, scripts of Bazel's and of a rule set's that no action declares",
-    "/usr/bin/git": "the shell layer's git: the tree is the checkout's git index and the stamp its commit (the `tools` entry), so a check of the tree or of a commit (`tree_test(git = True)`, the declarations, a bundle's state) reads them with git's own builtins; its helpers (/usr/lib/git-core) are not mounted",
-    "dpkg:libatomic1": "the shell layer's libatomic.so.1: the pinned mold release (pins/mold_pin.json) loads it by name, as it does glibc's objects and libgcc_s",
-    "/usr/bin/git-receive-pack": "the shell layer's git-receive-pack (a link to git): the receiving side git runs by name for a push to a repository on the same disk, which a test of the worktree sweep and of a bundle's state makes",
-    "/usr/bin/git-upload-pack": "the shell layer's git-upload-pack (a link to git): the sending side git runs by name for a clone or fetch from a repository on the same disk",
     "host:/usr/lib/wsl/lib": "THE DRIVER UNDER WSL, for a device test on this machine's platform: the Windows driver's Linux libraries (host.wsl_lib: libcuda, libdxcore, libnvidia-ml, ...) at their own directory, which this machine's backend names as the test's LD_LIBRARY_PATH; mounted where host.devices names a device (fsla_devtools.graph.platforms.driver_mounts). No action keys on the driver through it: a device test is keyed on its platform's `gpu_devices` (the driver's version), and an action that opens no device reads none of it",
     "host:/usr/lib/wsl/drivers": "THE DRIVER UNDER WSL: the driver store beside its libraries, whose own libcuda the WSL libcuda opens (without it CUDA finds no driver: tested in the sandbox, 2026-11-29)",
     "host:/dev/dxg": "THE DEVICE UNDER WSL: the paravirtualized GPU's one device node, through which the WSL driver reaches the card",

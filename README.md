@@ -16,7 +16,8 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.record` | the record of a build output: the action of a `results_store` target that writes each output file as a sample directory, which its store step stores unless the store already holds it |
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
-| `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
+| `fsla_devtools.graph.worker` | THE ONE WORKER: the one image (the pinned action environment and a thin layer: NativeLink, Bazel's linux-sandbox, the host agent's file, every action's entrypoint) and one long-lived hardened container a worker -- the desk's CPU worker and each card's, a box's, Modal's sandbox -- each action under linux-sandbox with its provider's `sandbox` features, [below](#the-one-worker) |
+| `fsla_devtools.graph.container` | the container-runtime interface (`host.container_runtime`): what starts a worker's container on the desk and on a box; Docker its one implementation, and nothing else names it |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (one a card, exclusive or shared; a holder naming no card holds every card's), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (a card's where nvidia-smi locks one card, else the machine's; counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box, whose actions hold its quiet lock) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
@@ -608,8 +609,8 @@ dev config (the shared caches and the bundle cache, build without the bytes and 
 [below](#remote)), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
 checkout it runs from (an rc file of the workspace's own) -- the pinned commit's, or the dev config's
 `workspace.devtools`, so a change made there is the one the graph runs -- holds the quiet lock shared around each build
-phase and holds the build's limit ([below](#the-builds-limit)). Before a build, test or run it makes every shell layer set the workspace's
-`.bazelrc` mounts into its sandbox and puts the mount set into every action's key ([below](#the-shell-layer)).
+phase and holds the build's limit ([below](#the-builds-limit)). Every action runs on the router's workers
+([the one worker](#the-one-worker)); there is no plain local sandbox and no shell layer.
 
 <a id="the-stub"></a>**The stub.** Every repository's `bazel/bazel` is a copy of this repository's (`bazel/bazel`,
 standard library only, since it runs before any environment exists). It reads the checkout's pin -- its `MODULE.bazel`'s
@@ -671,50 +672,20 @@ symlink and manifest actions is a finding of its own. It reads the repository ru
 names); the lockfile records no tool a repository rule runs, so it also reads the Starlark of the workspace's tree and of
 this module for `rctx.which("<tool>")` and `rctx.execute(["<tool>", ...])`, each tool one `tools` names. With `cc`, the
 `.bazelrc` keeps rules_cc from detecting the machine's compiler (`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`). With `sandbox = True`
-the workspace builds in THE HERMETIC SANDBOX: its own `.bazelrc` (never the front door's, since a bundle builds an old
-commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the hermetic linux-sandbox, no network,
-`--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why, and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
-`no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
-`kind:<rule>`; an action's own `execution_requirements` opt-out (`no-sandbox`, `no-remote-exec`, `no-cache`, ...), which the aspect
-cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>` (another repository's file by its own name, `file:@<repository>//<path>`, so this module's allowlist names its own files alike in every workspace: the store step's `no-cache`, `file:@fsla_devtools//bazel/private/build/store.bzl`). The machine's device is the one host
-input the front door adds, on a machine whose `host.devices` names one and only where a `host:` entry of this module's
-`mounts` names each mount (a pattern, `host:<source>[:<target>]`, a target ending `/` a directory of names): [the local
-sandbox](#the-local-sandbox). A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
-the checks that run on a store venv wait for the environment composed in the graph.
-
-<a id="the-shell-layer"></a>**The shell layer** (`fsla_devtools.shell_layer`). What a sandboxed action runs without
-declaring it -- `/bin/bash` (Bazel's shell), `/bin/sh`, `/usr/bin/env` and the coreutils, the sed, grep and find Bazel's
-own test runner and rules_python's bootstrap run, git and its pack programs for the tree and the stamp, and the C and
-C++ runtimes a binary built for the system loads by name -- is THE PINNED DEV BOX BASE's (`pins/devbox_base_pin.json`: buildpack-deps:jammy by
-digest, fsla's `devbox_base`; glibc 2.35, above the pinned host toolchain's 2.28 floor), never the machine's, so a local
-action runs on the same shell and C library as a remote one on any host OS (Ubuntu 26.04's coreutils, which live under
-`/usr/lib/cargo`, broke the machine's mounts). And it is EXACT FILES: the programs `bazel/hermetic.json`'s `mounts` names
-(a path, or `dpkg:<package>`, the package's files in the set's directories as the image's dpkg lists them) and the
-loader and libraries their ELF files need, closed over -- 159 paths, 21 MB: 118 entries of `/usr/bin` and 40 of
-`/usr/lib/x86_64-linux-gnu` (the image's own `ldd` set for bash and the coreutils, glibc's objects, libstdc++, libgcc_s,
-and the libatomic the pinned mold loads) -- never a whole directory of the image or the machine, so an action that runs anything else (a `tar`, a `perl`, the
-machine's libraries) fails until it declares it. The front door fetches the image by its digest (the index, its
-`linux/amd64` manifest, each layer, every blob checked against the digest that names it, read from Bazel's repository
-cache when there and written into it when fetched), unpacks it once per machine into `<host.build_cache>/shell/image/`
-(727 MB, 22 s; whiteouts applied, links as written, no devices, no set-id bit), composes the set from it into
-`<host.build_cache>/shell/<key>` (hard links; a `MANIFEST` names each file and why it is there) and links it at the FIXED
-PATH `/var/tmp/fsla-shell/<key>`, the same on every machine. The KEY is the digest of the image, its platform, the
-program entries and the composition's form, so a workspace's `.bazelrc` names it in static lines, one a directory the
-set fills (`/bin`, `/usr/bin`, `/lib64`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`), each mounted at itself
--- `python3 -m fsla_devtools.shell_layer --lines` prints them -- and the hermetic check holds each to the key. Every set
-an rc names is made before a build, test or run (a stat when it is). THE MOUNT SET IS IN EVERY ACTION'S CACHE KEY: the
-front door writes `--remote_default_exec_properties=fsla-sandbox=<digest of the rc's mount pairs>` into the workspace's
-rc, and an execution property is in the key of every action, so a change to what a sandbox sees misses every result
-made under the old set. The two other forms each miss actions (measured 2026-11-29 on a genrule, a Starlark action, a
-test and an exec-configuration tool, the disk cache alone): an `--action_env` reaches only an action that takes the
-default shell environment (`use_default_shell_env`), so a Starlark action without it kept its key and hit; a
-`--platform_suffix` moves the target configuration's output paths but not the exec configuration's (`k8-opt-exec`), so
-a tool built for the exec configuration hit. A target's own `exec_properties` (fsla's compile sizes) keep the
-property: it is merged with them, never replaced (measured the same way). Beside the set's lines, the `mounts` section
-names each HOST INPUT a sandbox reads, `host:<path>` (`host:<source>:<target>` where they differ), with why -- the
-default names none -- and a program entry belongs to this module's allowlist alone, the one set's. A target tagged out
-of the sandbox (an `opt_outs` entry) and a `bazel run` run on the machine's own `/bin` and `/usr`, their one host
-dependency.
+the workspace's actions all run ON THE ROUTER'S WORKERS (Blake, 2026-11-29: one development path): its own
+`.bazelrc` holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- `--spawn_strategy=remote,local`, every action on a worker and
+here only an opt-out -- and none of the plain local sandbox's flags (`PLAIN_FLAGS`: the hermetic linux-sandbox and its
+mount pairs, gone with the shell layer: what an action sees is its worker's image, [the one worker](#the-one-worker));
+every opt-out tag (`no-sandbox`, `local`, `requires-network`, `no-remote-exec`, `external`, read from each target's
+`tags` by the aspect) is an `opt_outs` entry, by label or by `kind:<rule>`; an action's own `execution_requirements`
+opt-out (`no-sandbox`, `no-remote-exec`, `no-cache`, ...), which the aspect cannot read, is read from the `.bzl` sources
+and is an `opt_outs` entry `file:<the file's path>` (another repository's file by its own name,
+`file:@<repository>//<path>`, so this module's allowlist names its own files alike in every workspace: the store step's
+`no-cache`, `file:@fsla_devtools//bazel/private/build/store.bzl`). An allowlist's `mounts` names a HOST INPUT of this
+machine's own platform's sandbox (`host:<source>[:<target>]`, a target ending `/` a directory of names: [the local
+sandbox](#the-local-sandbox), the results store's step's) with why; a program entry, the shell layer's, is refused. A
+target tagged out of the router (an `opt_outs` entry) and a `bazel run` run on the machine's own `/bin` and `/usr`, their
+one host dependency.
 
 <a id="the-starlark-layout"></a>**The Starlark layout** (`starlark_layout_test`, `fsla_devtools.starlark_layout`). Bazel keys a fetched
 repository on the file that defines its rule and on everything that file loads, so a repository rule shares its file
@@ -926,25 +897,25 @@ remote cache and does not upload its results (remote execution is unaffected), f
 bounded. A key a remote takes reaches Bazel only through the credential helper ([the router](#the-router)): no
 repository, rc or command line holds one.
 
-The machine has two build paths (Blake, 2026-11-29), `host.remote`: `"local"` (the default: plain local Bazel, the
-hermetic sandbox and the disk cache, no account) and `"router"`, every command through NativeLink on this machine
-([below](#the-router)). Under `"local"`, `host.remote_executor` is the direct executor, a stopgap deleted once the
-router serves BuildBuddy for every machine; with it set, every build runs its actions on that executor:
+The machine has ONE build path (Blake, 2026-11-29: one development path, the router every developer runs), `host.remote`
+`"router"`: every command through NativeLink on this machine ([below](#the-router)), every action on its workers. The
+default machine config is LOCAL-ONLY, no account: one cache tier under `~/.cache/fsla/nativelink` and the desk's own
+workers (`config.ROUTER_DEFAULT`, the sample `samples/dev-config/local/host.json`). The plain local path -- local Bazel
+in the hermetic sandbox and its shell layer -- and the direct executor (`host.remote_executor`, `host.buildbuddy_key_file`)
+are gone; a config naming them is refused.
 
 | `host` key | default | the machine rc writes |
 |---|---|---|
-| `remote_executor` | null: every action runs on this machine | `--remote_executor=<value>`, a public endpoint (`grpcs://<host>`), and `--spawn_strategy=remote,linux-sandbox,local`: remote first, then the workspace's own hermetic sandbox, then local for an action tagged out of it |
-| `remote_jobs` | 80 | `--jobs`: the actions in flight, the executor's cores (the direct one or the router's); this machine's own actions stay within the build's limit (`--local_resources`) |
-| `buildbuddy_key_file` | null: no BuildBuddy key from the config | `--credential_helper=remote.buildbuddy.io=<helper>`: the helper hands Bazel the key file's key (mode 0600) for BuildBuddy, the direct executor and a user rc's BuildBuddy cache, so a user rc's `--remote_header` key line can go |
-| `remote_exec_properties` | null: the executor's default platform | `--remote_default_exec_properties=<key>=<value>`, one a property: the executor's platform, e.g. `{"OSFamily": "Linux", "container-image": "docker://<image>@sha256:<digest>"}` -- an image with glibc >= 2.28, the pinned host toolchain's floor (fsla's dev box base, so a remote action and a local one run on one glibc) |
+| `remote_jobs` | 80 | `--jobs`: the actions in flight, the router's workers' cores; this machine's own actions stay within the build's limit (`--local_resources`) |
+| `remote_exec_properties` | the action environment's image alone, `{"container-image": "docker://<devbox_base>@sha256:<digest>"}` | `--remote_default_exec_properties=<key>=<value>`, one a property: Bazel's host platform as every executor sees it -- its image the pinned devbox_base (glibc 2.35, above the pinned host toolchain's 2.28 floor), the image every worker runs an action in and BuildBuddy runs a CPU action in, so a result is one wherever it ran |
+| `container_runtime` | `"docker"` | nothing: the runtime the desk's workers' containers run under ([the one worker](#the-one-worker)) |
 
-What runs here under an executor: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the
-executor; `no-sandbox` alone does not). No test tier is: a CPU tier (`pytest_tier`) runs in the hermetic sandbox here, or
-on the executor where Bazel has one, its dev config an input; a device tier or lane runs as its platform's backend says
-(this machine's platform: the sandbox with the driver mounted; an executor's: on the executor: [GPU routing](#gpu-routing)).
-A check of the commit and the doc references are `local`. Their passes are still cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
-on its declared inputs alone, as in the hermetic sandbox: the interpreter's standard library through `python_inputs`, a
-compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote object and a local one are the same bytes.
+What runs here: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the router; `no-sandbox`
+alone does not), each an `opt_outs` entry with why, and the results store's step ([the local sandbox](#the-local-sandbox)).
+Every other action -- a CPU tier (`pytest_tier`, its dev config an input), a compile, a device tier or lane on its
+platform ([GPU routing](#gpu-routing)) -- runs on a worker, on its declared inputs alone: the interpreter's standard
+library through `python_inputs`, a compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so an object is the
+same bytes on every worker. A check of the commit and the doc references are `local`. Their passes are still cached.
 
 ## <a id="the-router"></a>The router
 
@@ -957,8 +928,7 @@ reach surveyed for the placer) and its `reach` ([the presence rule](#the-presenc
 digest, installed
 under `host.tools_dir` by
 `fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
-(`fsla_devtools.graph.router`). Under `host.remote` `"router"` the front door, before any command that may reach a
-remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
+(`fsla_devtools.graph.router`). The front door, before any command that may reach a remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 
 - **starts it** where it is not running: the pinned release installed if missing, NativeLink's config generated from
   `host.router` (`router.nativelink_config`), one supervisor a machine (the router's file lock; its state under
@@ -966,12 +936,12 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
   it started -- the process listening on its port (`router.listener`, by its socket's inode), never another router
   that holds the port, which fails the start naming its holder; a config that changed restarts it, and a start is
   refused, before anything runs, while a tier's directory or a key file is missing;
-- **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it forwards to an
-  executor `--remote_executor` at the same endpoint with `host.remote_jobs`, the remote-first strategies and
-  `host.remote_exec_properties`, as the direct path writes them; `--noremote_upload_local_results` whatever
+- **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it serves an executor
+  (its desk's workers or an executor entry: `router.executor`) `--remote_executor` at the same endpoint with
+  `host.remote_jobs`, the remote strategies and the host platform's exec properties; `--noremote_upload_local_results` whatever
   `host.remote_upload` says only where the desk writes BuildBuddy's cache ([the reach table](#the-reach-table)): a
   local result otherwise lands on this machine's tiers alone; the GPU platforms (`host.gpu_platforms`) are registered
-  under its executor as under the direct one;
+  under its executor;
 - **stops it** under the idle rule: once `host.server_idle_secs` (Bazel's three hours when null) passed since a
   command last used it and no Bazel server on the machine is alive, so it outlives the last server it served by a
   poll. `bazel --router status|start|stop` reads (the machine check's rows), starts or stops it by hand.
@@ -982,8 +952,8 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
 | key | what it is |
 |---|---|
 | `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
-| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (and `slots`, the actions at once, by default half the cores; `work_gb`, its working store, 10) the desk is an executor too, [the desk executor](#the-desk-executor), and each card of `host.devices` a provider of its own, [the desk's cards](#the-desk-s-cards) |
-| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}`, which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
+| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (the default's) the desk runs steps on [its workers](#the-desk-executor) -- `slots` (the CPU worker's actions at once, by default half the cores), `work_gb` (each worker's own disk, 10), `sandbox` (the features every action of the desk's runs under, by default `["filesystem", "network"]`: [the one worker](#the-one-worker)), `cpus` and `memory_gb` (the CPU worker's container's limit: its slots and half the memory by default), `gpu_cpus` and `gpu_memory_gb` (each card's: 4 and 16) -- and each card of `host.devices` is a provider of its own, [the desk's cards](#the-desk-s-cards) |
+| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}` -- each provider's settings may name its `sandbox` features (`router.PROVIDER_SANDBOX`: Nebius `["filesystem", "network"]`, Modal `["filesystem"]`) -- which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 | `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
 | `devtools` | the fsla-devtools commit (40 hex digits) whose code runs the router: [the router's owner](#the-routers-owner) |
@@ -999,14 +969,11 @@ owner's: NativeLink's config is the machine config's alone. Moving the router to
 (an owner that predates the key refuses the config). Each front door still writes its own rc (the endpoint, the uploads,
 the fallback), from the same machine config. Unset, each front door runs its own (a test's or a scratch dev config).
 
-**<a id="the-direct-view"></a>The direct view** (T52): a commit built by ITS OWN pins (a [bundle](#bundles)'s
-reference commit, `FSLA_GRAPH_OWN_PINS`) runs an fsla-devtools commit that may predate this machine config's keys, and a
-key its dev config reader does not declare is refused -- an old pin refuses `host.router`'s `desk`. The bundle build
-asks the pinned devtools to read the machine's host section (`router.config_for`, in a process of its own); where it
-refuses, every command of that build reads the direct view instead (`router.direct_view`, the router state's
-`direct-config/`): every section as it is, `host`'s `remote`, `router` and `gpu_platforms` gone and the path before the
-router in their place -- BuildBuddy's executor direct where the router has its entry, no upload of a local result. Off
-the router, and for a pin that reads the machine config, the build reads the machine config itself.
+**A commit built by its own pins** (a [bundle](#bundles)'s reference, `FSLA_GRAPH_OWN_PINS`) reads this machine config
+as it is (amendment 5: no view of it for an old pin), so a reference is a commit whose own pinned fsla-devtools reads
+the router's config (fsla-devtools at the one-worker commit or later); one whose pin refuses a key fails its build
+naming the key. An older commit builds by hand through its own front door, checked out, with a dev config of its own
+era (`FSLA_DEV_CONFIG` naming a folder its devtools reads, e.g. `"remote": "local"`), never through a bundle.
 
 **The stores** are derived from [the reach table](#the-reach-table) (`fsla_devtools.graph.cache_reach`): Bazel's CAS is
 the desk's tiers nearest first, a union, a read filling this machine's tiers; its AC the local AC tier over
@@ -1017,10 +984,10 @@ tier behind its health state; the BuildBuddy scheduler forwards with the key hea
 the fork's `platform_router`, which sends each action by its platform properties to a named child scheduler
 (`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes -- a GPU platform the
 BuildBuddy entry serves as a pool, and the host platform's (the CPU work) where BuildBuddy alone runs it. THE CPU ROUTE,
-where more than one executor runs Bazel's host platform (`router.placed`: the desk executor, BuildBuddy, each provider
+where more than one executor runs Bazel's host platform (`router.placed`: the desk's CPU worker, BuildBuddy, each provider
 naming `"host"`), matches `host.remote_exec_properties` and is placed among them. A need set the providers or the desk's
 cards serve is a placed route (`place`: every desk card first, [the desk's cards](#the-desk-s-cards), then the schedulers
-of every entry serving it, in the config's order, then the desk executor, a candidate for CPU work alone: a test's XML
+of every entry serving it, in the config's order, then the desk's CPU worker, a candidate for CPU work alone: a test's XML
 spawn), most specific first, and for each of its actions the fork asks the
 placer which takes it ([placement](#placement)); the fork places again an attempt that
 ended without a result, at most twice, and a provider's scheduler retries as little as NativeLink lets it
@@ -1061,7 +1028,9 @@ reaches BuildBuddy's cache alone. **A box's own disk is a live copy** (T114's op
 its worker's NativeLink serves its working store read-only on the box (`gpu.BOX_OWN`), its first tunnel brings it to
 `127.0.0.1:<port + 30 + i>` (`router.own_store`, `OWN_<KIND>`, behind its health state and down from the start,
 `start_down`, so no caller waits on a box that is not up), and it is the last, read-only tier of Bazel's CAS and of the
-presence rule's source, after the desk executor's working store: an output whose every tier of this machine was down
+presence rule's source, after the desk's workers' own disks (each served by its worker through its relay, the source's
+alone: never what Bazel is told is present, since a blob a worker's disk alone holds is one Bazel uploads again or the
+router copies from that disk): an output whose every tier of this machine was down
 when its box wrote it is served to Bazel by copying it from the box, never "Missing digest" while a live copy exists. From it: Bazel's CAS (the desk's chain), each provider's boxes' server (the tiers of this
 machine it reads), each box's worker (`gpu.worker_config`: its working disk first, its own tiers, the router's server
 for this machine's tiers -- written, never filled, so a read of BuildBuddy stays off the home link -- and BuildBuddy
@@ -1087,45 +1056,44 @@ BuildBuddy action reads it, and only that action's inputs go (T101's write-throu
 rewind without end it fixed -- 197 runs of the producer -- are both gone); a box that reads BuildBuddy reads what only
 BuildBuddy holds itself, read-only, on the tier's `providers_key_file` (`router.direct`), never through the router.
 
-<a id="the-desk-executor"></a>**The desk executor** (Blake, 2026-11-29: every executor is a provider; the desk runs CPU
-at 0): where `host.router.desk` names `"platforms": ["host"]`, the router runs NativeLink's worker in its own process
-(`router._desk_executor`): the `DESK` scheduler (every property ignored: the placer sends it CPU work alone), its worker
-API on `127.0.0.1:<port + 9>`, its working store under `router/desk/` before Bazel's CAS (the desk's reach, read by the
-presence rule as the desk's), its results in the router's AC, at most `slots` actions at once. Each action runs through
-its entrypoint (`router/desk/action.sh`, `router.desk_action`, written at each start) as a box runs one: in the pinned
-devbox_base under docker -- its directory at the same path, its own environment, no network, the image's own user -- AN
-EXECUTOR NEVER OVERRIDES THE IMAGE'S USER: the desk, a box and BuildBuddy all run an action as the user its image names
-(the pinned devbox_base names none: root), part of its environment and in its key through the image's digest; the
-container is the isolation, so an action behaves the same on every executor (`router.AS_ROOT`), and the container hands
-the action's directory back to this user, who uploads and removes it, the box's seccomp
-profile -- under its own timeout, holding this machine's quiet lock shared as every build step does, so a
-measurement here (the lock exclusive) has the desk to itself. Bazel's linux-sandbox runs inside such an action on WSL
-(seccomp alone, no AppArmor: docker's /proc masks stay and do not stop the sandbox's own proc mount; T115's lab, a CPU
-test running Bazel 9.3.1's linux-sandbox with `-R`, `-N -H`, a fresh /proc and a tmpfs, all on the desk executor).
+<a id="the-desk-executor"></a>**The desk's workers** (Blake, 2026-11-29: every executor is a provider; the desk's workers out
+of the router's process): where `host.router.desk` names `"platforms": ["host"]` (the default), the desk runs steps on
+WORKERS OF ITS OWN (`router.desk_workers`): the CPU worker (the `DESK` scheduler, every property ignored -- the placer
+sends it CPU work alone -- its server on `127.0.0.1:<port + 9>`: the worker API, the desk's CAS, the router's AC) and one
+a card ([below](#the-desk-s-cards)). Each is [the one worker](#the-one-worker): NativeLink's worker in a long-lived
+container of the one image (`router.worker_spec`, `fsla-worker-<port>-<name>`), its own disk under
+`router/desk/workers/<name>/state` (its CAS before the router's: `router.desk_worker_config`), its settings under
+`etc/`, its own resource limit (`cpus`, `memory_gb`), the router reached through its relays alone (`host-relays.json`,
+`fsla-worker host`), at most `slots` actions at once, each action through the one entrypoint with the desk's `sandbox`
+features. THE SUPERVISOR (`router.DeskWorkers`) starts each worker's relays and container once NativeLink is healthy,
+looks at each every 3 s and starts again the one that ended -- that worker alone, its last log lines in
+`router/supervisor.log` -- holds a connection to the host agent (the actions' locks) and stops them with the router. AN
+EXECUTOR NEVER OVERRIDES THE IMAGE'S USER: a worker and its actions run as the user the image names (the pinned
+devbox_base names none: root), part of an action's environment and in its key through the image's digest; nothing hands
+an action's files back, since the worker that wrote them removes them. Every action holds this machine's quiet lock
+shared, so a measurement here (the lock exclusive) has the desk to itself.
 
 <a id="the-desk-s-cards"></a>**The desk's cards** (Blake, 2026-11-29: under the router the desk is one more provider -- a
 local worker per listed GPU, pinned by CUDA_VISIBLE_DEVICES, offering that card's architecture and capabilities, placed
 by cost like any provider; a machine may list GPUs of different kinds): where the desk runs steps, each card of
-`host.devices` is a worker of its own in the router's process (`router.desk_gpus`, `router._desk_executor`): the
-`DESK_GPU_<i>` scheduler (every property ignored: the placer sends it the steps its card serves), its worker API on
-`127.0.0.1:<port + 40 + i>`, the desk executor's working store, at most the GPU lock's shared holders
-(`host.gpu_shared_slots`) at once. It offers its card's architecture (of its compute capability), its model
-(`router.card_name`: `rtx_3080_ti`, a platform's `card`) and the grants `host.device_grants` declares (default
-`gpu_exclusive`) and `gpu_clock_lock` exactly where the host agent offers its clock lock -- never `host_quiet`. Each
-action runs through the card's entrypoint (`router/desk/gpu<i>.sh`, `router.desk_gpu_action`): the desk executor's
-container with that card alone (docker's `--gpus device=<uuid>` and `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on
-another card) and the host agent's directory read-only at its own path (the clock lock a step takes itself), under the
-host agent's GPU lock of that card -- exclusive where the step's platform grants `gpu_exclusive` or asks every slot,
-shared else -- and the quiet lock shared after it (`python -m fsla_devtools.locks.gpu --step --card <uuid>`), the
-locks' wait outside the step's timeout. Every GPU route lists every card, and the placer refuses one whose card lacks a need, naming why
+`host.devices` is a worker of its own (`router.desk_gpus`, `router.desk_workers`): the `DESK_GPU_<i>` scheduler (every
+property ignored: the placer sends it the steps its card serves), its server on `127.0.0.1:<port + 40 + i>`, its
+container holding that card alone (the runtime's GPU by its uuid, and `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on
+another card; `gpu_cpus`, `gpu_memory_gb`), at most the GPU lock's shared holders (`host.gpu_shared_slots`) at once --
+the scheduler's accounting; THE AGENT'S LOCK IS THE GUARANTEE (amendment 6): every action takes the host agent's GPU
+lock of its card itself in the one entrypoint, exclusive where its platform grants `gpu_exclusive` or asks every slot,
+shared else, and the quiet lock shared after it, the locks' wait outside the step's timeout. It offers its card's
+architecture (of its compute capability), its model (`router.card_name`: `rtx_3080_ti`, a platform's `card`) and the
+grants `host.device_grants` declares (default `gpu_exclusive`) and `gpu_clock_lock` exactly where the host agent offers
+its clock lock -- never `host_quiet`. Every GPU route lists every card, and the placer refuses one whose card lacks a need, naming why
 (`router.card_serves`: "its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a"); a declared need set no
 provider serves and no BuildBuddy pool names is the cards' route where one serves it, and each card kind's need sets
 that no `host.gpu_platforms` entry declares are platforms of their own (`router.desk_platforms`: the shared one, its
 architecture and its grants but `gpu_exclusive` and what needs it, `sm_86`; and the exclusive one, every grant,
 `sm_86_gpu_clock_lock_gpu_exclusive`), so a machine whose cards are the router's keeps a platform for every device test.
-`local` then holds no device ([GPU routing](#gpu-routing)). The plain path, no router, is as it was. The GPU lock is
-one a card (T138), so on a machine of several cards an exclusive step on one card holds back no other card's steps; a
-holder naming no card (a measurement by hand, an fsla tool) waits for every card's.
+`local` then holds no device ([GPU routing](#gpu-routing)); a desk that runs no step keeps its device there. The GPU
+lock is one a card (T138), so on a machine of several cards an exclusive step on one card holds back no other card's
+steps; a holder naming no card (a measurement by hand, an fsla tool) waits for every card's.
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
@@ -1135,10 +1103,11 @@ the blobs its CAS took since its worker started that neither the router's copy n
 status`, `stop` and `destroy`, appended to `gpu/<kind>-buildbuddy.log` and booked with the session.
 
 **No local fallback** (Blake, 2026-11-29: under the router the desk is one more provider, so a BuildBuddy outage needs no
-Bazel fallback): under a router of executors the machine rc writes `--noremote_local_fallback` after the user rc (a
+Bazel fallback): under a router that serves an executor (its desk's workers, the default's, or an entry) the machine rc writes
+`--noremote_local_fallback` after the user rc (a
 BuildBuddy rc sets the fallback): a step the router refuses fails naming why, never runs here outside placement --
 Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 test on this machine's card, its result under
-the H100's key) -- and BuildBuddy down, its CPU work goes to the desk executor by the CPU route's health.
+the H100's key) -- and BuildBuddy down, its CPU work goes to the desk's CPU worker by the CPU route's health.
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -1148,19 +1117,51 @@ come from the credential helper (`fsla_devtools.graph.credentials`): the machine
 `--credential_helper=<host>=<helper>`, a program under `host.build_cache` naming this checkout and the dev config's
 directory, which Bazel runs at a request and which answers with the key file's key for its host -- `localhost` (the
 router's BuildBuddy executor key, which NativeLink forwards on Execute: its grpc scheduler holds no header of its own)
-and BuildBuddy's host (`host.buildbuddy_key_file`, the direct path). The machine check (fsla's `bazel run //:check`,
+and no other host (the direct path is gone). The machine check (fsla's `bazel run //:check`,
 `router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
 existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
 machine does not declare, the release.
 
-**The samples** (`samples/dev-config/`): `local/host.json` is the default path, `"remote": "local"`, nothing else to
-set. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
+**The samples** (`samples/dev-config/`): `local/host.json` is the default, the local-only router spelled out: one tier
+and the desk's workers, no account. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform
 (`host.gpu_platforms`), its key file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler; the
 desk an executor of 8 slots and the Nebius box running Bazel's host platform too (the CPU route placed among the desk,
 BuildBuddy and a box already up); the desk, BuildBuddy and the box declaring the reach table's reads and writes. `modal/host.json` is a router of Modal and
 Nebius beside BuildBuddy's cache (Modal reading its `volume`, then `ssd`, then `buildbuddy`). `box/host.json` is a router
 of a Nebius box alone, for a shared and an exclusive H100 platform ([GPU boxes](#gpu-boxes)).
+
+## <a id="the-one-worker"></a>The one worker
+
+ONE SHAPE ON EVERY PROVIDER (Blake, 2026-11-29; `fsla_devtools.graph.worker`): ONE IMAGE -- the pinned action
+environment (`pins/devbox_base_pin.json`, by its digest) and a thin layer in its own folder, `/opt/fsla-worker`: the
+pinned NativeLink, the pinned Bazel's linux-sandbox (`pins/linux_sandbox_pin.json`, the release binary's own member by
+its digest), the host agent's file, the worker's launcher (`fsla-worker`, `fsla_devtools.graph.worker_program`) and
+every action's entrypoint (`fsla-action`, with `fsla-group` and `fsla-deadline`) -- and ONE LONG-LIVED CONTAINER A
+WORKER: the desk's CPU worker and one a card ([the desk's workers](#the-desk-executor)), a box's
+([GPU boxes](#gpu-boxes): a systemd unit runs its container), Modal's sandbox (the sandbox is the container; the layer
+written in at setup, its releases in the sandbox's image). An action's key names the action environment's digest alone
+(its `container-image` property): the layer is the worker's, never the action's. The image is built where it is not
+(`worker.ensure_image`, `fsla-worker:<the layer's digest>`, the digest the base's, the releases' pins' and the files'),
+through THE CONTAINER RUNTIME (`fsla_devtools.graph.container`; `host.container_runtime`, `"docker"`, its one
+implementation; nothing else names a runtime's commands).
+
+THE CONTAINER IS ALWAYS HARDENED (amendment 2): its root filesystem read-only (a tmpfs at `/tmp` and `/run`), no
+network but its loopback -- the router is its only way out, through RELAYS: a folder of unix sockets mounted from the
+machine, one a port it dials (the router's worker API and CAS, a box's tunnels) or serves (its own disk, its health),
+carried by `fsla-worker run` in the container and `fsla-worker host` beside it -- its own resource limit, the seccomp
+profile that lets linux-sandbox make its namespaces (`fsla_devtools.graph.box_sandbox`, no capability added), and the
+image's own user. EVERY ACTION (`worker.ACTION`) gets a fresh HOME and TMPDIR inside its own directory, runs in a process
+group of its own, killed whole at its end, under its step's timeout and a box's end, holding the host agent's quiet lock
+and, on a GPU worker, its card's GPU lock (`FSLA_GPU_LOCK_HELD=step`: a tool's own lock inside it opens nothing) -- on
+the desk, a box and Modal alike, the agent's directory mounted at its own path -- inside linux-sandbox with EXACTLY THE
+FEATURES ITS PROVIDER'S ENTRY NAMES (amendment 6, `sandbox`): `filesystem`, linux-sandbox's mount namespace (the
+action's directory, which holds its declared inputs, the image's `/bin`, `/usr`, `/lib`, `/lib64` and user database,
+the agent's directory, a GPU worker's device nodes; nothing else of the container), and `network`, its own network
+namespace; `[]`, the hardened container alone. The desk and a box run both; Modal `["filesystem"]` (T52's check: in
+Modal's gVisor linux-sandbox runs, but its own network namespace mounts a sysfs gVisor refuses, and the sandbox's own
+network is cut but for its loopback and the tunnels). Measured on the desk (2026-11-29, WSL, Docker Desktop): an action
+under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0.7 s for a container an action.
 
 ## <a id="gpu-routing"></a>GPU routing: execution platforms
 
@@ -1186,8 +1187,10 @@ box's share of its GPU is its platform's exec property `gpu_slots=N`, never unde
 Bazel reads a `resources:<name>` exec property as its own resource manager's request, also for a remote action, and
 refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix in `host.gpu_platforms`.
 
-<a id="the-local-sandbox"></a>**On this machine a test runs in the workspace's hermetic sandbox, which mounts
-the host agent's directory and, for a device test, the device and nothing else of the host** (`fsla_devtools.graph.platforms.sandbox_lines`,
+<a id="the-local-sandbox"></a>**This machine's own platform's actions run in Bazel's linux-sandbox here, which mounts
+the host agent's directory and, for a device test, the device and nothing else of the host** -- under the router's
+desk workers (the default) the one such action is the results store's step, which writes this machine's store; a
+device test there only where the desk runs no step (`fsla_devtools.graph.platforms.sandbox_lines`,
 written into the workspace rc; the driver where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
 front door refuses one no entry names): the host agent's directory (`host.agent_dir`, `/var/tmp/fsla-agent`) at itself
 on every machine, whose socket is the sandbox's one lock input -- the one way a CPU tier's shard takes the quiet lock and
@@ -1199,14 +1202,14 @@ and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space librar
 `/usr/lib/x86_64-linux-gnu` named for the version `host.devices` gives (`libcuda.so.<driver>`,
 `libnvidia-<part>.so.<driver>`) and the links naming them -- each onto an empty placeholder of the same name the front
 door makes in `/var/tmp/fsla-driver` (Bazel 9.3.1 mounts only onto a path the machine has, and a file mounted at its own
-path in the shell layer's copy of the loader's directory fails, "Invalid cross-device link"); and, where the dev config
+path in the loader's directory fails, "Invalid cross-device link"); and, where the dev config
 names a store, its records at `/var/tmp/fsla-results/records`, writable, which the [store step](#the-store-step) alone
-is routed to write (measured 2026-11-29, a genrule routed there: its sandbox held the shell layer, the execroot, the
+is routed to write (measured 2026-11-29, a genrule routed there: its sandbox held the execroot, the
 lock directory, the WSL driver and the records, written to; `/home` did not exist). No lock directory is mounted.
 Bazel's mounts are a server's, never an action's, so every sandboxed action sees them; only a test opens them. This machine's backend gives the test its
 `LD_LIBRARY_PATH` (the driver's library directory in the sandbox) and its dev config (the locks' keys of this machine's
 config, `LOCK_KEYS`, an input: a changed lock setting reruns its tests). The mounts are no part of any action's key
-(the workspace rc's mount set is, [the shell layer](#the-shell-layer)): a device test here is keyed on its platform's
+: a device test here is keyed on its platform's
 `gpu_devices` (each card's driver), and an action that opens no device does not move with the driver. The platform's
 actions run in the sandbox alone and never on the executor: its strategies are `linux-sandbox`
 (`--allowed_strategies_by_exec_platform=@@+local_repository+host_platforms//:local=linux-sandbox`; Bazel 9.3.1 takes the
@@ -1252,7 +1255,7 @@ and their order (`--extra_execution_platforms`), Bazel taking the first a test's
 |---|---|---|
 | Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
 | `local` | `host.devices`, `host.device_grants` | under a router whose desk runs steps, no device (each card is the router's: [the desk's cards](#the-desk-s-cards)), so its cards may be of several architectures; else this machine's device: the architecture of its compute capability, the grants `host.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; its exec properties its architecture, grants and devices (`gpu_devices`), which key only the device tests that run on it |
-| each entry of `host.gpu_platforms`, then the need sets of the desk's cards no entry declares | the dev config, registered while Bazel has an executor, `host.remote_executor` or the router's (with none, Bazel would run the test on this machine's device), in the config's order; the cards' need sets after them (`router.desk_platforms`) | ONE PLATFORM PER NEED SET, never a provider's: `{"name", "arch", "backend": "executor", "grants", "exec_properties", "card"?}` -- its architecture, its result-changing grants, a card model where a measurement names one -- e.g. `{"gpu_slots": "1"}` for a providers' platform or `{"Pool": "h100", "use-self-hosted-executors": "true"}` for a BuildBuddy pool's, and the routing properties (`gpu_arch`, each grant, a providers' `gpu_image`, `gpu_card`: [the router](#the-router)), which no entry names itself, nor `gpu_devices` |
+| each entry of `host.gpu_platforms`, then the need sets of the desk's cards no entry declares | the dev config, registered while the router serves an executor (with none, Bazel would run the test on this machine's device), in the config's order; the cards' need sets after them (`router.desk_platforms`) | ONE PLATFORM PER NEED SET, never a provider's: `{"name", "arch", "backend": "executor", "grants", "exec_properties", "card"?}` -- its architecture, its result-changing grants, a card model where a measurement names one -- e.g. `{"gpu_slots": "1"}` for a providers' platform or `{"Pool": "h100", "use-self-hosted-executors": "true"}` for a BuildBuddy pool's, and the routing properties (`gpu_arch`, each grant, a providers' `gpu_image`, `gpu_card`: [the router](#the-router)), which no entry names itself, nor `gpu_devices` |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.
@@ -1336,7 +1339,7 @@ prices, caps and book, BuildBuddy's plan, the desk's slots, the time value -- wi
 executor added or dropped is NativeLink's config, which restarts the router.
 
 **A test's XML spawn** (Bazel's `generate-xml.sh`, run on the test's own platform with no timeout: T108's finding) is CPU
-work: its program, which the fork names in the place request, places it on the desk executor (every GPU route's
+work: its program, which the fork names in the place request, places it on the desk's CPU worker (every GPU route's
 candidate for CPU work alone), else on a box already up, never starting one; an executor's entrypoint runs it under
 `boxes.XML_SECS` (300 s) where it has no timeout of its own, so it never holds a box without one.
 
@@ -1399,7 +1402,11 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 | `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
 | `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](#placement)); none: the book is not reconciled |
 
-**The box's worker** (`gpu.worker_config`) is written from the router's contract (`router.providers`,
+**The box's worker** is [the one worker](#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
+image, every GPU, the box's root, marks and settings mounted, the box's security options; its relays to the tunnels,
+`fsla-box-relay.service`, and the tunnels' ports on the box's loopback its only way out; its entrypoint's settings,
+`gpu.worker_files`, written at each start: its provider's `sandbox`, every GPU, its slots). Its NativeLink config
+(`gpu.worker_config`) is written from the router's contract (`router.providers`,
 `router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its
 platforms asks, so a shared platform's `gpu_slots=1` runs four correctness actions at once and an exclusive one's
 `=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnels the front door
@@ -1427,11 +1434,11 @@ an apparent name, matches no platform (Modal's trial of 2026-11-29 ran its remot
 not yet placed).
 
 **The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
-FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
-(`fsla-box-action`, the worker's entrypoint: the action's directory at its own path, its environment, the GPU's
-libraries and devices mounted read-only by the runtime, no network, the host agent's directory at its own path,
-read-only, its socket the clock lock its steps take), the pinned NativeLink (installed by its release archive's digest,
-`gpu.NATIVELINK_MARK`: every fork release prints the same `--version`), the worker's unit, the box's own idle guard
+FAMILY`): the provider's GPU image (its driver), the container runtime and its GPU support
+(`container.Docker.install_shell`), the pinned devbox_base, THE WORKER IMAGE (the base and the worker layer, written
+under `/var/lib/fsla-box-layer` -- its releases fetched on the box by their pins -- and built there, its tag in
+`/etc/fsla-box/worker-image`: [the one worker](#the-one-worker)), the pinned NativeLink (installed by its release archive's digest,
+`gpu.NATIVELINK_MARK`: every fork release prints the same `--version`), the worker's and its relays' units, the box's own idle guard
 (`fsla-box-idle.service`, below), and what its platforms
 grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`) and
 the clock lock (`gpu_clock_lock`) of the host agent, which runs on every box as a system service
@@ -1441,17 +1448,16 @@ agent](#the-host-agent); a Modal sandbox runs the agent's file from its setup, i
 box's start reads and records, so the router places a step that locks the clock there exactly when it offers it. Nothing locks the clock at
 boot: a box an earlier recipe prepared has its boot guard (`fsla-box-clock.service`) and its sudoers rule for the clock
 (`/etc/sudoers.d/fsla-box-clock`) removed and its clock reset. No action gets another
-privilege: an action's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
+privilege: the worker's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
 profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=` or `apparmor=unconfined`: a seccomp
 profile (`/etc/fsla-box/seccomp.json`: docker's default, moby/profiles `box_seccomp_default.json`, with exactly `clone`,
-`mount`, `pivot_root`, `sethostname`, `setdomainname` and `umount2` allowed, each one the hermetic sandbox fails
-without) and, on a host with AppArmor, a profile `fsla-box-action` (docker's own with `userns,` and the mounts allowed)
+`mount`, `pivot_root`, `sethostname`, `setdomainname` and `umount2` allowed, each one linux-sandbox fails without) and, on a host with AppArmor, a profile `fsla-box-action` (docker's own with `userns,` and the mounts allowed)
 that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alone, the host's sysctl left at 1. The
 sandbox also mounts a fresh proc, which the kernel allows in a user namespace only while the container's proc is fully
 visible, so docker's masks over /proc and /sys move into that profile: `systempaths=unconfined` drops the masking mounts
 and `fsla-box-action` denies every masked path and every write under a read-only one (docker's own lists), in the
 container and in each sandbox in it. The recipe writes the host's options (`/etc/fsla-box/security-opts`; a host
-without AppArmor keeps docker's masks) and the action's `docker run` reads them.
+without AppArmor keeps docker's masks) and the worker container's run reads them.
 `python -m fsla_devtools.graph.box_sandbox prove BAZEL` is the desk's proof under docker (needs no AppArmor, which
 WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`), and `start` stops before its
 worker on a box of another recipe's, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
@@ -1459,8 +1465,7 @@ own disk.
 
 <a id="the-warm-up"></a>**The warm-up** (`fsla_devtools.graph.warmup`, Blake, 2026-11-29: a provider warms its own cache at start). The
 extracted packages a step reads -- the lock's wheels, the CUDA toolkit, the host toolchain -- are gigabytes the
-provider can fetch from their origins itself, so they never cross the home link. Under `host.remote` "router" the
-front door records each workspace's pinned archives (`warmup.record`, in `host.build_cache`'s `warm/`, rewritten when
+provider can fetch from their origins itself, so they never cross the home link. The front door records each workspace's pinned archives (`warmup.record`, in `host.build_cache`'s `warm/`, rewritten when
 its locks change): the lock's wheels (each `pip.parse`'s requirements lock, its digests matched to URLs by the pip
 facts in MODULE.bazel.lock, the most specific wheel for CPython at the parse's `python_version` on linux x86_64, as
 rules_python selects it) and the archives of the fsla-devtools pins the MODULE.bazel names (the CUDA toolkit's

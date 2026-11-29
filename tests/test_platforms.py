@@ -41,10 +41,23 @@ class _Config(unittest.TestCase):
         self.tmp.cleanup()
 
     def host(self, **keys):
-        #: the host agent's directory is the test's own, where no agent answers unless the test starts one
+        #: the host agent's directory is the test's own, where no agent answers unless the test starts one; the router a
+        #: desk that runs no step (a cache-only router, so this machine's platform holds its device: `routed_cards`)
+        #: unless the test names its own
         (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"),
-                                                         "agent_dir": str(self.root / "agent"), **keys}))
+                                                         "agent_dir": str(self.root / "agent"),
+                                                         "router": self.desk_idle(), **keys}))
         config.reload()
+
+    def desk_idle(self, executors: bool = False) -> dict:
+        """A router whose desk runs no step, with a BuildBuddy executor where `executors` (the routes' default)."""
+        bb = str(self.root / "bb.key")
+        cache = [{"name": "tier", "path": str(self.root / "tier"), "size_gb": 4}]
+        if executors:
+            cache.append({"name": "buildbuddy", "buildbuddy": {"key_file": bb}})
+        return {"cache": cache, "desk": {"reads": [c["name"] for c in cache], "writes": ["tier"]},
+                "executors": [{"buildbuddy": {"key_file": bb}, "platforms": ["host"], "reads": ["buildbuddy"],
+                               "writes": ["buildbuddy"]}] if executors else []}
 
 
 class Platforms(_Config):
@@ -104,10 +117,10 @@ class Platforms(_Config):
     def test_a_remote_platform_is_registered_only_while_an_executor_is_named(self):
         self.host(gpu_platforms=[H100])
         self.assertEqual(platforms.remote(), [])
-        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        self.host(gpu_platforms=[H100], router=self.desk_idle(executors=True))
         self.assertEqual([p["name"] for p in platforms.remote()], ["h100_shared"])
         self.host(gpu_platforms=[{k: v for k, v in H100.items() if k not in ("grants", "exec_properties")}],
-                  remote_executor="grpcs://executor.invalid")
+                  router=self.desk_idle(executors=True))
         #: its exec properties are its architecture alone, which keys it
         self.assertEqual((platforms.remote()[0]["grants"], platforms.remote()[0]["exec_properties"]),
                          ([], {"gpu_arch": "sm_90a"}))
@@ -136,7 +149,7 @@ class Platforms(_Config):
         self.assertEqual(remotes[1]["exec_properties"],
                          {"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()})
         self.assertIn("sm_86+gpu_device", platforms.served([own, *remotes]))
-        #: the plain path is as it was: one platform, one architecture
+        #: a desk that runs no step keeps its device on this machine's platform: one platform, one architecture
         self.host(devices=[CARD, other])
         with self.assertRaises(SystemExit):
             platforms.local([CARD, other])
@@ -160,7 +173,7 @@ class Platforms(_Config):
         self.assertIn("'gpu_slots'", why)
 
     def test_the_build_file_holds_the_machine_s_platforms_each_keyed_by_its_exec_properties(self):
-        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        self.host(gpu_platforms=[H100], router=self.desk_idle(executors=True))
         text = platforms.build_file(platforms.local([CARD]), platforms.remote())
         names = re.findall(r'platform\(\n    name = "([^"]+)"', text)
         self.assertEqual(names, ["local", "h100_shared"])
@@ -186,7 +199,7 @@ class Platforms(_Config):
                          ["gpu_device", "gpu_device+gpu_exclusive", "gpu_exclusive", "sm_86", "sm_86+gpu_device",
                           "sm_86+gpu_device+gpu_exclusive", "sm_86+gpu_exclusive"])
         self.assertEqual(platforms.served([platforms.local([])]), [])
-        self.host(gpu_platforms=[H100], remote_executor="grpcs://executor.invalid")
+        self.host(gpu_platforms=[H100], router=self.desk_idle(executors=True))
         sets = platforms.served([platforms.local([CARD]), *platforms.remote()])
         self.assertIn("sm_90a+gpu_counters", sets)
         self.assertIn("gpu_counters", sets)
@@ -220,7 +233,7 @@ class Platforms(_Config):
         return host, mounts
 
     def test_the_rc_registers_bazel_s_host_platform_first_and_this_machine_s_before_the_remote_ones(self):
-        self.host(devices=[CARD], gpu_platforms=[H100], remote_executor="grpcs://executor.invalid",
+        self.host(devices=[CARD], gpu_platforms=[H100], router=self.desk_idle(executors=True),
                   wsl_lib="/usr/lib/wsl/lib")
         host, mounts = self._wsl()
         lines = platforms.rc_lines(self.root / "platforms", host, mounts)
@@ -425,13 +438,11 @@ class FrontDoorPlatforms(_Config):
     def setUp(self):
         super().setUp()
         #: the real allowlist, and the test's agent directory beside its entries: the sandbox mounts it
-        from fsla_devtools import shell_layer
-
-        allow = json.loads(shell_layer.ALLOWLIST.read_text())
+        allow = json.loads(platforms.ALLOWLIST.read_text())
         allow["mounts"][f"host:{self.root}/agent"] = "test"
         (self.root / "agent").mkdir()
         (self.root / "hermetic.json").write_text(json.dumps(allow))
-        patch = mock.patch.object(shell_layer, "ALLOWLIST", self.root / "hermetic.json")
+        patch = mock.patch.object(platforms, "ALLOWLIST", self.root / "hermetic.json")
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -479,7 +490,7 @@ class UnservedHint(_Config):
         self.assertIn("serves sm_90a", text)
         self.assertIn("local (sm_86+gpu_exclusive)", text)
         self.assertIn("host.gpu_platforms names: h100_shared", text)
-        self.assertIn("only while Bazel has an executor", text)
+        self.assertIn("only while the router serves an executor", text)
         self.assertIn("router executors (host.router.executors): none", text)
         #: a provider's box is the router's to start, at dispatch: nothing to start by hand
         self.assertIn("starts its box on demand", text)

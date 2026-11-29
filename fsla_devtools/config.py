@@ -39,6 +39,11 @@ class Key:
 #: power (fsla's docs/internals/common/sm_clock.md), the H100 SXM at its 1980 MHz maximum (to be proven on a box)
 LEVELS = {"NVIDIA GeForce RTX 3080 Ti": 1665, "NVIDIA H100 80GB HBM3": 1980}
 
+#: THE LOCAL-ONLY ROUTER (Blake, 2026-11-29: the default machine config is local-only, the desk's workers alone, no
+#: accounts): one cache tier on this machine and the desk running Bazel's host platform's actions (and its cards' steps)
+ROUTER_DEFAULT = {"cache": [{"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 10}],
+                  "desk": {"reads": ["ssd"], "writes": ["ssd"], "platforms": ["host"]}, "executors": []}
+
 
 MACHINE: dict[str, dict[str, Key]] = {
     "host": {
@@ -100,33 +105,29 @@ MACHINE: dict[str, dict[str, Key]] = {
         #: (fsla_devtools.graph.router), the one endpoint every command speaks to, which the front door starts, configures
         #: from `router` and stops. A credential is a key file's path, handed to Bazel by the credential helper
         #: (fsla_devtools.graph.credentials) and to NativeLink through a pipe: never a value of this config
-        "remote": Key("str", "local", "the build path: \"local\", plain local Bazel (the hermetic sandbox, the disk "
-                      "cache, no account); \"router\", every command through NativeLink on this machine, configured "
-                      "from `router` (README.md#the-router)"),
-        "router": Key("router?", None, "the router's tiers and executors under `remote` \"router\" "
+        "remote": Key("str", "router", "the build path: \"router\", the only one (Blake, 2026-11-29: one development "
+                      "path), every command through NativeLink on this machine, configured from `router` "
+                      "(README.md#the-router); its default the desk's own workers alone, no account"),
+        "router": Key("router", ROUTER_DEFAULT, "the router's tiers, the desk and its executors "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"name\", \"path\", \"size_gb\"}..., "
                       "{\"name\", \"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"desk\": "
-                      "{\"reads\", \"writes\", \"platforms\"?, \"slots\"?, \"work_gb\"?}, \"executors\": "
+                      "{\"reads\", \"writes\", \"platforms\"?, \"slots\"?, \"work_gb\"?, \"sandbox\"?, "
+                      "\"cpus\"?, \"memory_gb\"?, \"gpu_cpus\"?, \"gpu_memory_gb\"?}, \"executors\": "
                       "[{\"buildbuddy\": {\"key_file\"}, \"platforms\": [...], \"reads\", \"writes\"}, "
-                      "{\"nebius\": {\"key_file\", ...}, \"platforms\": [...], "
+                      "{\"nebius\": {\"key_file\", \"sandbox\"?, ...}, \"platforms\": [...], "
                       "\"reads\", \"writes\"}], \"port\"}: the cache tiers fastest first, each named, BuildBuddy's "
                       "last; the desk's and each executor's tiers it reads, nearest first, and writes (the reach table, "
                       "fsla_devtools.graph.cache_reach; README.md#the-reach-table); each executor with the execution "
                       "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform and "
-                      "placed among the executors serving it (the desk where it names \"platforms\": [\"host\"], "
-                      "BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's name to "
-                      "its copy rate; \"devtools\": the fsla-devtools commit whose code runs the router, whatever commit a "
-                      "workspace pins (fsla_devtools.graph.router.REMOTE)"),
-        "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
-                                   "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
-                                   "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "
-                                   "by the helper alone. Null: Bazel gets no BuildBuddy key from this config"),
-        #: THE DIRECT EXECUTOR (Blake, 2026-11-29: a stopgap, deleted once the router serves BuildBuddy): the front door
-        #: hands it to every build (the machine's rc); its key is `buildbuddy_key_file`'s, by the credential helper
-        "remote_executor": Key("str?", None, "the remote executor every build runs its actions on (`--remote_executor`, "
-                               "a public endpoint, `grpcs://<host>`), under `remote` \"local\" only; an action tagged "
-                               "`local`, `no-remote` or `no-remote-exec` (a test tier, a device test) runs on this "
-                               "machine. Null: every action runs on this machine"),
+                      "placed among the executors serving it (the desk's workers where it names \"platforms\": "
+                      "[\"host\"], BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's "
+                      "name to its copy rate; \"devtools\": the fsla-devtools commit whose code runs the router, "
+                      "whatever commit a workspace pins (fsla_devtools.graph.router.REMOTE). Its default is local-only: "
+                      "one tier under the build cache's folder and the desk's workers"),
+        #: THE CONTAINER RUNTIME (Blake, 2026-11-29: a container-runtime interface with Docker first): what starts every
+        #: worker's container on this machine and on a box (fsla_devtools.graph.container)
+        "container_runtime": Key("str", "docker", "the container runtime the workers' containers run under "
+                                 "(fsla_devtools.graph.container.RUNTIMES): \"docker\""),
         "remote_jobs": Key("int", 80, "the actions in flight under an executor (`remote_executor`, or the router's) "
                            "(`--jobs`): the executor's cores, not this machine's, whose own actions stay within the "
                            "build's limit"),

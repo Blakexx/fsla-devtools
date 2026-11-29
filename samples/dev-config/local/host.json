@@ -1,3 +1,23 @@
 {
-  "remote": "local"
+  "router": {
+    "cache": [
+      {
+        "name": "ssd",
+        "path": "~/.cache/fsla/nativelink",
+        "size_gb": 10
+      }
+    ],
+    "desk": {
+      "reads": [
+        "ssd"
+      ],
+      "writes": [
+        "ssd"
+      ],
+      "platforms": [
+        "host"
+      ]
+    },
+    "executors": []
+  }
 }

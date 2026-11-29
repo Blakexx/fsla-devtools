@@ -197,10 +197,11 @@ filegroup(name = "no_results_store")
 
 #: THE BACKEND TOOLCHAIN TYPE (gpu.bzl's `BACKEND`) and an executor's toolchain, which the front door registers
 #: (`--extra_toolchains`) beside this machine's (`@host_platforms//:local_toolchain`, written with its platform, which runs
-#: a test here in the workspace's hermetic sandbox: fsla_devtools.graph.platforms): on an executor's platform a test is
-#: that executor's action in its own isolation, its platform's `exec_properties` its Command's, the device held by the
-#: platform's resources (`resources:gpu_share`), never a lock of the box -- so a test there takes no GPU lock
-#: (`FSLA_GPU_LOCK_HELD`, fsla_devtools.locks.gpu's marker of a holder above it) and reads the dev config's defaults
+#: a test here in Bazel's linux-sandbox: fsla_devtools.graph.platforms): on an executor's platform a test is that
+#: executor's action -- a worker's, on every provider (fsla_devtools.graph.worker) -- its platform's `exec_properties` its
+#: Command's, the step's entrypoint holding the host agent's GPU lock of its card itself, so the test takes no GPU lock of
+#: its own (`FSLA_GPU_LOCK_HELD`, fsla_devtools.locks.gpu's marker of a holder above it; the entrypoint sets it `step`)
+#: and reads the dev config's defaults
 toolchain_type(name = "backend")
 
 gpu_backend(

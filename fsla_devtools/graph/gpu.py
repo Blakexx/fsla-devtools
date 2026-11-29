@@ -147,8 +147,10 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     (`router.direct`: read-only, on the providers' key, its place `router._key`, filled at the worker's start into
     memory alone: `_worker_up`), what it reads there never copied to the router; its outputs written to the tiers it
     writes and its action results to the router's AC, the worker on that server's worker API with
-    `router.worker_properties`, each action through `fsla-box-action`."""
+    `router.worker_properties`, each action through the one entrypoint (fsla_devtools.graph.worker), in the box's worker
+    container (`worker_spec`) or Modal's sandbox."""
     from fsla_devtools.graph import cache_reach, router
+    from fsla_devtools.graph import worker as one
 
     desk = f"grpc://127.0.0.1:{provider['worker_port']}"
     #: one endpoint a tunnel (`tunnel_ports`): each its own TCP flow, which one ssh connection's channels share
@@ -188,9 +190,9 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
             "cas_fast_slow_store": "BOX_CAS",
             "upload_action_result": {"ac_store": "ROUTER_AC"},
             "work_directory": f"{BOX_ROOT}/work",
-            "entrypoint": "/usr/local/bin/fsla-box-action",
+            "entrypoint": f"{one.LAYER}/bin/fsla-action",
             "max_action_timeout_s": lifetime,
-            "additional_environment": boxes.STEP_ENV,
+            "additional_environment": {**boxes.STEP_ENV, **router.GPU_MODE_ENV},
             "platform_properties": router.worker_properties(provider),
             #: a box running CPU work runs its CPU slots beside its GPU slots, and no more
             **({"max_inflight_tasks": settings["cpu_slots"] + gpu_slots} if provider.get("cpu") else {}),
@@ -206,24 +208,47 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
 
 # -- the prepared image ----------------------------------------------------------------------------------------------
 
-_ACTION = r"""#!/bin/bash
-# AN ACTION ON THE BOX (NativeLink's entrypoint, written by fsla_devtools.graph.gpu.prepare_script): the action's command
-# in the pinned devbox_base image, its directory at the same path, its environment (NativeLink clears the worker's), the
-# GPU's libraries and devices mounted read-only by the NVIDIA runtime, no network, no privilege, the host agent's
-# directory at its own path (its socket: the clock lock its steps take, fsla_devtools.agent)
-set -euo pipefail
-env_args=()
-while IFS= read -r -d '' kv; do
-  case ${kv%%=*} in PWD|OLDPWD|SHLVL|_) ;; *) env_args+=(--env "${kv%%=*}") ;; esac
-done < <(env -0)
-@MARKS@mkdir -p @AGENT@
-@STEP@"""
+#: THE BOX'S WORKER CONTAINER (the one shape, fsla_devtools.graph.worker): its name, where its image's tag is written by
+#: the recipe, the layer's folder on the box (what the image copies), and the worker's settings folder mounted at
+#: `worker.ETC` and the relays' sockets
+WORKER_CONTAINER = "fsla-worker"
+WORKER_IMAGE_FILE = "/etc/fsla-box/worker-image"
+LAYER_DIR = "/var/lib/fsla-box-layer"
+WORKER_ETC = "/etc/fsla-box/worker-etc"
+SOCK = f"{BOX_ROOT}/sock"
+HOST_RELAYS = "/etc/fsla-box/host-relays.json"
 
-#: the action's command in the action image (`_ACTION`, under the step's own timeout: `boxes.step_run`), as the image's
-#: own user: an executor never overrides it (`router.AS_ROOT`)
-_DOCKER = ("docker run --rm --init --gpus all --ipc=host --network none --ulimit memlock=-1 @SECURITY@ "
-           '-v @ROOT@/work:@ROOT@/work -v @AGENT@:@AGENT@:ro -w "$PWD" "${env_args[@]}" "$(cat /etc/fsla-box/action-image)" '
-           '"$@"')
+
+def worker_spec(image: str = "@IMAGE@"):
+    """THE BOX'S WORKER CONTAINER (fsla_devtools.graph.container.Spec): the one image (`image`: the recipe's tag, read
+    from `WORKER_IMAGE_FILE` when it starts), every GPU, the box's root and its marks, its settings and the host agent's
+    directory mounted, the box's security options (`box_sandbox.BOX_OPTS`), its worker on `BOX_CONFIG`."""
+    from fsla_devtools.graph import container, worker
+
+    agent = server_dir()
+    return container.Spec(
+        name=WORKER_CONTAINER, image=image,
+        command=[f"{worker.LAYER}/bin/fsla-worker", "run", "--nativelink", f"{worker.LAYER}/bin/nativelink", BOX_CONFIG,
+                 f"{worker.ETC}/relays.json"],
+        mounts=[(BOX_ROOT, BOX_ROOT, False), (boxes.MARKS, boxes.MARKS, False), ("/etc/fsla-box", "/etc/fsla-box", True),
+                (WORKER_ETC, worker.ETC, True), (agent, agent, True)],
+        gpu="all", pids=None, opts_file=box_sandbox.BOX_OPTS, ipc_host=True)
+
+
+def worker_files(provider: dict) -> dict[str, str]:
+    """The box worker's settings, written at each start beside its config: its entrypoint's (`worker.action_env`: its
+    provider's sandbox, every GPU, its slots, the idle marks) and its relays, the container's and the box's."""
+    from fsla_devtools.graph import router, worker
+
+    slots = max((int(v["values"][0]) for k, v in router.worker_properties(provider).items() if k in router.CONSUMABLE),
+                default=1)
+    dial = tunnel_ports(provider)
+    expose = {BOX_OWN: BOX_OWN, BOX_HEALTH: BOX_HEALTH}
+    return {f"{WORKER_ETC}/action.env": worker.action_env(f"{BOX_ROOT}/work", provider.get("sandbox", []),
+                                                          server_dir(), "all", slots, marks=True),
+            f"{WORKER_ETC}/relays.json": worker.relays(SOCK, dial, expose, server_dir()),
+            HOST_RELAYS: worker.relays(SOCK, dial, expose)}
+
 
 #: THE BOX-SIDE IDLE GUARD's unit: from every boot, whatever this machine does (`boxes.IDLE_GUARD`)
 _IDLE_UNIT = """[Unit]
@@ -239,15 +264,30 @@ WantedBy=multi-user.target
 """
 
 _WORKER_UNIT = """[Unit]
-Description=fsla box: NativeLink's worker, dialing the router through the front door's tunnel
-After=docker.service network-online.target
+Description=fsla box: the worker's container (NativeLink's worker of the one image), dialing the router through its relays
+After=@AFTER@ network-online.target fsla-box-relay.service
 ConditionPathExists=@CONFIG@
 
 [Service]
-ExecStart=/usr/local/bin/nativelink @CONFIG@
+ExecStartPre=-@STOP@
+ExecStart=/bin/bash -c 'exec @RUN@'
+ExecStop=@STOP@
 Restart=always
 RestartSec=3
-Environment=RUST_LOG=info NO_COLOR=1
+
+[Install]
+WantedBy=multi-user.target
+"""
+#: the box's end of the worker container's relays (fsla_devtools.graph.worker_program `host`): the tunnels' ports and the
+#: worker's own store and health, through the sockets in the box's root
+_RELAY_UNIT = """[Unit]
+Description=fsla box: the worker container's relays to the tunnels (its only way out)
+ConditionPathExists=@RELAYS@
+
+[Service]
+ExecStart=/usr/bin/python3 -I @LAYER@/bin/fsla-worker host @RELAYS@
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
@@ -271,7 +311,7 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 """
-#: the worker's user: the worker's unit names none, so root
+#: the worker's user: the image names none, so root (an executor never overrides the image's user)
 WORKER_USER = "root"
 #: the guard a box of an earlier recipe held at boot (the clock locked at its maximum), removed and its clock reset
 _OLD_CLOCK = ("systemctl disable --now fsla-box-clock.service 2>/dev/null || true\n"
@@ -284,11 +324,15 @@ NATIVELINK_MARK = "/etc/fsla-box/nativelink-release"
 
 
 def prepare_script(grants: set[str]) -> str:
-    """The prepared image's recipe, run as root on a box (idempotent): Docker and the NVIDIA runtime where the image
-    lacks them, the pinned devbox_base, the pinned NativeLink, the action's entrypoint, the worker's unit, and the
-    guards the platforms grant."""
-    base = pinned.read_pin("devbox_base")
-    image = f"{base['image']}@{base['digest']}"
+    """The prepared image's recipe, run as root on a box (idempotent): the container runtime and its GPU support where
+    the image lacks them, the pinned devbox_base, the pinned NativeLink, the worker image (the base and the worker layer,
+    fsla_devtools.graph.worker), the worker's and its relays' units, and the guards the platforms grant."""
+    from fsla_devtools.graph import container, worker
+
+    #: a box's runtime is the default one (a provider's machine is its own; this machine's config names its own)
+    runtime = container.runtime(container.DEFAULT)
+    image = worker.base_image()
+    tag = worker.image_tag()
     nl = pinned.read_pin("nativelink")
 
     def heredoc(path: str, text: str, mode: str = "0644") -> str:
@@ -328,24 +372,10 @@ def prepare_script(grants: set[str]) -> str:
         "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive\n"
         "step() { echo \"== $1 ($(date -u +%T))\"; }\n"
         f"mkdir -p {BOX_ROOT}/cas {BOX_ROOT}/tmp-cas {BOX_ROOT}/work /etc/fsla-box\n"
-        "step docker\n"
-        "if ! command -v docker >/dev/null; then apt-get update -qq && apt-get install -y -qq docker.io >/dev/null; "
-        "systemctl enable --now docker; fi\n"
-        "if ! docker info 2>/dev/null | grep -qi nvidia; then\n"
-        "  if ! command -v nvidia-ctk >/dev/null; then\n"
-        "    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o "
-        "/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg\n"
-        "    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed "
-        "'s#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' > "
-        "/etc/apt/sources.list.d/nvidia-container-toolkit.list\n"
-        "    apt-get update -qq && apt-get install -y -qq nvidia-container-toolkit >/dev/null\n"
-        "  fi\n"
-        "  nvidia-ctk runtime configure --runtime=docker >/dev/null && systemctl restart docker\n"
-        "fi\n"
-        "docker --version\n"
+        f"step {runtime.name}\n"
+        + runtime.install_shell() +
         "step image\n"
-        f"docker pull -q {image}\n"
-        f"echo {image} > /etc/fsla-box/action-image\n"
+        f"{runtime.pull_shell(image)}\n"
         "step nativelink\n"
         #: the release installed is named by its archive's digest: every fork release says the same `--version` (live,
         #: 2026-11-29: a box's image held fsla.1 under a pin of fsla.5, and a version check never replaced it)
@@ -360,6 +390,12 @@ def prepare_script(grants: set[str]) -> str:
         f"  echo {nl['asset_sha256']} > {NATIVELINK_MARK}\n"
         "fi\n"
         "/usr/local/bin/nativelink --version\n"
+        "step worker-image\n"
+        "command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq python3-minimal >/dev/null)\n"
+        + worker.layer_shell(LAYER_DIR)
+        + f"{runtime.has_image_shell(tag)} || {runtime.build_shell(image, LAYER_DIR, worker.LAYER, tag)}\n"
+        f"echo {tag} > {WORKER_IMAGE_FILE}\n"
+        f"mkdir -p {WORKER_ETC} {SOCK}\n"
         "step profiles\n"
         + heredoc(box_sandbox.BOX_SECCOMP, box_sandbox.seccomp_text())
         #: docker's masks move into the AppArmor profile only where it is loaded; a host without AppArmor keeps them
@@ -377,21 +413,21 @@ def prepare_script(grants: set[str]) -> str:
         f"cat {box_sandbox.BOX_OPTS}\n"
         "step units\n"
         + heredoc(boxes.DEADLINE_BIN, boxes.deadline_script(), "0755")
-        + heredoc("/usr/local/bin/fsla-box-action", _ACTION.replace("@MARKS@", boxes.ACTION_MARKS).replace(
-            "@STEP@", boxes.STEP_TIMEOUT + boxes.box_end() + boxes.QUIET_HOLD + boxes.step_run(
-                _DOCKER, boxes.QUIET_LOCK.replace("@AGENT@", str(agent.INSTALLED)))).replace(
-            "@ROOT@", BOX_ROOT).replace("@AGENT@", server_dir()).replace(
-            "@SECURITY@", f"$(cat {box_sandbox.BOX_OPTS})"), "0755")
-        + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG))
+        + "rm -f /usr/local/bin/fsla-box-action /etc/fsla-box/action-image\n"
+        + heredoc("/etc/systemd/system/fsla-box-worker.service", _WORKER_UNIT.replace("@CONFIG@", BOX_CONFIG).replace(
+            "@AFTER@", runtime.unit_after()).replace("@STOP@", runtime.stop_shell(WORKER_CONTAINER)).replace(
+            "@RUN@", runtime.run_shell(worker_spec()).replace("'@IMAGE@'", "@IMAGE@").replace(
+                "@IMAGE@", f"$(cat {WORKER_IMAGE_FILE})")))
+        + heredoc("/etc/systemd/system/fsla-box-relay.service", _RELAY_UNIT.replace("@RELAYS@", HOST_RELAYS).replace(
+            "@LAYER@", LAYER_DIR))
         + heredoc("/usr/local/bin/fsla-box-idle", boxes.idle_guard(BOX_ROOT, "systemctl poweroff"), "0755")
         + heredoc("/etc/systemd/system/fsla-box-idle.service", _IDLE_UNIT)
-        + "systemctl daemon-reload; systemctl enable fsla-box-worker.service fsla-box-idle.service\n"
+        + "systemctl daemon-reload; systemctl enable fsla-box-relay.service fsla-box-worker.service fsla-box-idle.service\n"
         #: the guard runs from now on a box prepared while it runs, not only from its next boot
         + "systemctl restart fsla-box-idle.service\n"
         + clock + counters
         + "step check\n"
-        f"docker run --rm --gpus all --network none {image} bash -c 'nvidia-smi --query-gpu=name,driver_version "
-        "--format=csv,noheader'\n"
+        f"{runtime.check_shell(tag, 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader')}\n"
         "echo prepared\n")
     return body + f"echo {recipe_digest(body)} > {RECIPE_MARK}\n"
 
@@ -423,7 +459,7 @@ def _kinds() -> list[str]:
     """The kinds of the router's provider entries, in their order (none off the router)."""
     from fsla_devtools.graph import router
 
-    routing = router.settings() if config.machine("host.remote") == "router" else None
+    routing = router.settings()
     return [router.kind_of(e) for e in routing["executors"] if router.kind_of(e) in router.PROVIDERS] if routing else []
 
 
@@ -651,9 +687,18 @@ def _worker_up(settings: dict, address: str, entry: dict, provider: object | Non
     """The worker's config on the box and the worker restarted on it; a config holding the providers' key
     (`router.direct`) goes to the box's memory, never its disk (`BOX_MEMORY_CONFIG`, `KEY_PLACE`)."""
     from fsla_devtools.graph import router
+    from fsla_devtools.graph import worker as one
 
     text = json.dumps(worker_config(entry, getattr(provider, "volume", None)), indent=1)
+    #: the worker's settings beside its config (no key in them): the container's and its relays' on a box, the
+    #: entrypoint's alone in a sandbox that is the container (Modal's)
+    files = worker_files(entry)
+    if hasattr(provider, "setup"):
+        files = {f"{one.ETC}/action.env": files[f"{WORKER_ETC}/action.env"]}
+    written = "".join(f"mkdir -p {Path(path).parent} && cat > {path} <<'FSLA_WORKER_EOF'\n{body}FSLA_WORKER_EOF\n"
+                      for path, body in files.items())
     restart = f"touch {STARTED} && {_commands(provider)['restart']}"
+    restart = f"{{ {written}}} && {restart}"
     if not router._PLACEHOLDER.search(text):
         command, stdin = f"mkdir -p /etc/fsla-box /run/fsla-box && cat > {BOX_CONFIG} && {restart}", text
     elif getattr(provider, "key_env", None):
@@ -1065,7 +1110,9 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             done = ssh(settings, box.address, "bash -s", 120, stdin=provider.setup(BOX_ROOT, hold))
             if done.returncode:
                 raise SystemExit(f"gpu: the box's setup failed (exit {done.returncode}): {done.stderr[-600:]}")
-        prepared = ("test -x /usr/local/bin/fsla-box-action" if hasattr(provider, "setup") else
+        from fsla_devtools.graph import worker as one
+
+        prepared = (f"test -x {one.LAYER}/bin/fsla-action" if hasattr(provider, "setup") else
                     f"test \"$(cat {RECIPE_MARK} 2>/dev/null)\" = {recipe_digest_of(grants_of(names))}")
         if ssh(settings, box.address, prepared, 60).returncode:
             if state.get("start") and state.get("cold") is None:

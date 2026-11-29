@@ -57,23 +57,17 @@ import time
 from pathlib import Path
 
 from fsla_devtools.graph.boxes import (
-    ACTION_MARKS,
     DEADLINE_BIN,
     HOLD_FILE,
-    QUIET_HOLD,
-    QUIET_LOCK,
-    STEP_TIMEOUT,
     Billed,
     Box,
     Price,
     Setting,
     Status,
     arm_watchdog,
-    box_end,
     box_name,
     deadline_script,
     idle_guard,
-    step_run,
 )
 
 SETTINGS = {
@@ -148,11 +142,9 @@ def _script(path: str, text: str) -> str:
     return f"cat > {path} <<'FSLA_EOF'\n{text.strip()}\nFSLA_EOF\nchmod 0755 {path}\n"
 
 
-_ACTION = """#!/bin/bash
-# AN ACTION IN THE MODAL SANDBOX (NativeLink's entrypoint, fsla_devtools.graph.box_modal): the sandbox is the pinned
-# devbox_base with the GPU, its outbound network cut; NativeLink hands the action its directory and environment; the
-# step holds the sandbox's host agent's quiet lock (exclusive for a quiet host's step)
-""" + ACTION_MARKS + STEP_TIMEOUT + box_end() + QUIET_HOLD + step_run('"$@"', QUIET_LOCK.replace("@AGENT@", "@AGENT_BIN@"))
+#: AN ACTION IN THE SANDBOX is the one entrypoint every worker runs (fsla_devtools.graph.worker: its layer written in at
+#: setup, `layer_script`), its sandbox `filesystem` (linux-sandbox's own network namespace mounts a sysfs gVisor refuses:
+#: T52's check), its card's GPU lock and the quiet lock the sandbox's host agent's
 #: THE SANDBOX'S HOST AGENT (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds): the
 #: agent's own file (fsla_devtools.agent.server: the standard library alone) as root, its clock backend none (a Modal
 #: sandbox withholds `gpu_clock_lock`), started detached at setup and serving until the sandbox ends
@@ -186,7 +178,8 @@ if sys.argv[3] in text and not key:
 sys.stdout.write(text.replace(json.dumps(sys.argv[3]), json.dumps(key)))' @KEY_ENV@ /etc/fsla-box/worker.json \
       @KEY_PLACE@ /proc/1/environ > @CONFIG@) || exit 9
     # detached, no stream of the caller's held (else the caller's ssh waits on them)
-    RUST_LOG=info NO_COLOR=1 setsid nohup /opt/fsla-box/nativelink @CONFIG@ >> @LOG@ 2>&1 < /dev/null &
+    RUST_LOG=info NO_COLOR=1 setsid nohup @LAYER@/bin/fsla-worker run --nativelink /opt/fsla-box/nativelink @CONFIG@ \
+      >> @LOG@ 2>&1 < /dev/null &
     if ! pgrep -f '^/bin/bash /usr/local/bin/fsla-box-idle' >/dev/null; then
       setsid nohup /usr/local/bin/fsla-box-idle >> @LOG@ 2>&1 < /dev/null &
     fi
@@ -286,12 +279,14 @@ KEY_ENV = "FSLA_BUILDBUDDY_PROVIDERS_KEY"
 CONFIG = "/dev/shm/fsla-box/worker.json"
 
 
-def _fill(text: str, settings: dict, root: str, mount: str, worker: str) -> str:
-    from fsla_devtools.graph import gpu
+def _fill(text: str, settings: dict, root: str, mount: str, worker_bin: str) -> str:
+    from fsla_devtools.graph import gpu, worker
 
-    return (text.replace("@ROOT@", root).replace("@MOUNT@", mount).replace("@LOG@", LOG).replace("@WORKER@", worker)
+    worker_path = worker_bin
+    return (text.replace("@ROOT@", root).replace("@MOUNT@", mount).replace("@LOG@", LOG).replace("@WORKER@", worker_path)
             .replace("@KEY_ENV@", KEY_ENV).replace("@CONFIG@", CONFIG).replace("@KEY_PLACE@", gpu.KEY_PLACE)
-            .replace("@CAP@", str(settings["cache_max_gb"])).replace("@AGENT_BIN@", AGENT_BIN))
+            .replace("@CAP@", str(settings["cache_max_gb"])).replace("@AGENT_BIN@", AGENT_BIN)
+            .replace("@LAYER@", worker.LAYER))
 
 
 def end_script(settings: dict, root: str, mount: str = MOUNT, worker: str = f"{BIN}/fsla-box-worker") -> str:
@@ -311,21 +306,36 @@ def setup_script(settings: dict, root: str) -> str:
             + _script(AGENT_BIN, agent.SERVER.read_text())
             + _fill(_AGENT_START, settings, root, MOUNT, worker)
             + _script(DEADLINE_BIN, deadline_script())
-            + _script(f"{BIN}/fsla-box-action", _fill(_ACTION, settings, root, MOUNT, worker))
+            + layer_script()
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
             + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))
             + _script(f"{BIN}/fsla-box-end", end_script(settings, root))
             + "echo set-up\n")
 
 
-def image_spec() -> dict:
-    """The thin image by its pins: devbox_base's digest and NativeLink's release."""
-    from fsla_devtools import pinned
+def layer_script() -> str:
+    """THE WORKER LAYER in the sandbox (fsla_devtools.graph.worker), written at setup: every file of it but the pinned
+    releases, which the image holds (`image_spec`), each linked into the layer's folder."""
+    from fsla_devtools.graph import worker
 
-    base, nl = pinned.read_pin("devbox_base"), pinned.read_pin("nativelink")
+    out = f"mkdir -p {worker.LAYER}/bin\nln -sfn /opt/fsla-box/nativelink {worker.LAYER}/bin/nativelink\n"
+    for name, (data, _mode) in sorted(worker.layer_files(releases=False).items()):
+        out += _script(f"{worker.LAYER}/{name}", data.decode())
+    return out
+
+
+def image_spec() -> dict:
+    """The thin image by its pins: devbox_base's digest, NativeLink's release and Bazel's linux-sandbox (the worker
+    layer's releases: fsla_devtools.graph.worker)."""
+    from fsla_devtools import pinned
+    from fsla_devtools.graph import worker
+
+    base, nl, ls = pinned.read_pin("devbox_base"), pinned.read_pin("nativelink"), pinned.read_pin("linux_sandbox")
     return {"devbox_base": f"{base['image']}@{base['digest']}",
             "nativelink": {"url": nl["release_url"], "sha256": nl["asset_sha256"], "root": nl["archive_root"],
-                           "binary": nl["binary_path"]}}
+                           "binary": nl["binary_path"]},
+            "linux_sandbox": {"url": ls["release_url"], "sha256": ls["asset_sha256"], "member": ls["member"],
+                              "member_sha256": ls["member_sha256"], "to": f"{worker.LAYER}/bin/linux-sandbox"}}
 
 
 class Modal:

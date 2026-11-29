@@ -254,17 +254,12 @@ if __name__ == "__main__":
 
 
 class OwnPinsConfig(unittest.TestCase):
-    def test_a_commit_s_build_reads_the_config_its_pins_read_and_a_checkout_s_the_machine_s(self):
-        bundle._CONFIGS.clear()
+    def test_a_commit_s_build_reads_the_machine_config_its_pins_must_read(self):
+        #: amendment 5: no view of the machine config for an old pin; a commit by its own pins reads the machine's
         with mock.patch.object(bundle.shutil, "which", return_value="/bazel"), \
                 mock.patch.object(bundle.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as run, \
-                mock.patch("fsla_devtools.graph.router.config_for", return_value=Path("/view")) as chosen, \
                 mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(bundle.CONFIG_POINTER, None)
             bundle._bazel(Path("/c"), "build", own_pins=True)
-            bundle._bazel(Path("/c"), "info", own_pins=True)
-            self.assertEqual([c.kwargs["env"][bundle.CONFIG_POINTER] for c in run.call_args_list], ["/view", "/view"])
-            self.assertEqual(chosen.call_count, 1)
-            bundle._bazel(Path("/d"), "build", own_pins=False)
             self.assertNotIn(bundle.CONFIG_POINTER, run.call_args.kwargs["env"])
-        bundle._CONFIGS.clear()
+            self.assertEqual(run.call_args.kwargs["env"][bundle.OWN_PINS], "1")

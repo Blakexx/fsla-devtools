@@ -4,7 +4,7 @@ through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
 `host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the
-bytes, and the remote executor `host.remote_executor` names with its jobs and platform (`remote`), as an rc file
+bytes, and the router's endpoint as the remote cache and executor with its jobs and platform (`remote`), as an rc file
 read after the workspace's), and, where
 the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this front door runs from as that
 module's override (a second rc file, the workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
@@ -23,14 +23,11 @@ lock order (the GPU first) exists to prevent.
 It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
 depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
 platforms (`host.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
-device test routed by its needs runs on the first platform that has them and a machine with none skips it; and what its
-hermetic sandbox mounts of the host (the host agent's directory, and on a machine with a device the driver: each a
-declared `host:` mount, `platforms.sandbox_lines`).
+device test routed by its needs runs on the first platform that has them and a machine with none skips it.
 
-It makes THE SHELL LAYER (`fsla_devtools.shell_layer`) before a build, test or run: every set the workspace's
-`.bazelrc` mounts into its hermetic sandbox -- the pinned dev box base's shell, coreutils and the libraries they load, at
-the fixed path `/var/tmp/fsla-shell/<key>` -- composed in the build cache's `shell/` once per machine and linked there (a
-stat when it is); and it puts the rc's mount set into every action's cache key (`sandbox_key`).
+Every action runs on the router's workers (Blake, 2026-11-29: one development path): the desk's own, in the one image's
+containers, and the providers' (fsla_devtools.graph.worker); the machine rc's spawn strategy is the remote one, and an
+action a target is tagged out of the router for (an allowlist's `opt_outs`, named with why) runs here, unsandboxed.
 
 It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refused before Bazel starts while a watched
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
@@ -38,7 +35,7 @@ the cap, the census, a removal that takes the output base with it), which starts
 command first trims the repository cache's downloads unused for `host.downloads_max_age_days`, at most once a day
 (`disk.downloads`); a build first caps the repo contents cache at `host.repo_contents_max_gb` (`disk.contents`).
 
-It runs THE ROUTER (`fsla_devtools.graph.router`) under `host.remote` "router": before a command that may reach a remote,
+It runs THE ROUTER (`fsla_devtools.graph.router`), the one build path: before a command that may reach a remote,
 NativeLink on this machine, started from the pinned release and configured from `host.router` where it is not running,
 is the command's `--remote_cache` and, where it forwards to an executor, its `--remote_executor`; `bazel --router
 status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
@@ -49,7 +46,7 @@ serves every lock): started on demand where none answers, as the user where no s
 connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
 commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
-It records THE WORKSPACE'S PINNED ARCHIVES under `host.remote` "router" (`fsla_devtools.graph.warmup.record`): the
+It records THE WORKSPACE'S PINNED ARCHIVES (`fsla_devtools.graph.warmup.record`): the
 archives its locks and pins name, by URL and digest, in the build cache's `warm/` when its locks change, which a
 provider's start fetches and unpacks on the provider itself (its warm-up).
 
@@ -77,7 +74,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fsla_devtools import agent, config, pinned, shell_layer
+from fsla_devtools import agent, config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router, warmup
 from fsla_devtools.locks import host
@@ -111,11 +108,6 @@ def bundles() -> Path:
     return Path(config.machine("host.build_cache")) / "bundles"
 
 
-def shell_store() -> Path:
-    """The shell layers, unpacked by digest (fsla_devtools.shell_layer), each linked at its fixed path."""
-    return Path(config.machine("host.build_cache")) / "shell"
-
-
 #: the commands that read no repository, so no bundle is built before them
 NO_BUNDLES = (None, "shutdown", "clean", "version", "help", "info", "license")
 #: the commands that reach no remote, so the router is not started for them
@@ -133,22 +125,23 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
-#: BUILD WITHOUT THE BYTES, under any remote (the user's own rc's cache, `host.remote_executor`): a build downloads the
+#: BUILD WITHOUT THE BYTES, under the router: a build downloads the
 #: outputs of the targets it was asked for and what a local action or test reads, never the intermediates, so an output
 #: base holds what the checkout runs; an output the cache evicted mid-build is rebuilt, the build retried. Bazel 9's
 #: defaults, written here so a user rc read before this one cannot widen them; without a remote they change nothing
 REMOTE_ALWAYS = ("--remote_download_outputs=toplevel", "--experimental_remote_cache_eviction_retries=5")
 #: THE BUILD WITHOUT RUNFILE LINKS: `bazel build` writes each target's runfiles manifest and no tree of links in `bazel-bin`
 NO_RUNFILE_LINKS = "--nobuild_runfile_links"
-#: THE SPAWN STRATEGIES under an executor: remote first, then the workspace's own (its rc's hermetic sandbox, and local for
-#: an action tagged out of it); an action tagged `local`, `no-remote` or `no-remote-exec` skips the executor
-REMOTE_STRATEGY = "--spawn_strategy=remote,linux-sandbox,local"
+#: THE SPAWN STRATEGIES under the router: its workers, and here only an action tagged `local`, `no-remote` or
+#: `no-remote-exec` (an allowlist's `opt_outs`, each named with why: fsla_devtools.hermetic); no plain sandbox
+REMOTE_STRATEGY = "--spawn_strategy=remote,local"
 
 
 def remote() -> list[str]:
-    """The machine rc's remote lines: build without the bytes always; under the router its endpoint as the cache
-    (`fsla_devtools.graph.router`); the executor, its jobs and its platform where there is one (the router's, or the
-    direct `host.remote_executor`); and the credential helper for each host the dev config gives a key for
+    """The machine rc's remote lines: build without the bytes always; the router's endpoint as the cache
+    (`fsla_devtools.graph.router`); the executor, its jobs and its platform where it serves one (its desk's workers or
+    its executors: `router.executor`, its platform `router.host_properties`); and the credential helper for each host
+    the dev config gives a key for
     (`fsla_devtools.graph.credentials`)."""
     lines = [f"common {flag}" for flag in REMOTE_ALWAYS] + router.rc_lines()
     executor = router.executor()
@@ -156,7 +149,7 @@ def remote() -> list[str]:
         lines += [f"build {shlex.quote('--remote_executor=' + executor)}",
                   f"build --jobs={config.machine('host.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
         lines += [f"build {shlex.quote(f'--remote_default_exec_properties={key}={value}')}"
-                  for key, value in sorted((config.machine("host.remote_exec_properties") or {}).items())]
+                  for key, value in sorted(router.host_properties().items())]
     return lines + credentials.rc_lines()
 
 
@@ -238,27 +231,12 @@ OWN_PINS = "FSLA_GRAPH_OWN_PINS"
 STATUS = CHECKOUT / "bazel" / "status.sh"
 
 
-#: the execution property that carries the sandbox's mount set into every action's key (`sandbox_key`)
-SANDBOX_PROPERTY = "fsla-sandbox"
-
-
-def sandbox_key(workspace: Path) -> str:
-    """THE MOUNT SET IN EVERY ACTION'S CACHE KEY: `--remote_default_exec_properties=fsla-sandbox=<digest>`, the digest of
-    the workspace's rc's mount pairs (`shell_layer.mount_set`), so a change to what a sandbox sees misses every result
-    made under the old set. An execution property is in the key of every action, a Starlark action without the default
-    shell environment and a tool built for the exec configuration too (an `--action_env` reaches only the actions that
-    take the default environment, a `--platform_suffix` no exec tool); empty for an rc that mounts nothing."""
-    rc = workspace / ".bazelrc"
-    digest = shell_layer.mount_set(rc.read_text()) if rc.is_file() else None
-    return f"build --remote_default_exec_properties={SANDBOX_PROPERTY}={digest}\n" if digest else ""
-
-
 def workspace_rc(workspace: Path) -> Path | None:
     """The workspace's own settings, where it depends on this module: the build's stamp, this checkout's `bazel/status.sh`
     as its `--workspace_status_command` (the one stamp script of every repository), and, where the build is not one by the
     workspace's own pins (`OWN_PINS`), this checkout as the override of its `fsla_devtools` pin and the machine's
     execution platforms (`fsla_devtools.graph.platforms`, whose `//platforms` an older pin lacks) -- which this module's
-    own workspace takes too; and every workspace's sandbox mount set in every action's key (`sandbox_key`)."""
+    own workspace takes too."""
     depends, own_pins = depends_on_module(workspace), os.environ.get(OWN_PINS)
     if not depends and not is_module(workspace):
         return None
@@ -266,7 +244,6 @@ def workspace_rc(workspace: Path) -> Path | None:
     return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
         f"# written by fsla_devtools.graph.front_door for {workspace.name}: the fsla-devtools checkout it ran from\n"
         + (f"build --workspace_status_command={STATUS}\n" if depends else "")
-        + sandbox_key(workspace)
         + ("" if own_pins or not depends else f"common --override_module={MODULE}={CHECKOUT}\n")
         + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
 
@@ -428,18 +405,17 @@ def main(argv: list[str], workspace: Path) -> int:
         worktrees.sweep(workspace)
         floor.hold(command, workspace)
         contents.trim_if_due()
-        #: THE SHELL LAYER before the build: every one the workspace's rc mounts into its sandbox exists at its fixed path
-        shell_layer.ensure_named(workspace / ".bazelrc", shell_store(), _cache() / "repository")
     dev_config_link(workspace)
     #: THE HOST AGENT before the rc, on every machine: the build phase's quiet lock is its, this machine's platform's
-    #: clock grant is its offer, its sandbox mounts its directory, and the connection kept through the command (inherited
+    #: clock grant is its offer, every worker's container mounts its directory, and the connection kept through the
+    #: command (inherited
     #: by the Bazel it execs) keeps it from idling out under a build whose tests will ask it for their locks
     agent.keep()
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
         #: by its own workspace's front door before this command starts its server
         bundle.first(workspace, rest, bundles(), config.machine("host.bundles_max_gb"))
-    if command not in ROUTERLESS and router.mode() == "router":
+    if command not in ROUTERLESS:
         #: THE ROUTER before the server: NativeLink running on this config, this use touched (its idle rule)
         router.ensure()
         #: THE WORKSPACE'S PINNED ARCHIVES for a provider's warm-up (fsla_devtools.graph.warmup): recorded when its locks

@@ -1,6 +1,6 @@
 {
     "name": "devbox_base",
-    "role": "the hermetic sandbox's shell layer (fsla_devtools.shell_layer): every sandboxed action's /bin and /usr -- the shell, coreutils, the dynamic loader and the C library -- are this image's, unpacked by its digest, never the machine's; the same image as fsla's dev box base (its MODULE.bazel `devbox_base`), so a local action and a remote one on it run on one shell and one glibc (2.35, above the pinned host toolchain's 2.28 floor)",
+    "role": "the action environment: the image every worker runs its actions in (fsla_devtools.graph.worker: the desk's workers' and a box's containers, Modal's sandbox) and BuildBuddy runs a CPU action in (host.remote_exec_properties' container-image), by its digest, so a result is one cache entry wherever it ran; the worker image is it with the worker layer in its own folder, never in an action's key. A linux-sandbox `filesystem` action sees its /bin, /usr and libraries (glibc 2.35, above the pinned host toolchain's 2.28 floor); the same image as fsla's `devbox_base`",
     "upstream": "https://hub.docker.com/_/buildpack-deps",
     "version": "jammy",
     "image": "index.docker.io/library/buildpack-deps",

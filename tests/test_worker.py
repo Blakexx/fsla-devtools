@@ -1,0 +1,207 @@
+"""The one worker (fsla_devtools.graph.worker, worker_program): every action's entrypoint runs its command in its own
+directory with a fresh HOME and TMPDIR, in a process group killed whole at its end, its exit code the action's, under the
+host agent's locks -- a GPU worker's card lock exclusive where its platform asks the card to itself, shared else -- and
+inside linux-sandbox with exactly its provider's features; the worker's relays carry a connection through a socket
+folder both ways; the layer's identity is its pins' and its files'. Run here with a fake agent and no linux-sandbox."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from fsla_devtools.graph import worker, worker_program
+
+#: a host agent's `hold` that records its arguments and runs the command after `--`
+FAKE_AGENT = """#!/bin/bash
+echo "$*" >> "$(dirname "$0")/../held.log"
+while [ "$1" != -- ]; do shift; done; shift
+exec "$@"
+"""
+#: a linux-sandbox that records its arguments and runs the command after `--`
+FAKE_SANDBOX = """#!/bin/bash
+echo "$*" >> "$(dirname "$0")/../sandboxed.log"
+while [ "$1" != -- ]; do shift; done; shift
+exec "$@"
+"""
+
+
+class Action(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.layer, self.etc, self.work = self.root / "layer", self.root / "etc", self.root / "work"
+        files = {**worker.layer_files(releases=False), "bin/fsla-host-agent": (FAKE_AGENT.encode(), 0o755),
+                 "bin/linux-sandbox": (FAKE_SANDBOX.encode(), 0o755)}
+        files = {n: (d.replace(worker.LAYER.encode(), str(self.layer).encode()).replace(
+            worker.ETC.encode(), str(self.etc).encode()), m) for n, (d, m) in files.items()}
+        worker.write_layer(self.layer, files)
+        self.etc.mkdir()
+        self.action = self.work / "op-1" / "work"
+        self.action.mkdir(parents=True)
+
+    def run_action(self, command: list[str], sandbox: list[str], gpu: str | None = None, **env) -> subprocess.CompletedProcess:
+        (self.etc / "action.env").write_text(worker.action_env(str(self.work), sandbox, "/agent", gpu, 2))
+        clean = {"PATH": os.environ["PATH"], **env}
+        return subprocess.run([str(self.layer / "bin" / "fsla-action"), *command], cwd=self.action, env=clean,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_an_action_runs_in_its_directory_with_its_own_home_and_tmpdir_and_its_exit_code(self):
+        done = self.run_action(["bash", "-c", 'echo "$HOME $TMPDIR" > out; echo "$FSLA_QUIET_HELD" > quiet; exit 3'], [])
+        self.assertEqual(done.returncode, 3, done.stderr)
+        root = self.work / "op-1"
+        self.assertEqual((self.action / "out").read_text().split(), [str(root / "home"), str(root / "tmp")])
+        #: a tool's own quiet lock inside the step is its own holder of the agent's (shared beside the step's)
+        self.assertEqual((self.action / "quiet").read_text(), "\n")
+        self.assertTrue((root / "home").is_dir() and (root / "tmp").is_dir())
+        held = (self.layer / "held.log").read_text()
+        self.assertIn("hold --dir /agent --quiet shared --", held)
+        self.assertNotIn("--gpu", held)
+        outside = subprocess.run([str(self.layer / "bin" / "fsla-action"), "true"], cwd=self.root,
+                                 capture_output=True, text=True)
+        self.assertEqual(outside.returncode, 125)
+
+    def test_its_process_group_is_killed_at_its_end(self):
+        pidfile = self.action / "child.pid"
+        done = self.run_action(["bash", "-c", f"sleep 300 & echo $! > {pidfile}; exit 0"], [])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"the action's background child {pid} outlived it")
+
+    def test_a_gpu_worker_s_step_holds_its_card_exclusive_where_asked_and_says_the_lock_is_held(self):
+        card = "GPU-1234"
+        done = self.run_action(["bash", "-c", 'echo "$CUDA_VISIBLE_DEVICES $FSLA_GPU_LOCK_HELD" > out'], [], card)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.action / "out").read_text().split(), [card, "step"])
+        self.run_action(["true"], [], card, FSLA_GPU_EXCLUSIVE="granted")
+        self.run_action(["true"], [], card, FSLA_GPU_SLOTS="2")
+        held = (self.layer / "held.log").read_text().splitlines()
+        self.assertEqual([line.split("--gpu ")[1].split()[0] for line in held], ["shared", "exclusive", "exclusive"])
+        self.assertTrue(all(f"--card {card}" in line for line in held))
+        #: "all": the box's and Modal's whole machine, no card named
+        self.run_action(["true"], [], "all")
+        self.assertNotIn("--card", (self.layer / "held.log").read_text().splitlines()[-1])
+
+    def test_the_sandbox_runs_with_exactly_its_provider_s_features(self):
+        log = self.layer / "sandboxed.log"
+        self.run_action(["true"], [])
+        self.assertFalse(log.exists())
+        self.run_action(["true"], ["filesystem", "network"])
+        both = log.read_text().splitlines()[-1]
+        root = self.work / "op-1"
+        self.assertIn(f"-h {root} -W {self.action} -w {self.action} -w {root}/tmp -w {root}/home -H", both)
+        self.assertIn("-M /usr -m /usr", both)
+        self.assertIn("-M /etc/passwd -m /etc/passwd", both)
+        #: the host agent through the worker's door where it has one, else its own directory
+        door = self.root / "door"
+        door.mkdir()
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(str(door / "agent.sock"))
+        agent_dir = self.root / "agentdir"
+        agent_dir.mkdir()
+        (self.etc / "action.env").write_text(worker.action_env(str(self.work), ["filesystem"], str(agent_dir)).replace(
+            worker.AGENT_DOOR, str(door)))
+        subprocess.run([str(self.layer / "bin" / "fsla-action"), "true"], cwd=self.action, check=True,
+                       env={"PATH": os.environ["PATH"]})
+        self.assertIn(f"-M {door} -m {agent_dir}", log.read_text().splitlines()[-1])
+        s.close()
+        self.assertTrue(both.endswith("-N -- true"), both)
+        self.run_action(["true"], ["filesystem"])
+        self.assertNotIn(" -N", log.read_text().splitlines()[-1])
+        self.run_action(["true"], ["network"])
+        self.assertEqual(log.read_text().splitlines()[-1], f"-W {self.action} -N -- true")
+
+
+class Relays(unittest.TestCase):
+    def test_a_connection_crosses_the_socket_folder_both_ways(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+
+        def echo_server() -> int:
+            s = socket.socket()
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+
+            def serve():
+                c, _ = s.accept()
+                c.sendall(c.recv(100).upper())
+                c.close()
+            threading.Thread(target=serve, daemon=True).start()
+            return s.getsockname()[1]
+
+        def free() -> int:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return s.getsockname()[1]
+
+        #: one process holds both ends here: the dial relay's container side listens on a port of its own name
+        target = echo_server()
+        spec = {"sock": str(root), "dial": [target], "expose": {}}
+        host = subprocess.Popen([sys.executable, "-I", worker_program.__file__, "host",
+                                 str(self.write(root, "host.json", spec))])
+        self.addCleanup(host.kill)
+        for _ in range(50):
+            if (root / f"dial-{target}.sock").exists():
+                break
+            time.sleep(0.1)
+        c = socket.socket(socket.AF_UNIX)
+        c.connect(str(root / f"dial-{target}.sock"))
+        c.sendall(b"ping")
+        self.assertEqual(c.recv(100), b"PING")
+        #: an exposed port: the machine's port reaches the socket the container listens on
+        inside, outside = echo_server(), free()
+        spec = {"sock": str(root / "x"), "dial": [], "expose": {str(inside): outside}}
+        (root / "x").mkdir()
+        worker_program.relays(spec, "run")
+        exposed = subprocess.Popen([sys.executable, "-I", worker_program.__file__, "host",
+                                    str(self.write(root, "exposed.json", spec))])
+        self.addCleanup(exposed.kill)
+        for _ in range(50):
+            try:
+                d = socket.create_connection(("127.0.0.1", outside))
+                break
+            except OSError:
+                time.sleep(0.1)
+        d.sendall(b"pong")
+        self.assertEqual(d.recv(100), b"PONG")
+
+    def write(self, root: Path, name: str, spec: dict) -> Path:
+        path = root / name
+        path.write_text(json.dumps(spec))
+        return path
+
+
+class Layer(unittest.TestCase):
+    def test_its_identity_is_its_pins_and_its_files_whatever_is_installed(self):
+        files = worker.layer_files(releases=False)
+        self.assertEqual(worker.layer_digest(files), worker.layer_digest())
+        self.assertNotIn("bin/nativelink", files)
+        changed = {**files, "bin/fsla-action": (b"other", 0o755)}
+        self.assertNotEqual(worker.layer_digest(changed), worker.layer_digest(files))
+        self.assertTrue(worker.image_tag().startswith("fsla-worker:"))
+
+    def test_the_sandbox_value_is_a_list_of_its_features(self):
+        self.assertIsNone(worker.invalid_sandbox(["filesystem", "network"]))
+        self.assertIsNone(worker.invalid_sandbox([]))
+        for bad in (["pid"], "filesystem", ["network", "network"], True):
+            self.assertIsNotNone(worker.invalid_sandbox(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

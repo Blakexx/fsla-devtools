@@ -53,8 +53,18 @@ def _bazelisk(path: str) -> str:
     return pin["version_string"] if got == pin["asset_sha256"] else f"bazelisk sha256 {got}"
 
 
+def _member(name: str):
+    """A release member's reader (`asset_kind` "zip_member": a file the release holds, Bazel's linux-sandbox): its
+    pin's version string when the installed file is the pinned member, by its digest; it has no `--version`."""
+    def read(path: str) -> str:
+        pin = read_pin(name)
+        got = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return pin["version_string"] if got == pin["member_sha256"] else f"{name} sha256 {got}"
+    return read
+
+
 #: a pinned tool's own version reader, where its `--version` cannot say its pin's version string
-VERSION_OF = {"bazelisk": _bazelisk}
+VERSION_OF = {"bazelisk": _bazelisk, "linux_sandbox": _member("linux_sandbox")}
 
 
 def version(name: str, path: str) -> str:
@@ -62,6 +72,8 @@ def version(name: str, path: str) -> str:
     pin's text when a line of its `--version` says it; "" for a binary that is not there or says neither."""
     try:
         if name in VERSION_OF:
+            if not Path(path).is_file():
+                return ""
             return VERSION_OF[name](path)
         said = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60).stdout
     except OSError:
@@ -91,7 +103,8 @@ def _download(urls: list[str], to: Path) -> None:
 
 def install(name: str) -> None:
     """Download the pinned release, verify its sha256, and unpack the whole release under `host.tools_dir` -- its layout
-    is part of the tool. A release is a tarball or a bare binary (`asset_kind`), installed in its pin's folder."""
+    is part of the tool. A release is a tarball, a bare binary or one member of a zip (`asset_kind`), installed in its
+    pin's folder."""
     pin = read_pin(name)
     root, rel = pin["archive_root"], pin["binary_path"]
     dest, binary = Path(config.machine("host.tools_dir")), installed(name)
@@ -102,7 +115,18 @@ def install(name: str) -> None:
         got = hashlib.sha256(asset.read_bytes()).hexdigest()
         if got != pin["asset_sha256"]:
             raise SystemExit(f"{name} release: sha256 {got} is not the pin's {pin['asset_sha256']}")
-        if pin.get("asset_kind") == "binary":
+        if pin.get("asset_kind") == "zip_member":
+            import zipfile
+
+            data = zipfile.ZipFile(asset).read(pin["member"])
+            got = hashlib.sha256(data).hexdigest()
+            if got != pin["member_sha256"]:
+                raise SystemExit(f"{name}: the release's {pin['member']} is sha256 {got}, not the pin's "
+                                 f"{pin['member_sha256']}")
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(data)
+            binary.chmod(0o755)
+        elif pin.get("asset_kind") == "binary":
             binary.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(asset, binary)
             binary.chmod(0o755)

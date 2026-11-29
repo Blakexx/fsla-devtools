@@ -119,17 +119,10 @@ def outer_free(environ) -> dict[str, str]:
     return env
 
 
-_CONFIGS: dict[Path, Path] = {}
-
-
-def _config_for(checkout: Path) -> Path:
-    """`router.config_for`, once a checkout (the front door's modules, imported only on the build's path: the read runs
-    as a standard-library script)."""
-    if checkout not in _CONFIGS:
-        from fsla_devtools.graph import router
-
-        _CONFIGS[checkout] = router.config_for(checkout)
-    return _CONFIGS[checkout]
+#: A COMMIT BUILT BY ITS OWN PINS reads this machine's config (amendment 5: no config view for old pins): its pinned
+#: fsla-devtools must read the router's config, so a reference is a commit whose own pins do (one whose devtools refuses
+#: a key of it fails its build naming the key); an older commit is built by hand through its own front door with a dev
+#: config of its own era (`FSLA_DEV_CONFIG`), never through a bundle (README.md#bundles)
 
 
 def _bazel(checkout: Path, command: str, *args: str, own_pins: bool) -> str:
@@ -142,9 +135,6 @@ def _bazel(checkout: Path, command: str, *args: str, own_pins: bool) -> str:
         raise Refused("no `bazel` on PATH: a bundle is built through its workspace's front door")
     if own_pins:
         env[OWN_PINS] = "1"
-        #: a commit by its own pins reads a machine config its devtools can (`router.config_for`: the direct view
-        #: where an old pin would refuse the router's keys), one for every command of its build: one server
-        env[CONFIG_POINTER] = str(_config_for(checkout))
     held = [] if command == "shutdown" else ["--lockfile_mode=error"]
     done = subprocess.run([bazel, command, *held, *args], cwd=checkout, env=env, stdout=subprocess.PIPE, text=True,
                           check=False)
@@ -209,7 +199,7 @@ REGEX_MAX = 32_000
 
 
 def download(paths: list[str]) -> list[str]:
-    """THE BUNDLE'S BYTES under a remote (`host.remote_executor`, a remote cache): the front door builds without them
+    """THE BUNDLE'S BYTES under the router (its cache): the front door builds without them
     (`--remote_download_outputs=toplevel`, which downloads the targets asked for and not their runfiles), and the bundle
     reads exactly the outputs the build names -- every runfile, each description, the environment's lock and packages --
     so those paths, and nothing else, are `--remote_download_regex` (each escaped and anchored, in as many

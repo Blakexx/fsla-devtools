@@ -51,6 +51,11 @@ def image(spec: dict):
         "sha256sum -c - && tar -xzf /tmp/nl.tgz -C /opt/fsla-box/nl && rm /tmp/nl.tgz && "
         f"b=/opt/fsla-box/nl/{nl['root']}/{nl['binary']}; [ -f \"$b\" ] || b=/opt/fsla-box/nl/{nl['binary']}; "
         "install -m 0755 \"$b\" /opt/fsla-box/nativelink && rm -rf /opt/fsla-box/nl && /opt/fsla-box/nativelink --version",
+        *([f"mkdir -p $(dirname {ls['to']}) && curl -fsSL -o /tmp/bz {ls['url']} && echo '{ls['sha256']}  /tmp/bz' | "
+           "sha256sum -c - && python3 -I -c 'import sys, zipfile; open(sys.argv[3], \"wb\").write(zipfile.ZipFile("
+           f"sys.argv[1]).read(sys.argv[2]))' /tmp/bz {ls['member']} {ls['to']} && rm /tmp/bz && "
+           f"echo '{ls['member_sha256']}  {ls['to']}' | sha256sum -c - && chmod 0755 {ls['to']}"]
+          if (ls := spec.get("linux_sandbox")) else []),
     )
 
 

@@ -327,7 +327,7 @@ class Configs(_Box):
         worker = out["workers"][0]["local"]
         self.assertEqual(worker["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{port}")
         self.assertEqual(worker["upload_action_result"], {"ac_store": "ROUTER_AC"})
-        self.assertEqual(worker["entrypoint"], "/usr/local/bin/fsla-box-action")
+        self.assertEqual(worker["entrypoint"], "/opt/fsla-worker/bin/fsla-action")
         #: the exclusive platform asks the whole capacity, so it runs alone; the shared one a quarter; the routing
         #: properties (architecture, grants) are the router's
         props = worker["platform_properties"]
@@ -445,7 +445,20 @@ class Configs(_Box):
         # no capability is added: the profiles' JSON names CAP_SYS_ADMIN only as the default's own condition
         self.assertNotIn("--cap-add", script)
         self.assertNotIn("--privileged", script)
-        self.assertNotIn("SYS_ADMIN", script.split("cat > /usr/local/bin/fsla-box-action")[1].split("FSLA_EOF")[1])
+        wunit = script.split("cat > /etc/systemd/system/fsla-box-worker.service <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        self.assertNotIn("SYS_ADMIN", wunit)
+        #: THE BOX'S WORKER is a long-lived container of the one image (the base and the worker layer), its root
+        #: read-only, no network but its relays to the tunnels, every GPU, the box's security options
+        from fsla_devtools.graph import worker as one
+
+        self.assertIn(f"echo {one.image_tag()} > {gpu.WORKER_IMAGE_FILE}", script)
+        for part in ("docker run --rm --name fsla-worker --init --read-only", "--network none", "--gpus all",
+                     f"$(cat {gpu.WORKER_IMAGE_FILE})", "$(cat /etc/fsla-box/security-opts)",
+                     "/opt/fsla-worker/bin/fsla-worker run --nativelink /opt/fsla-worker/bin/nativelink"):
+            self.assertIn(part, wunit)
+        self.assertIn(one.layer_shell(gpu.LAYER_DIR), script)
+        self.assertIn("ExecStart=/usr/bin/python3 -I /var/lib/fsla-box-layer/bin/fsla-worker host "
+                      "/etc/fsla-box/host-relays.json", script)
         #: the clock lock is the host agent as a system service, never a lock at boot and never a sudoers rule: an
         #: earlier recipe's boot guard and its rule are removed and the clock reset
         from fsla_devtools import agent
@@ -462,7 +475,7 @@ class Configs(_Box):
         self.assertNotIn("enable --now fsla-box-clock", script)
         self.assertNotIn("-lgc", script.replace(agent.SERVER.read_text().rstrip(), ""))
         #: the actions on the box reach the agent: its directory mounted at its own path, read-only; no lock directory
-        self.assertIn("-v /var/tmp/fsla-agent:/var/tmp/fsla-agent:ro", script)
+        self.assertIn("-v /var/tmp/fsla-agent:/var/tmp/fsla-agent:ro", wunit)
         self.assertNotIn("/tmp/fsla-locks", script)
         bare = gpu.prepare_script(set())
         self.assertNotIn("NOPASSWD", bare)
@@ -473,9 +486,10 @@ class Configs(_Box):
         self.assertIn(f"ExecStart={agent.INSTALLED} serve --idle-secs 0 --gpu-slots 2 ", bare_unit)
         self.assertIn(" --clock none", bare_unit)
         self.assertNotIn("--clock none", unit)
-        action = bare.split("cat > /usr/local/bin/fsla-box-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        #: every action's entrypoint is the worker layer's (tests/test_worker.py): the quiet lock, and the card's
+        action = one._action()
         self.assertIn('if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi', action)
-        self.assertIn(f'{agent.INSTALLED} hold --quiet "$quiet_mode" -- "${{step_timeout[@]}}" docker run', action)
+        self.assertIn('lock+=(--gpu "$gpu_mode")', action)
         self.assertNotIn("NVreg_RestrictProfilingToAdminUsers", bare)
         #: a box holds the digest of the recipe that prepared it; another recipe's is prepared again
         self.assertTrue(script.endswith(f"echo {gpu.recipe_digest_of({'gpu_clock_lock', 'gpu_counters'})} > "
@@ -504,8 +518,8 @@ class Configs(_Box):
         self.assertIn(without, script)
         self.assertLess(script.index("apparmor_parser -r"), script.index(with_aa))
         self.assertLess(script.index(with_aa), script.index("else\n  " + without))
-        # the action's docker run reads them
-        self.assertIn("--ulimit memlock=-1 $(cat /etc/fsla-box/security-opts) ", script)
+        # the worker container's run reads them
+        self.assertIn("$(cat /etc/fsla-box/security-opts) ", script)
         for word in ("seccomp=unconfined", "apparmor=unconfined", "--privileged", "--cap-add"):
             self.assertNotIn(word, script)
 
@@ -645,7 +659,7 @@ class IdleGuard(unittest.TestCase):
         self.assertIn("/usr/local/bin/fsla-box-idle", script)
         self.assertIn("/etc/systemd/system/fsla-box-idle.service", script)
         self.assertIn("systemctl poweroff", script)
-        self.assertIn("enable fsla-box-worker.service fsla-box-idle.service", script)
+        self.assertIn("enable fsla-box-relay.service fsla-box-worker.service fsla-box-idle.service", script)
 
 
 class StepTimeout(unittest.TestCase):
@@ -708,11 +722,17 @@ class StepTimeout(unittest.TestCase):
         self.assertNotIn("box's end", self.said)
 
     def test_every_box_s_entrypoint_runs_its_step_under_its_deadline(self):
+        from fsla_devtools.graph import worker as one
+
         script = gpu.prepare_script(set())
         self.assertIn(f"cat > {boxes.DEADLINE_BIN} <<'FSLA_EOF'", script)
         self.assertIn(f"$(cat {boxes.END_FILE} 2>/dev/null || true)", script)
-        self.assertIn(boxes.box_end(), script)
-        self.assertLess(script.index(boxes.STEP_TIMEOUT), script.index(boxes.box_end()))
+        #: the one entrypoint, in the layer the recipe writes, runs its step under the box's end
+        action = one._action()
+        end = boxes.box_end(f"{one.LAYER}/bin/fsla-deadline")
+        self.assertIn(end, action)
+        self.assertLess(action.index(boxes.STEP_TIMEOUT), action.index(end))
+        self.assertIn(f"cat > {gpu.LAYER_DIR}/bin/fsla-deadline <<'FSLA_LAYER_EOF'", script)
 
     def test_the_worker_takes_its_longest_step_from_the_box_s_lifetime_and_hands_the_stated_timeout_on(self):
         from fsla_devtools.graph import router as routes

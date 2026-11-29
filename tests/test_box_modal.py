@@ -304,10 +304,16 @@ class SandboxAgent(unittest.TestCase):
         script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
         self.assertIn(f"cat > {box_modal.AGENT_BIN} <<'FSLA_EOF'\n{agent.SERVER.read_text().strip()}\nFSLA_EOF\n", script)
         self.assertIn(f"setsid nohup {box_modal.AGENT_BIN} serve --idle-secs 0 --clock none", script)
-        self.assertLess(script.index(f"{box_modal.AGENT_BIN} offers\n"), script.index("cat > /usr/local/bin/fsla-box-action"))
-        action = script.split("cat > /usr/local/bin/fsla-box-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
+        #: every action is the one entrypoint of the worker layer, written in after the agent answers: its card's GPU
+        #: lock and the quiet lock, from the layer's copy of the agent's file (the same file)
+        self.assertLess(script.index(f"{box_modal.AGENT_BIN} offers\n"),
+                        script.index("cat > /opt/fsla-worker/bin/fsla-action"))
+        action = script.split("cat > /opt/fsla-worker/bin/fsla-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
         self.assertIn('if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi', action)
-        self.assertIn(f'{box_modal.AGENT_BIN} hold --quiet "$quiet_mode" -- "${{step_timeout[@]}}" "$@"', action)
+        self.assertIn('lock=(/opt/fsla-worker/bin/fsla-host-agent hold --dir "$FSLA_AGENT_DIR")', action)
+        self.assertIn('lock+=(--gpu "$gpu_mode")', action)
+        self.assertIn(f"cat > /opt/fsla-worker/bin/fsla-host-agent <<'FSLA_EOF'\n{agent.SERVER.read_text().strip()}",
+                      script)
         done = subprocess.run(["bash", "-n"], input=action, text=True, capture_output=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -386,8 +392,12 @@ class End(unittest.TestCase):
 
     def test_the_setup_writes_the_sandbox_s_programs_with_its_settings(self):
         text = box_modal.setup_script({"idle_hold_secs": 420, "cache_max_gb": 50}, "/var/lib/fsla-box")
-        for program in ("fsla-box-action", "fsla-box-worker", "fsla-box-idle", "fsla-box-end"):
+        for program in ("fsla-box-worker", "fsla-box-idle", "fsla-box-end"):
             self.assertIn(f"cat > /usr/local/bin/{program} <<'FSLA_EOF'", text)
+        for program in ("fsla-action", "fsla-group", "fsla-deadline", "fsla-worker"):
+            self.assertIn(f"cat > /opt/fsla-worker/bin/{program} <<'FSLA_EOF'", text)
+        #: the worker is the one launcher (no relays: the sandbox's network is Modal's, the tunnels its way to the router)
+        self.assertIn("/opt/fsla-worker/bin/fsla-worker run --nativelink /opt/fsla-box/nativelink", text)
         #: the box-side idle guard (boxes.IDLE_GUARD), its hold written beside it, its end the session's then sshd's
         self.assertIn("echo 420 > /etc/fsla-box/idle-hold", text)
         self.assertIn('/usr/local/bin/fsla-box-end; kill "$(cat /run/fsla-box/sshd.pid)"', text)
@@ -395,7 +405,7 @@ class End(unittest.TestCase):
         #: start writes before the set-up
         self.assertIn("FSLA_STEP_TIMEOUT_S", text)
         self.assertIn(f"cat > {boxes.DEADLINE_BIN} <<'FSLA_EOF'", text)
-        self.assertIn(boxes.box_end(), text)
+        self.assertIn(boxes.box_end("/opt/fsla-worker/bin/fsla-deadline"), text)
         self.assertIn(", 50 * 1024**3", text)
         self.assertIn("/vol/cas", text)
 

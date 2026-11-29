@@ -9,9 +9,8 @@ The scopes:
 - `localhost`, under the router (`fsla_devtools.graph.router`) where it routes to BuildBuddy: the BuildBuddy executor
   entry's `key_file` (a provider's boxes need none: their workers dial the router). NativeLink's grpc scheduler
   holds no header of its own, so Bazel's Execute carries the key and NativeLink forwards it (`forward_headers`); the
-  stores' key reaches NativeLink by the router's pipe, not here.
-- BuildBuddy's host, where `host.buildbuddy_key_file` is set: the direct path (`host.remote_executor` on BuildBuddy)
-  and a user rc's BuildBuddy cache, so a user rc's key line can go.
+  stores' key reaches NativeLink by the router's pipe, not here. No other host: the direct path is gone (the router is
+  the one build path).
 """
 from __future__ import annotations
 
@@ -32,11 +31,7 @@ LOCALHOST = "localhost"
 def scopes() -> dict[str, str]:
     """Each host Bazel gets a key for, to its key file's path."""
     out = {}
-    direct = config.machine("host.buildbuddy_key_file")
-    if direct:
-        out[urlparse(router.BUILDBUDDY).hostname] = direct
-    settings = router.settings()
-    bb = router.buildbuddy(settings) if settings else None
+    bb = router.buildbuddy(router.settings())
     if bb:
         out[LOCALHOST] = bb["key_file"]
     return out
