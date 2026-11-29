@@ -2,7 +2,7 @@
  "python": "3.11",
  "references": [
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
-  {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "39d0eb4e3a74aeeb", "target": "README.md#bundles"},
+  {"doc": "README.md", "pinned_at": "23c42e09e112", "reviewed": true, "sha256": "e9232c42b8d05927", "target": "README.md#bundles"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "514722aac50ac1fa", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "17f6ab7e4fe5bdb1", "target": "README.md#tests-and-the-gate"},
   {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "c5d958c711dc65b4", "target": "README.md#the-builds-limit"},

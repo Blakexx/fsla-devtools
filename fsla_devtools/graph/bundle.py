@@ -67,15 +67,23 @@ def command(name: str, worktree: bool) -> str:
 
 # ---- the source's state ---------------------------------------------------------------------------------------------
 
+def _git(checkout: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    """git in `checkout` and never in the repository a git hook's environment names: a commit gate runs the bundles'
+    reads inside another repository's hook, whose GIT_DIR and GIT_INDEX_FILE would make every command here that
+    repository's (the variables git itself lists as a repository's, `git rev-parse --local-env-vars`)."""
+    local = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+    env = {k: v for k, v in os.environ.items() if k not in local.stdout.split()}
+    return subprocess.run(["git", "-C", str(checkout), *args], env=env, **kwargs)
+
+
 def state(checkout: Path) -> dict:
     """A checkout as a bundle is built from it: its HEAD and the sha256 of its uncommitted tracked diff (None when clean),
     so an edit, a staged change or a new commit is another state."""
-    git = ["git", "-C", str(checkout)]
-    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = _git(checkout, "rev-parse", "HEAD", capture_output=True, text=True)
     if head.returncode:
         raise Refused(f"{checkout} is no git checkout: {head.stderr.strip()}")
-    diff = subprocess.run([*git, "diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules"],
-                          capture_output=True, check=True).stdout
+    diff = _git(checkout, "diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules",
+                capture_output=True, check=True).stdout
     return {"commit": head.stdout.strip(), "diff_sha256": hashlib.sha256(diff).hexdigest() if diff else None}
 
 
@@ -88,10 +96,9 @@ def check_out(root: Path, commit: str, remote: str) -> Path:
         if not done.is_file():
             shutil.rmtree(checkout, ignore_errors=True)
             checkout.mkdir()
-            git = ["git", "-C", str(checkout)]
             for step in (["init", "-q"], ["fetch", "-q", "--depth", "1", remote, commit],
                          ["checkout", "-q", "--detach", "FETCH_HEAD"]):
-                subprocess.run([*git, *step], check=True)
+                _git(checkout, *step, check=True)
             if state(checkout)["commit"] != commit:
                 raise Refused(f"{remote} served another commit for {commit}: a bundle's commit is named in full")
             done.touch()
@@ -381,7 +388,18 @@ def read(name: str, pointer: Path, cache: Path, out: Path, *, commit: str | None
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
         shutil.copymode(src, dest)
-    return {"packages": held["packages"], "checkout": None if commit else p["checkout"]}
+    return {"packages": held["packages"], "checkout": None if commit else p["checkout"],
+            "watch": None if commit else watched(Path(p["checkout"]))}
+
+
+def watched(checkout: Path) -> list[str]:
+    """What a checkout's bundle is read again on (the `bundle` tag watches each): its index (a file added or removed)
+    and HEAD by their absolute paths, and every tracked file that exists -- never the tree, whose output links lead into
+    its build's own output base."""
+    paths = [_git(checkout, "rev-parse", "--path-format=absolute", "--git-path", name, capture_output=True, text=True,
+                  check=True).stdout.strip() for name in ("index", "HEAD")]
+    listed = _git(checkout, "ls-files", "-z", capture_output=True, text=True, check=True).stdout.split("\0")
+    return paths + [str(checkout / f) for f in listed if f and (checkout / f).exists()]
 
 
 # ---- the front door's ------------------------------------------------------------------------------------------------

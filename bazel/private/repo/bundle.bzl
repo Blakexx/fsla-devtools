@@ -59,22 +59,11 @@ def _bundle_impl(rctx):
         fail("bundle %s: %s" % (name, read.stderr.strip()))
     result = json.decode(read.stdout.strip().splitlines()[-1])
 
-    if result["checkout"]:
-        #: the checkout changes under its bundle: a change to a tracked file, to the index (a file added or removed) or
-        #: to HEAD reads again, and the read refuses a bundle the checkout has moved past. Each file is watched, never
-        #: the tree, whose output links lead into its build's own output base
-        at = result["checkout"]
-        git = ["git", "-C", at]
-        listed = rctx.execute(git + ["ls-files", "-z"])
-        index = rctx.execute(git + ["rev-parse", "--path-format=absolute", "--git-path", "index"])
-        head = rctx.execute(git + ["rev-parse", "--path-format=absolute", "--git-path", "HEAD"])
-        if listed.return_code or index.return_code or head.return_code:
-            fail("bundle %s: %s is no git checkout" % (name, at))
-        rctx.watch(index.stdout.strip())
-        rctx.watch(head.stdout.strip())
-        for f in listed.stdout.split("\0"):
-            if f and rctx.path(at + "/" + f).exists:
-                rctx.watch(at + "/" + f)
+    #: the checkout changes under its bundle: a change to a tracked file, to the index (a file added or removed) or to
+    #: HEAD reads again, and the read refuses a bundle the checkout has moved past -- each path the read names
+    #: (`fsla_devtools.graph.bundle.watched`, git run outside any hook's repository)
+    for path in result["watch"] or []:
+        rctx.watch(path)
     rctx.file("BUILD.bazel", _BUNDLE_BUILD.format(
         what = what,
         rules = str(Label("//bazel:defs.bzl")),

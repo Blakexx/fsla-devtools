@@ -101,6 +101,20 @@ class State(unittest.TestCase):
             (repo / "a.py").write_text("x = 3\n")
             self.assertNotEqual(bundle.state(repo)["diff_sha256"], edited["diff_sha256"])
 
+    def test_a_checkout_is_read_as_itself_inside_another_repository_s_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, other = repository(Path(tmp) / "r"), repository(Path(tmp) / "bench")
+            (other / "b.py").write_text("y = 1\n")
+            git(other, "add", "b.py")
+            git(other, "commit", "-q", "-m", "two")
+            hook = {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git/index"),
+                    "GIT_WORK_TREE": str(other)}
+            with mock.patch.dict(os.environ, hook):
+                held = bundle.state(repo)
+                watched = bundle.watched(repo)
+            self.assertEqual(held, {"commit": git(repo, "rev-parse", "HEAD"), "diff_sha256": None})
+            self.assertEqual(watched, [str(repo / ".git/index"), str(repo / ".git/HEAD"), str(repo / "a.py")])
+
 
 class Cache(unittest.TestCase):
     def setUp(self):
@@ -132,6 +146,7 @@ class Cache(unittest.TestCase):
         result = bundle.read("candidate", pointer, self.cache, out, checkout=self.checkout)
         self.assertEqual(result["packages"], ["fsla_devtools"])
         self.assertEqual(result["checkout"], str(self.checkout.resolve()))
+        self.assertEqual(result["watch"], bundle.watched(self.checkout.resolve()))
         self.assertEqual((out / "tree/_main/lib.so").read_bytes(), b"\x7fELF")
         self.assertTrue(os.access(out / "tree/_main/lib.so", os.X_OK))
         self.assertEqual((out / "exports.bzl").read_text(), "ENTRIES = {}\n")

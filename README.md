@@ -187,7 +187,8 @@ commit, or swept), so today's one-command run stays and a reference is built on 
 `bazel --bundle NAME [PATH]` -- when it is missing, when its source is not the tag's commit or not the checkout as it is
 now (its HEAD and diff: a stale pointer is never silent), and when the cache lost the manifest it names or a file of it,
 and copies the bundle in; for a checkout it watches the checkout's tracked files, index and HEAD, so an edit reads
-again. It starts no Bazel. The repository holds `:tree`, `:packages` and `requirements.lock`, and its exported entries
+again -- each listed by the read's git, run without the variables that name a repository (`git rev-parse
+--local-env-vars`), so a commit gate inside another repository's hook reads the checkout as itself. It starts no Bazel. The repository holds `:tree`, `:packages` and `requirements.lock`, and its exported entries
 run on the environment the tag's `environment` names, composed in this workspace from the bundle's lock (a `pip.parse`
 hub over `@<bundle>//:requirements.lock`, at the bundle's own torch index) and packages (`packages =
 ["@<bundle>//:packages"]`, `devtools = False`): the same wheels, stored once in the shared repository cache, with the
