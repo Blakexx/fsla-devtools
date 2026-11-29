@@ -79,6 +79,9 @@ MACHINE: dict[str, dict[str, Key]] = {
                                "runs on this machine"),
         "remote_jobs": Key("int", 80, "the actions in flight under `remote_executor` (`--jobs`): the executor's cores, "
                            "not this machine's, whose own actions stay within the build's limit"),
+        "remote_upload": Key("bool", True, "whether a local build uploads its results to the remote cache; "
+                             "false: `--noremote_upload_local_results` (the cache is still read, and a remote execution "
+                             "still writes its own results), for a cache whose monthly transfer is bounded"),
         "remote_exec_properties": Key("properties?", None, "the executor's platform under `remote_executor` "
                                       "(`--remote_default_exec_properties`, one a property), e.g. {\"OSFamily\": \"Linux\", "
                                       "\"container-image\": \"docker://<image>@sha256:<digest>\"}: an image with glibc >= "

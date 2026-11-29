@@ -74,6 +74,16 @@ class FrontDoor(unittest.TestCase):
         (self.root / "config" / "host.json").write_text(json.dumps(keys))
         config.reload()
 
+    def test_the_machine_rc_uploads_local_results_unless_the_config_says_not(self):
+        self.assertNotIn("--noremote_upload_local_results", front_door.machine_rc().read_text())
+        self._host(remote_upload=True)
+        self.assertNotIn("--noremote_upload_local_results", front_door.machine_rc().read_text())
+        self._host(remote_upload=False)
+        self.assertIn("build --noremote_upload_local_results\n", front_door.machine_rc().read_text())
+
+    def test_the_machine_rc_builds_without_runfile_links(self):
+        self.assertIn("build --nobuild_runfile_links\n", front_door.machine_rc().read_text())
+
     def test_the_machine_rc_builds_without_the_bytes_and_executes_here_by_default(self):
         text = front_door.machine_rc().read_text()
         self.assertIn("common --remote_download_outputs=toplevel\n", text)

@@ -97,6 +97,8 @@ def _write(path: Path, text: str) -> Path:
 #: base holds what the checkout runs; an output the cache evicted mid-build is rebuilt, the build retried. Bazel 9's
 #: defaults, written here so a user rc read before this one cannot widen them; without a remote they change nothing
 REMOTE_ALWAYS = ("--remote_download_outputs=toplevel", "--experimental_remote_cache_eviction_retries=5")
+#: THE BUILD WITHOUT RUNFILE LINKS: `bazel build` writes each target's runfiles manifest and no tree of links in `bazel-bin`
+NO_RUNFILE_LINKS = "--nobuild_runfile_links"
 #: THE SPAWN STRATEGIES under an executor: remote first, then the workspace's own (its rc's hermetic sandbox, and local for
 #: an action tagged out of it); an action tagged `local`, `no-remote` or `no-remote-exec` skips the executor
 REMOTE_STRATEGY = "--spawn_strategy=remote,linux-sandbox,local"
@@ -139,7 +141,11 @@ def machine_rc() -> Path:
         + devices.rc_line(devices.configured())
         #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
         + "".join(f"build {flag}\n" for flag in build_limit.resources(build_limit.budget()))
-        + "".join(f"{line}\n" for line in remote()))
+        + "".join(f"{line}\n" for line in remote())
+        #: a build writes the runfiles' manifests and no tree of links (a run or a test creates the tree it runs)
+        + f"build {NO_RUNFILE_LINKS}\n"
+        #: `host.remote_upload` false: a local build reads the remote cache and does not upload its results
+        + ("" if config.machine("host.remote_upload") else "build --noremote_upload_local_results\n"))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own
     # file instead of overwriting the other's mid-run (the write itself is a rename, and skipped when unchanged)
     return _write(cache / f"machine-{hashlib.sha256(text.encode()).hexdigest()[:12]}.bazelrc", text)

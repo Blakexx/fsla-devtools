@@ -690,7 +690,11 @@ A worktree's output base holds what the checkout runs, not the graph's intermedi
 downloads the outputs of the targets it was asked for and what a local action or test reads; every other output stays
 in the cache) and `--experimental_remote_cache_eviction_retries=5` (an output the cache evicted mid-build is rebuilt and
 the build retried). Both are Bazel 9's defaults, written so a user rc read before the machine's cannot widen them; with
-no remote cache they change nothing. The remote cache itself, and every credential a remote takes, are the user's own
+no remote cache they change nothing. The rc also writes `build --nobuild_runfile_links`: `bazel build` writes each
+target's runfiles manifest and no tree of links; `bazel run` and `bazel test` create the tree for what they run. Never run
+a built program by its `bazel-bin` path (its runfiles tree is not there). `host.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
+remote cache and does not upload its results (remote execution is unaffected), for a cache whose monthly transfer is
+bounded. The remote cache itself, and every credential a remote takes, are the user's own
 rc's: no repository and no key here names them.
 
 With `host.remote_executor` set, every build runs its actions on that executor:
