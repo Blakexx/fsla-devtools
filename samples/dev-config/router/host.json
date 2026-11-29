@@ -8,7 +8,7 @@
       {"name": "buildbuddy", "buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
                                             "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
     ],
-    "desk": {"reads": ["disk", "ssd", "e", "buildbuddy"], "writes": ["ssd", "e"]},
+    "desk": {"reads": ["disk", "ssd", "e", "buildbuddy"], "writes": ["ssd", "e"], "platforms": ["host"], "slots": 8},
     "executors": [
       {"buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key"}, "platforms": ["host"],
        "reads": ["buildbuddy"], "writes": ["buildbuddy"]},
@@ -16,7 +16,7 @@
                   "profile": "<CLI profile>", "project": "<project id>", "subnet": "<subnet id>",
                   "book": "~/.config/fsla/nebius_spend.json", "log": "~/.cache/fsla/nebius_api.log",
                   "ssh_key": "~/.ssh/fsla_box"},
-       "platforms": ["h100"],
+       "platforms": ["host", "h100"],
        "reads": ["disk", "ssd", "e", "buildbuddy"], "writes": ["disk", "ssd", "e"]}
     ]
   },

@@ -9,14 +9,26 @@ THE TIERS have names (`host.router`):
   fastest first) or BuildBuddy's cache (`{"name", "buildbuddy": {...}}`, last). The router reaches every one;
 - OWN tiers, an entry's alone (`OWN`): the desk's `disk` (Bazel's disk cache, which Bazel keeps itself), a Nebius
   box's `disk` (its worker's CAS, kept across a stop), a Modal sandbox's `volume` (the Modal Volume; its `disk`, the
-  sandbox's own, goes with the sandbox). Only its entry reaches one, so the router never counts it present.
+  sandbox's own, goes with the sandbox). Only its entry reads or writes one, so no entry's reach counts it present;
+  but a box's disk is A LIVE COPY while the box is up (T114's open finding, ruled by the presence rule): its worker serves
+  it on the box and its first tunnel brings it here (`router.own_store`, down from the start, `start_down`), and it is
+  the last, read-only tier of Bazel's CAS and of the presence rule's source, as the desk executor's working store is --
+  so an output whose every tier of this machine was down when it was written is served by copying it from where it
+  was made, never "Missing digest" while a live copy exists.
 
 THE ENTRIES, each `{"reads": [names], "writes": [names]}` (`host.router.desk`, and each executor entry beside its
 `platforms`): `desk`, what Bazel on this machine reads and where its uploads land (the router's CAS and AC as Bazel
 sees them); `buildbuddy`, the BuildBuddy executor's (BuildBuddy's own cache alone); each provider kind's, its boxes'.
 Its reads are nearest first, its own tiers before the shared ones; it writes only tiers it reads. A provider writes a
-tier of this machine (Bazel reads its outputs there) and never BuildBuddy's (its BuildBuddy key is read-only); the
-BuildBuddy executor reaches BuildBuddy's cache alone.
+tier of this machine the desk reads (Bazel reads its outputs there) and never BuildBuddy's (its BuildBuddy key is
+read-only); the BuildBuddy executor reaches BuildBuddy's cache alone. The desk entry may run steps itself
+(`router.desk_runs`: NativeLink's worker in the router's process), reading what Bazel reads.
+
+THE DATA-MOVEMENT TERM (Blake, 2026-11-29: placement's data-movement cost reads the same table): what a step's inputs
+lack of an entry's reads is copied before it goes there (THE PRESENCE RULE, below), so placement weighs it -- the fork
+surveys each candidate's reach (its place request's `absent`: blobs and bytes) and the placer prices the copy at
+`copy_rate` (megabytes a second, `COPY_MB_S` unless `host.router.copy_mb_s` names a tier's) and BuildBuddy's transfer
+price (fsla_devtools.graph.placement).
 
 THE SHAPE (`table`), for every reader of it:
     {"tiers": {name: {"kind": "local", "path", "size_gb"} | {"kind": "buildbuddy", "endpoint"}},
@@ -146,6 +158,9 @@ def invalid(router: dict, kinds: list[str]) -> str | None:
             continue
         if not set(writes) & set(local):
             return f"{what} writes a tier of this machine ({local}): Bazel reads its outputs there"
+        if not set(writes) & set(local) & set(router["desk"]["reads"]):
+            return f"{what} writes {writes}, none of which the desk reads ({router['desk']['reads']}): a step's outputs " \
+                   "the client reads land in a tier the desk reads"
         if bb in writes:
             return f"{what} never writes BuildBuddy's cache: its BuildBuddy key is read-only"
         if bb in reads and "providers_key_file" not in router["cache"][-1]["buildbuddy"]:
@@ -190,22 +205,26 @@ def _ref(name: str) -> dict:
     return {"ref_store": {"name": name}}
 
 
-def router_chain(router: dict, entry: str) -> dict | None:
+def router_chain(router: dict, entry: str, own: list[str] = ()) -> dict | None:
     """The router's CAS over the shared tiers `entry` reads, as the router serves them: Bazel's (the desk's: its local
-    tiers and BuildBuddy, a read filling the local tiers it writes) or a provider's boxes' server (this machine's tiers
-    it reads, a read filling the nearer of them). None where it reads none."""
+    tiers and BuildBuddy, a read filling the local tiers it writes, then the OWN TIERS the router reaches, `own`, by their
+    store names, read-only and last) or a provider's boxes' server (this machine's tiers it reads, a read filling the
+    nearer of them). None where it reads none."""
     t = table(router)
     e, shared = t["entries"][entry], t["tiers"]
     names = [n for n in e["reads"] if n in shared and (entry == DESK or shared[n]["kind"] == LOCAL)]
     if not names:
         return None
-    return chain([(_ref(tier_store(n)), n in e["writes"], shared[n]["kind"] == LOCAL) for n in names])
+    return chain([*((_ref(tier_store(n)), n in e["writes"], shared[n]["kind"] == LOCAL) for n in names),
+                  *((_ref(name), False, False) for name in own)])
 
 
-def source(router: dict) -> dict:
-    """THE PRESENCE RULE's source: every shared tier, read-only, the nearest first."""
+def source(router: dict, own: list[str] = ()) -> dict:
+    """THE PRESENCE RULE's source, every live copy: every shared tier, read-only, the nearest first, then the own tiers
+    the router reaches (`own`, by their store names: a provider's box's disk through its box, the desk executor's working
+    store)."""
     shared = table(router)["tiers"]
-    return chain([(_ref(tier_store(n)), False, False) for n in shared])
+    return chain([*((_ref(tier_store(n)), False, False) for n in shared), *((_ref(name), False, False) for name in own)])
 
 
 def presence(router: dict, schedulers: dict[str, str]) -> dict:
@@ -220,9 +239,31 @@ def presence(router: dict, schedulers: dict[str, str]) -> dict:
     return {"source": SOURCE, "children": children, "verified_ttl_s": VERIFIED_TTL_SECS}
 
 
-def health(name: str, backend: dict) -> dict:
-    """A tier behind its health state (the fork's `health` store)."""
-    return {"health": {"name": name, "backend": backend, **HEALTH}}
+def health(name: str, backend: dict, start_down: bool = False) -> dict:
+    """A tier behind its health state (the fork's `health` store); one usually away (a box's own disk) `start_down`,
+    absent until its first probe answers, so no caller waits on it."""
+    return {"health": {"name": name, "backend": backend, **HEALTH, **({"start_down": True} if start_down else {})}}
+
+
+#: THE DATA-MOVEMENT TERM'S RATES (Blake, 2026-11-29: placement's data-movement cost reads the reach table): the megabytes
+#: a second a copy into or out of a tier moves, by its kind, unless `host.router.copy_mb_s` names the tier's own -- a
+#: tier of this machine a local disk's, BuildBuddy's the home link's (a placeholder, as the time value is: set the
+#: machine's)
+COPY_MB_S = {LOCAL: 500.0, BUILDBUDDY: 10.0}
+
+
+def copy_rate(router: dict, entry: str) -> float:
+    """The megabytes a second the presence rule's copy for `entry` moves: an input it lacks comes from a live copy into
+    the nearest tier it reads, and one of them crosses the home link where BuildBuddy is either -- BuildBuddy's rate where
+    the entry reads BuildBuddy alone or the router has a BuildBuddy tier (the other live copies of what a provider lacks
+    are BuildBuddy's and the boxes'), a local disk's where no BuildBuddy tier exists."""
+    t = table(router)
+    rates = router.get("copy_mb_s", {})
+    bb = next((n for n, v in t["tiers"].items() if v["kind"] == BUILDBUDDY), None)
+    if bb is None:
+        local = [n for n, v in t["tiers"].items() if v["kind"] == LOCAL]
+        return min(float(rates.get(n, COPY_MB_S[LOCAL])) for n in local)
+    return float(rates.get(bb, COPY_MB_S[BUILDBUDDY]))
 
 
 def reads_buildbuddy(router: dict, entry: str) -> bool:
@@ -263,6 +304,7 @@ def worker_chain(entry: str, reach: dict, own: dict[str, dict], router_cas: dict
     return chain(tiers)
 
 
-__all__ = ["BUILDBUDDY", "DESK", "HEALTH", "LOCAL", "OWN", "SOURCE", "VERIFIED_TTL_SECS", "chain", "entry_name",
+__all__ = ["BUILDBUDDY", "COPY_MB_S", "DESK", "HEALTH", "LOCAL", "OWN", "SOURCE", "VERIFIED_TTL_SECS", "chain",
+           "copy_rate", "entry_name",
            "entry_reach", "health", "invalid", "presence", "reads_buildbuddy", "router_chain", "source", "table",
            "tier_store", "worker_chain"]

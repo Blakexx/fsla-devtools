@@ -486,3 +486,189 @@ class Socket(_Placement):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CpuWork(_Placement):
+    """Blake, 2026-11-29: every executor is a provider offering the platforms it runs -- the desk CPU at 0, BuildBuddy
+    CPU at its plan's price, a box CPU at its price, marginal -- and the router places every step, CPU and GPU, by the
+    same total cost, with a data-movement term from the reach table (the fork's survey, `absent`)."""
+
+    def configure_cpu(self, desk: dict | None = None, bb: dict | None = None, nebius_host: bool = True):
+        (self.root / "bb.key").write_text("")
+        (self.root / "bb.key").chmod(0o600)
+        executors = [
+            {"buildbuddy": {"key_file": str(self.root / "bb.key"), **(bb or {})}, "platforms": ["host"]},
+            {"nebius": {"key_file": str(self.root / "nebius.json"), "image": "fsla-box", "policy": "p",
+                        "profile": "bench", "project": "project-1", "subnet": "s",
+                        "book": str(self.root / "nebius-book.json"), "log": str(self.root / "nebius.log"),
+                        "ssh_key": str(self.root / "key")},
+             "platforms": ["host", "h100"] if nebius_host else ["h100"]},
+        ]
+        value = declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4},
+                                                   {"buildbuddy": {"key_file": str(self.root / "bb.key"),
+                                                                   "providers_key_file": str(self.root / "bb.key")}}],
+                          "executors": executors})
+        value["desk"] = {**value["desk"], "platforms": ["host"], "slots": 2, **(desk or {})}
+        host = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
+                "router": value, "gpu_platforms": [H100],
+                "remote_exec_properties": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"}}
+        (self.root / "host.json").write_text(json.dumps(host))
+        config.reload()
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
+                                           starter=self.start)
+        self.placer._box = lambda kind: self.states.get(kind, (None, False))
+
+    def cpu(self, operation: str = "c-1", absent: dict | None = None, timeout: float = 0.0, **more) -> dict:
+        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK", "BUILDBUDDY",
+                                                                                          "NEBIUS_0"],
+                                   "timeout_s": timeout, "command_digest": f"cpu-{operation}", "attempt": 0,
+                                   "tried": [], "properties": {"OSFamily": "Linux"}, "absent": absent or {}, **more})
+
+    def lacking(self, bb_bytes: int, others: int = 0, **up) -> dict:
+        def one(n):
+            return {"blobs": 3 if n else 0, "bytes": n, "reads_up": up.get("reads_up", True),
+                    "copy_to_up": up.get("copy_to_up", True)}
+        return {"BUILDBUDDY": one(bb_bytes), "DESK": one(others), "NEBIUS_0": one(others)}
+
+    def test_the_router_places_cpu_work_among_the_desk_buildbuddy_and_a_box_that_runs_it(self):
+        self.configure_cpu()
+        [cpu] = [r for r in router.routes(router.settings()) if "OSFamily" in r["match"]]
+        self.assertEqual(cpu, {"match": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"},
+                               "place": ["DESK", "BUILDBUDDY", "NEBIUS_0"]})
+        [gpu] = [r for r in router.routes(router.settings()) if "gpu_arch" in r["match"]]
+        #: the desk is every GPU route's candidate for CPU work alone (a test's XML spawn)
+        self.assertEqual(gpu["place"], ["NEBIUS_0", "DESK"])
+
+    def test_an_idle_desk_takes_cpu_work_at_zero_and_a_full_one_hands_it_to_buildbuddy(self):
+        self.configure_cpu()
+        self.assertEqual(self.cpu("a", self.lacking(0)), {"scheduler": "DESK"})
+        self.assertEqual(self.cpu("b", self.lacking(0)), {"scheduler": "DESK"})
+        #: the desk's two slots are held (the steps' expected run: their timeout, the default hour, none recorded)
+        self.assertEqual(self.cpu("c", self.lacking(0)), {"scheduler": "BUILDBUDDY"})
+        self.placer.handle({"op": "done", "operation": "a", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "cpu-a", "duration_s": 2.0})
+        self.assertEqual(self.cpu("d", self.lacking(0)), {"scheduler": "DESK"})
+
+    def test_a_box_up_and_idle_soaks_up_cpu_work_whose_inputs_buildbuddy_lacks(self):
+        self.configure_cpu(desk={"slots": 1})
+        self.cpu("hold-the-desk")
+        self.warm("nebius", minutes=720, age=30)
+        #: 200 MB BuildBuddy lacks: 20 s of the home link at $30 an hour; the box's next 10 s are inside its idle hold
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "NEBIUS_0", "outcome": "result",
+                            "command_digest": "cpu-c-1", "duration_s": 10.0})
+        self.assertEqual(self.cpu(absent=self.lacking(200_000_000)), {"scheduler": "NEBIUS_0"})
+        [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_0"]
+        self.assertEqual((option["money"], option["extends"]), (0.0, 0.0))
+        [bb] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "BUILDBUDDY"]
+        self.assertAlmostEqual(bb["transfer"], 20.0)
+
+    def test_cpu_work_stays_on_buildbuddy_when_the_box_would_cost_money(self):
+        self.configure_cpu(desk={"slots": 1})
+        self.cpu("hold-the-desk")
+        #: the box up for an hour with nothing run since its worker started: its idle hold long passed, so a step
+        #: there extends its life by the whole step; BuildBuddy holds every input
+        self.warm("nebius", minutes=720, age=3600)
+        self.assertEqual(self.cpu(absent=self.lacking(0), timeout=600), {"scheduler": "BUILDBUDDY"})
+        [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_0"]
+        self.assertGreater(option["extends"], 0)
+        self.assertGreater(option["money"], 0)
+
+    def test_cpu_work_never_starts_a_box(self):
+        self.configure_cpu(desk={"slots": 1})
+        self.cpu("hold-the-desk")
+        self.assertEqual(self.cpu(absent=self.lacking(10**9)), {"scheduler": "BUILDBUDDY"})
+        [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_0"]
+        self.assertIn("CPU work goes to a box already up", option["why"])
+        self.assertEqual(self.started, [])
+
+    def test_buildbuddy_s_plan_prices_its_run_and_the_copy_s_transfer(self):
+        self.configure_cpu(bb={"price_dph": 0.0, "transfer_usd_per_gb": 0.5})
+        option = self.placer.assess("BUILDBUDDY", 60, "s", 30.0, cpu=True, absent={"blobs": 1, "bytes": 2 * 10**9})
+        self.assertAlmostEqual(option.transfer_money, 1.0)
+        self.assertAlmostEqual(option.money, 1.0)
+        self.assertAlmostEqual(option.transfer, 200.0)
+
+    def test_an_executor_whose_tiers_are_down_is_absent_from_placement(self):
+        self.configure_cpu()
+        down = {"blobs": 3, "bytes": 10, "reads_up": False, "copy_to_up": False}
+        self.assertEqual(self.cpu(absent={**self.lacking(0), "DESK": down}), {"scheduler": "BUILDBUDDY"})
+        [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
+        self.assertEqual(option["why"], "none of the tiers it reads is up")
+
+    def test_a_cpu_step_with_no_runs_of_its_own_expects_the_recent_cpu_steps_median(self):
+        self.configure_cpu()
+        for n, secs in enumerate((2.0, 4.0, 30.0)):
+            self.cpu(f"r{n}")
+            self.placer.handle({"op": "done", "operation": f"r{n}", "scheduler": "DESK", "outcome": "result",
+                                "command_digest": f"cpu-r{n}", "duration_s": secs})
+        self.cpu("new")
+        self.assertTrue(all(o["expected"] == 4.0 for o in self.log()[-1]["options"] if o["ok"]))
+
+    def test_the_placer_writes_no_file_a_step(self):
+        self.configure_cpu()
+        steps = self.root / "router" / "steps.json"
+        for n in range(20):
+            self.cpu(f"s{n}")
+            self.placer.handle({"op": "done", "operation": f"s{n}", "scheduler": "DESK", "outcome": "result",
+                                "command_digest": f"cpu-s{n}", "duration_s": 1.0})
+        self.assertFalse(steps.exists())
+        self.now += placement.HISTORY_WRITE_SECS
+        self.placer.handle({"op": "done", "operation": "last", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "cpu-last", "duration_s": 1.0})
+        self.assertIn("cpu-s19", json.loads(steps.read_text()))
+
+    def test_a_test_s_xml_spawn_is_cpu_work_placed_on_the_desk_never_a_box_without_a_timeout(self):
+        self.configure_cpu()
+        self.warm("nebius", minutes=720)
+        xml = {"op": "place", "operation": "xml", "candidates": ["NEBIUS_0", "DESK"], "timeout_s": 2.0 ** 64,
+               "command_digest": "xml", "attempt": 0, "tried": [], "properties": {"gpu_arch": "sm_90a",
+                                                                                   "gpu_slots": "1"},
+               "program": "external/bazel_tools/tools/test/generate-xml.sh"}
+        self.assertEqual(self.placer.handle(xml), {"scheduler": "DESK"})
+        entry = self.log()[-1]
+        self.assertEqual((entry["cpu"], entry["timeout_s"]), (True, float(boxes.XML_SECS)))
+        #: on a box it runs under the entrypoint's timeout
+        self.assertIn(boxes.XML_PROGRAM, boxes.STEP_TIMEOUT)
+        self.assertIn(f"FSLA_STEP_TIMEOUT_S={boxes.XML_SECS}", boxes.STEP_TIMEOUT)
+        #: a GPU step never goes to the desk
+        gpu = {**xml, "operation": "g", "program": "bazel-out/k8-fastbuild/bin/tests/test_gpu", "timeout_s": 60}
+        self.assertEqual(self.placer.handle(gpu), {"scheduler": "NEBIUS_0"})
+        [desk] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
+        self.assertIn("it has no GPU", desk["why"])
+
+    def log(self) -> list[dict]:
+        return [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+
+
+class QuietHost(_Placement):
+    """Blake, 2026-11-29: a quiet host is a declared need; the router models it for cost -- the provider's drain time
+    joins the step's time until its result, and while it runs the provider counts as full."""
+
+    def quiet(self, operation: str = "q", **more) -> dict:
+        return self.place(operation=operation, slots="4",
+                          properties={"gpu_arch": "sm_90a", "gpu_slots": "4", "host_quiet": "granted"}, **more)
+
+    def test_a_quiet_step_chooses_the_idle_provider_and_holds_it_full(self):
+        self.warm("nebius", minutes=720)
+        self.warm("modal", minutes=720)
+        #: the box runs a step for ten more minutes, using one of its four slots: a quiet step there waits its drain
+        self.placer.reserved["busy"] = placement.Reserved("busy", "NEBIUS_1", "nebius", 0.1, self.now + 4000, 0,
+                                                          slots=1, begin=self.now - 60, end=self.now + 600)
+        self.assertEqual(self.quiet(), {"scheduler": "MODAL_0"})
+        [nebius] = [o for o in Objective.log(self)[-1]["options"] if o["scheduler"] == "NEBIUS_1"]
+        self.assertEqual(nebius["queue_wait"], 600.0)
+        #: while it runs Modal is full: a one-slot step waits for it there, so goes to the box's free slots
+        self.assertEqual(self.place(operation="next"), {"scheduler": "NEBIUS_1"})
+        [modal] = [o for o in Objective.log(self)[-1]["options"] if o["scheduler"] == "MODAL_0"]
+        self.assertGreater(modal["queue_wait"], 0)
+
+    def test_a_quiet_host_is_never_the_desk_s_and_is_in_the_need_vocabulary(self):
+        from fsla_devtools.graph import platforms
+
+        self.assertIn("host_quiet", platforms.GRANTS)
+        self.assertIn("never this machine's", platforms.grants_invalid(["host_quiet"]))
+        #: it is a grant, so its platform's exec property: every action on it carries it, its cache key
+        self.assertEqual(router.routing_properties({"arch": "sm_90a", "grants": ["host_quiet"]}),
+                         {"gpu_arch": "sm_90a", "host_quiet": "granted"})
+        self.assertIn("sm_90a+host_quiet", platforms.served([{"arch": "sm_90a", "grants": ["host_quiet"]}]))

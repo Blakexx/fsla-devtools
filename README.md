@@ -20,7 +20,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (the machine's, counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on a box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of GPU steps (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
@@ -925,10 +925,11 @@ compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote obj
 ## <a id="the-router"></a>The router
 
 The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `Blakexx/nativelink`
-v1.9.0-fsla.5, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
+v1.9.0-fsla.6, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
 answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
-listens and Bazel's fallback runs them here), its placed routes ([placement](#placement)) and its `reach` ([the presence
-rule](#the-presence-rule)), and the `health` and `fast_slow_union` stores ([the reach table](#the-reach-table)), by its
+listens and Bazel's fallback runs them here), its placed routes ([placement](#placement): each action's candidates'
+reach surveyed for the placer) and its `reach` ([the presence rule](#the-presence-rule)), and the `health` (a tier may
+`start_down`) and `fast_slow_union` stores ([the reach table](#the-reach-table)), by its
 digest, installed
 under `host.tools_dir` by
 `fsla_devtools.pinned`), the one endpoint every Bazel command of the machine speaks to
@@ -951,15 +952,16 @@ remote (all but `query`, `shutdown`, `clean`, `version`, `help`, `license`):
   command last used it and no Bazel server on the machine is alive, so it outlives the last server it served by a
   poll. `bazel --router status|start|stop` reads (the machine check's rows), starts or stops it by hand.
 
-`host.router` is `{"cache": [...], "desk": {...}, "executors": [...], "port": 50051}` (`router.invalid` refuses any
-other shape):
+`host.router` is `{"cache": [...], "desk": {...}, "executors": [...], "port": 50051, "copy_mb_s": {...}}`
+(`router.invalid` refuses any other shape):
 
 | key | what it is |
 |---|---|
 | `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
-| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)) |
-| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["h100", "h100_clock"]}`, which never serves `"host"` and may serve the same need sets as another provider (the router places each step: [placement](#placement)). Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
+| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (and `slots`, the actions at once, by default half the cores; `work_gb`, its working store, 10) the desk is an executor too, [the desk executor](#the-desk-executor) |
+| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}`, which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
+| `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
 
 **The stores** are derived from [the reach table](#the-reach-table) (`fsla_devtools.graph.cache_reach`): Bazel's CAS is
 the desk's tiers nearest first, a union, a read filling this machine's tiers; its AC the local AC tier over
@@ -968,10 +970,13 @@ tier behind its health state; the BuildBuddy scheduler forwards with the key hea
 
 **The routes** (Blake, 2026-11-29: a platform-routing scheduler in our own NativeLink fork): the instance's scheduler is
 the fork's `platform_router`, which sends each action by its platform properties to a named child scheduler
-(`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes, so the host platform's (the
-CPU work) and a GPU platform the BuildBuddy entry serves as a pool. A need set the providers serve is a placed route
-(`place`: the schedulers of every entry serving it, in the config's order), most specific first, and for each of its
-actions the fork asks the placer which takes it ([placement](#placement)); the fork places again an attempt that
+(`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes -- a GPU platform the
+BuildBuddy entry serves as a pool, and the host platform's (the CPU work) where BuildBuddy alone runs it. THE CPU ROUTE,
+where more than one executor runs Bazel's host platform (`router.placed`: the desk executor, BuildBuddy, each provider
+naming `"host"`), matches `host.remote_exec_properties` and is placed among them. A need set the providers serve is a
+placed route (`place`: the schedulers of every entry serving it, in the config's order, then the desk executor, a
+candidate for CPU work alone: a test's XML spawn), most specific first, and for each of its actions the fork asks the
+placer which takes it ([placement](#placement)); the fork places again an attempt that
 ended without a result, at most twice, and a provider's scheduler retries as little as NativeLink lets it
 (`router.PROVIDER_RETRIES`: once, since it reads 0 as its default; an action waits at most 30 minutes with no worker
 connected, `NO_WORKER_SECS`, and the placer faults one whose box is gone within its check). Each provider entry gets a simple
@@ -1004,9 +1009,14 @@ entries: `desk` (Bazel here), the BuildBuddy executor's and each provider's. The
 | a Nebius box | `disk`, the desk's tiers, `buildbuddy` | `disk`, the desk's tiers |
 | a Modal sandbox | `volume`, the desk's tiers, `buildbuddy` | `volume`, the desk's tiers |
 
-An entry reads its own tiers first and writes only tiers it reads; a provider writes a tier of this machine (Bazel
-reads its outputs there) and never BuildBuddy's (its BuildBuddy key is read-only); the BuildBuddy executor reaches
-BuildBuddy's cache alone. From it: Bazel's CAS (the desk's chain), each provider's boxes' server (the tiers of this
+An entry reads its own tiers first and writes only tiers it reads; a provider writes a tier of this machine the desk
+reads (Bazel reads its outputs there) and never BuildBuddy's (its BuildBuddy key is read-only); the BuildBuddy executor
+reaches BuildBuddy's cache alone. **A box's own disk is a live copy** (T114's open finding, ruled by the presence rule):
+its worker's NativeLink serves its working store read-only on the box (`gpu.BOX_OWN`), its first tunnel brings it to
+`127.0.0.1:<port + 30 + i>` (`router.own_store`, `OWN_<KIND>`, behind its health state and down from the start,
+`start_down`, so no caller waits on a box that is not up), and it is the last, read-only tier of Bazel's CAS and of the
+presence rule's source, after the desk executor's working store: an output whose every tier of this machine was down
+when its box wrote it is served to Bazel by copying it from the box, never "Missing digest" while a live copy exists. From it: Bazel's CAS (the desk's chain), each provider's boxes' server (the tiers of this
 machine it reads), each box's worker (`gpu.worker_config`: its working disk first, its own tiers, the router's server
 for this machine's tiers -- written, never filled, so a read of BuildBuddy stays off the home link -- and BuildBuddy
 directly where it reads it). Every chain is a union (the fork's `fast_slow_union`): a blob any live tier holds is
@@ -1030,6 +1040,16 @@ is not checked again for 5 minutes). So a box's output, on this machine's tiers 
 BuildBuddy action reads it, and only that action's inputs go (T101's write-through of every box output, and the
 rewind without end it fixed -- 197 runs of the producer -- are both gone); a box that reads BuildBuddy reads what only
 BuildBuddy holds itself, read-only, on the tier's `providers_key_file` (`router.direct`), never through the router.
+
+<a id="the-desk-executor"></a>**The desk executor** (Blake, 2026-11-29: every executor is a provider; the desk runs CPU
+at 0): where `host.router.desk` names `"platforms": ["host"]`, the router runs NativeLink's worker in its own process
+(`router._desk_executor`): the `DESK` scheduler (every property ignored: the placer sends it CPU work alone), its worker
+API on `127.0.0.1:<port + 9>`, its working store under `router/desk/` before Bazel's CAS (the desk's reach, read by the
+presence rule as the desk's), its results in the router's AC, at most `slots` actions at once. Each action runs through
+its entrypoint (`router/desk/action.sh`, `router.desk_action`, written at each start) as a box runs one: in the pinned
+devbox_base under docker -- its directory at the same path, its own environment, no network, this user's uid, the box's
+seccomp profile -- under its own timeout, holding this machine's quiet lock shared as every build step does, so a
+measurement here (the lock exclusive) has the desk to itself.
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
@@ -1060,7 +1080,8 @@ machine does not declare, the release.
 set. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform
 (`host.gpu_platforms`), its key file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler; the
-desk, BuildBuddy and the box declaring the reach table's reads and writes. `modal/host.json` is a router of Modal and
+desk an executor of 8 slots and the Nebius box running Bazel's host platform too (the CPU route placed among the desk,
+BuildBuddy and a box already up); the desk, BuildBuddy and the box declaring the reach table's reads and writes. `modal/host.json` is a router of Modal and
 Nebius beside BuildBuddy's cache (Modal reading its `volume`, then `ssd`, then `buildbuddy`). `box/host.json` is a router
 of a Nebius box alone, for a shared and an exclusive H100 platform ([GPU boxes](#gpu-boxes)).
 
@@ -1173,32 +1194,61 @@ alone) -- so it resolves, is keyed and is refused by name exactly as a device te
 output: cached for its inputs and its platform, written back by the executor before its result counts, read by the next
 action on the box that holds it, downloaded here only when a top-level target asks for it.
 
-## <a id="placement"></a>Placement: which provider runs a GPU step
+## <a id="placement"></a>Placement: which executor runs a step
 
-Placement lives in the router, not Bazel (Blake, 2026-11-29): Bazel sees one execution platform per need set and never
-a provider ([GPU routing](#gpu-routing)), so a result is one cache entry whichever provider ran it, and the router
-places each GPU step at dispatch by lowest expected cost (`fsla_devtools.graph.placement`, the placer the router's
-supervisor serves on a Unix socket, `router/placer.sock`, which our NativeLink fork's placed routes ask: [the
-router](#the-router)). For each step:
+Placement lives in the router, not Bazel (Blake, 2026-11-29), and every executor is a provider offering the platforms
+it runs (Blake, 2026-11-29: "why are providers only a gpu thing"): Bazel sees one execution platform per need set and
+never a provider ([GPU routing](#gpu-routing)), so a result is one cache entry whichever executor ran it, and the router
+places each step, CPU and GPU, at dispatch by lowest expected cost (`fsla_devtools.graph.placement`, the placer the
+router's supervisor serves on a Unix socket, `router/placer.sock`, which our NativeLink fork's placed routes ask: [the
+router](#the-router)). The executors (`router.placed`): **the desk** where it runs steps (CPU at 0: [the desk
+executor](#the-desk-executor)), **BuildBuddy** (CPU at its plan's price, 0 by default), **each provider's box** (its GPU
+platforms, and CPU work where its entry serves `"host"`, only on a box already up). For each step the fork first
+**surveys** every candidate's reach (one walk of the step's inputs, each store asked once, nearest first: per
+candidate the blobs and bytes its reads lack, `absent` in the place request, and the program the step runs), then:
 
-1. **the filter**: the providers that serve its needs (every entry listing its platform), **cover its timeout** -- a
-   warm box the time left before its absolute end (its start plus its `minutes`, the watchdog's cap; the idle hold is
-   the lease, the cap the absolute maximum), a fresh one its `minutes` less its start; a warm box ending too soon is
-   replaced by a fresh one while no step is placed on it -- **have budget** (the step's worst case, its timeout at the
-   booked price plus a start where none is warm, with every step already placed there, within the book's ceiling,
-   the month's cap and a start's own cap) and are **healthy** (the key file present, no failed start in the last 10
-   minutes);
+1. **the filter**: the executors that run its kind of work (CPU work: Bazel's host platform's actions and a test's XML
+   spawn; a GPU step its needs: every entry listing its platform) and its needs (a quiet host, `host_quiet`, only a
+   box's); a box **covers its timeout** -- a warm box the time left before its absolute end (its start plus its
+   `minutes`, the watchdog's cap; the idle hold is the lease, the cap the absolute maximum), a fresh one its `minutes`
+   less its start; a warm box ending too soon is replaced by a fresh one while no step is placed on it -- **has
+   budget** (the step's worst case, its timeout at the booked price plus a start where none is warm, with every step
+   already placed there, within the book's ceiling, the month's cap and a start's own cap) and every executor is
+   **healthy** (the key file present, no failed start in the last 10 minutes, a tier it reads up);
 2. **the cost** of each (Blake: "we are always billing for my time rate, and then sometimes billing the providers rate,
    and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that
-   provider (until a slot that fits the step frees, by the expected ends of the steps placed there; 0 where one is
-   free), the start's wait (0 on a warm worker, else the median of its cold starts' waits) and the expected run (the
-   step's recorded durations' median, by its command's digest, else its timeout) -- plus the provider's money: its
-   start's billed part (the median from billing's start to the first step) and the run, at its price (`price()`, 0
-   while Modal's monthly credits cover the step's worst case, the list price after); the smallest wins, ties to the
-   machine config's order. A provider that must start is started on demand (`bazel --gpu --provider KIND start
-   --for-secs <timeout>`, detached; its log `router/start-<kind>.log`);
-3. **nothing left**: the router refuses the step at dispatch, naming each provider's reason, and Bazel reports it.
+   executor (until the slots the step asks free, its GPU slots or a CPU slot, by the expected ends of the steps placed
+   there; 0 where they are free), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
+   **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)
+   and the expected run (the step's recorded durations' median, by its command's digest, else for CPU work the recent
+   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any, else its timeout) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
+   the run and of the copy's transfer; a box already up only the time the step extends its life past its idle end
+   (its steps' expected ends, else its last step's end, plus its idle hold, never past its cap) at its price; a cold
+   one its start's billed part (the median from billing's start to the first step) and the run, at its price
+   (`price()`, 0 while Modal's monthly credits cover the step's worst case, the list price after); the smallest wins,
+   ties to the routes' order (the desk, BuildBuddy, then the machine config's). A provider that must start is started
+   on demand for a GPU step (`bazel --gpu --provider KIND start --for-secs <timeout>`, detached; its log
+   `router/start-<kind>.log`), never for CPU work;
+3. **nothing left**: the router refuses the step at dispatch, naming each executor's reason, and Bazel reports it.
+
+**A quiet host** (Blake, 2026-11-29: a declared need, result-changing, in the cache key): `host_quiet` is a need and a
+platform's grant ([GPU routing](#gpu-routing): its exec property `host_quiet=granted`, so its pass's key), granted by a
+rented box's platform and never this machine's (every build here holds the quiet lock shared, so a quiet step here is no
+action: [the host agent](#the-host-agent)). The router models it: a quiet step asks every slot of its executor, so its
+wait is the executor's drain, and while it runs the executor counts as full and other steps go elsewhere; the host
+agent's quiet lock is the machine's own guarantee.
+
+**A test's XML spawn** (Bazel's `generate-xml.sh`, run on the test's own platform with no timeout: T108's finding) is CPU
+work: its program, which the fork names in the place request, places it on the desk executor (every GPU route's
+candidate for CPU work alone), else on a box already up, never starting one; an executor's entrypoint runs it under
+`boxes.XML_SECS` (300 s) where it has no timeout of its own, so it never holds a box without one.
+
+**Fast enough for every action** (the budget, before the code: the placer's answer at most 2 ms at the median and 10 ms
+at the 99th percentile, the survey beyond today's presence check at most 5 ms and 50 ms): the placer reads no file on
+the dispatch path that did not change (the books and boxes' states by their mtimes, a key file's row every 10 s), keeps
+the steps' durations in memory (`router/steps.json` written at most every 5 s) and an idle hold a minute; the fork
+logs each placement's `survey_us` and `placer_us`.
 
 One command's time value is the front door's `--gpu_urgency=batch` (0: the cheapest money alone) or
 `--gpu_urgency=<dollars an hour>`, carried as a request header (`--remote_exec_header=x-fsla-time-value=...`), never an

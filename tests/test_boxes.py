@@ -318,7 +318,12 @@ class Configs(_Box):
         box = stores["BOX_CAS"]["fast_slow_union"]
         self.assertEqual((box["slow"], box["fast_direction"], box["slow_direction"]),
                          ({"ref_store": {"name": "ROUTER_CAS"}}, "both", "both"))
-        self.assertTrue(box["fast"]["filesystem"]["content_path"].startswith(gpu.BOX_ROOT))
+        self.assertEqual(box["fast"], {"ref_store": {"name": "BOX_DISK"}})
+        self.assertTrue(stores["BOX_DISK"]["filesystem"]["content_path"].startswith(gpu.BOX_ROOT))
+        #: THE BOX'S OWN DISK served on its loopback, read by the router through the first tunnel (`own_port`)
+        [own] = [s for s in out["servers"] if s["name"] == "own"]
+        self.assertEqual(own["listener"]["http"]["socket_address"], f"127.0.0.1:{gpu.BOX_OWN}")
+        self.assertEqual(own["services"]["cas"], [{"instance_name": "", "cas_store": "BOX_DISK"}])
         worker = out["workers"][0]["local"]
         self.assertEqual(worker["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{port}")
         self.assertEqual(worker["upload_action_result"], {"ac_store": "ROUTER_AC"})

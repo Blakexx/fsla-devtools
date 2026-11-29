@@ -101,6 +101,23 @@ constraint_value(
     constraint_setting = ":gpu_exclusive_grant",
 )
 
+#: A QUIET HOST, granted by a platform whose machine runs nothing beside the step (a rented box the router drains for it:
+#: fsla_devtools.graph.platforms.QUIET), never this machine's own
+constraint_setting(
+    name = "host_quiet_grant",
+    default_constraint_value = ":host_quiet_absent",
+)
+
+constraint_value(
+    name = "host_quiet",
+    constraint_setting = ":host_quiet_grant",
+)
+
+constraint_value(
+    name = "host_quiet_absent",
+    constraint_setting = ":host_quiet_grant",
+)
+
 #: THE BACKEND KIND behind a platform, on which the backend toolchain resolves: this machine (`backend_local`), a remote
 #: executor's pool (`backend_executor`) and a serverless shim (`backend_shim`, no toolchain yet). No default: a platform
 #: with no backend runs no device test

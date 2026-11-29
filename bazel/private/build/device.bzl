@@ -32,6 +32,11 @@ TIMEOUT = "action_timeout_s"
 #: time where it is exclusive), in the action's environment: a program there takes no lock of this machine's
 HELD = "FSLA_GPU_LOCK_HELD"
 
+#: A DEVICE ACTION'S HOME: a build action is given none (a test has its own, its `TEST_TMPDIR`), and a program on the
+#: device that reads the machine config expands `~` in its defaults; so every device action gets this one, inside the
+#: action's private /tmp (the hermetic sandbox's, an executor's container's), the same on every machine
+DEVICE_HOME = "/tmp/fsla-home"
+
 def device_routing(name, needs, timeout_s):
     """A device target's routing attributes: its needs as the `device` group's constraints, its compatibility (a
     machine that serves none of its need set refuses it), and its stated timeout, seconds, as the group's exec property
@@ -48,7 +53,8 @@ def device_routing(name, needs, timeout_s):
 
 def device_backend(ctx):
     """How the device action runs on the platform its group resolved (its backend toolchain's, as a device test's):
-    `env` (the backend's environment, and `FSLA_DEV_CONFIG` the directory of the dev config the backend hands it),
+    `env` (the backend's environment, `HOME` a private one, `DEVICE_HOME`, and `FSLA_DEV_CONFIG` the directory of the
+    dev config the backend hands it),
     `inputs` (that config) and `held` (the platform holds the device, `HELD`: an executor's, never this machine's own,
     whose programs take this machine's locks themselves). A backend gives no execution requirement (no device work opts
     out of the sandbox or the executor), so an action names none; one that gives some is refused here."""
@@ -56,7 +62,7 @@ def device_backend(ctx):
     if info.requirements:
         fail("%s: its platform's backend gives the execution requirements %s, and a device action runs with none" % (
             ctx.label, sorted(info.requirements)))
-    env = dict(info.env)
+    env = {"HOME": DEVICE_HOME} | dict(info.env)
     inputs = []
     if info.config:
         env["FSLA_DEV_CONFIG"] = info.config.dirname

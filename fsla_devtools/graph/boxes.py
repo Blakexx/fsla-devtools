@@ -187,6 +187,8 @@ PLACEMENT_SETTINGS = {
     "price_dph": Setting("float?", None, "the list price of a running hour of its box, in place of the provider's own "
                          "(its API's, else its estimate)"),
     "card": Setting("str?", None, "the card model its boxes hold, as a host.gpu_platforms entry's `card` names it"),
+    "cpu_slots": Setting("int", 8, "the CPU actions its box runs at once where the entry serves Bazel's host platform "
+                         "(its worker's in-flight bound with its GPU slots)"),
 }
 
 
@@ -258,8 +260,14 @@ ACTION_MARKS = f"""(mkdir -p {MARKS}; touch {MARKS}/last-action
 #: fault placed again. The worker's own most is the box's lifetime (fsla_devtools.graph.gpu.worker_config)
 STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file"}
 STEP_TIMEOUT = """step_timeout=()
+if [ -z "${FSLA_STEP_TIMEOUT_S:-}" ] && [[ "${1:-}" == */@XML@ ]]; then FSLA_STEP_TIMEOUT_S=@XML_SECS@; fi
 if [ -n "${FSLA_STEP_TIMEOUT_S:-}" ]; then step_timeout=(timeout --kill-after=30 "$FSLA_STEP_TIMEOUT_S"); fi
 """
+#: A TEST'S XML SPAWN (Bazel's generate-xml.sh, run on the test's platform with no timeout of its own: T108's finding):
+#: its program, and the timeout an entrypoint runs it under where the router placed it on an executor
+XML_PROGRAM = "tools/test/generate-xml.sh"
+XML_SECS = 300
+STEP_TIMEOUT = STEP_TIMEOUT.replace("@XML@", XML_PROGRAM).replace("@XML_SECS@", str(XML_SECS))
 
 
 def step_run(command: str) -> str:

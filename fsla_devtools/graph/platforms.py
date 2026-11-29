@@ -62,7 +62,13 @@ from fsla_devtools.graph import devices
 #: THE VOCABULARY, `//platforms`' constraint values (gpu.bzl's `NEEDS`): a device's compute capability to its
 #: architecture, the capabilities a platform may grant, and the backend kinds a dev config may name
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
-GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive")
+GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive", "host_quiet")
+#: A QUIET HOST (Blake, 2026-11-29: a declared need, result-changing, in the cache key): a measurement that needs no
+#: other step of ours beside it on its machine. A rented box's platform may grant it -- the router drains the box for
+#: the step and holds it full while it runs (fsla_devtools.graph.placement), the host agent's quiet lock the machine's
+#: own guarantee -- and this machine's never does: every build here holds the quiet lock shared, so a quiet step here
+#: is no action (README.md#the-host-agent)
+QUIET = "host_quiet"
 #: the need of a device of any architecture (gpu.bzl's `NEEDS`): every platform with an architecture satisfies it, so it is
 #: no grant a config declares nor a routing property, only a need set's word, named between the architecture and the grants
 DEVICE_NEED = "gpu_device"
@@ -204,6 +210,9 @@ def grants_invalid(value: object) -> str | None:
     if AGENT_GRANT in value:
         return (f"{AGENT_GRANT} is never declared: this machine's platform grants it exactly when its host agent offers "
                 "its clock lock (`bazel --agent status`)")
+    if QUIET in value:
+        return (f"{QUIET} is never this machine's: every build here holds the quiet lock shared, so a quiet step here is "
+                "no action; a rented box's platform grants it (host.gpu_platforms)")
     return None
 
 
@@ -527,8 +536,8 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
             f"common --{MODULE}:dev_config=@{REPO}//:local_config/host.json", *sandbox_lines(found, mounts, host)]
 
 
-__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL", "LOCAL_RESOLVED",
-           "LOCK_KEYS", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG", "RESULTS_IDENTITY",
-           "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "build_file", "declared", "driver_mounts", "invalid", "local",
-           "local_config", "need_set", "rc_lines", "remote", "repository", "results_identity", "results_mount",
-           "sandbox_lines", "served"]
+__all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL",
+           "LOCAL_RESOLVED", "LOCK_KEYS", "QUIET", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG",
+           "RESULTS_IDENTITY", "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "build_file", "declared", "driver_mounts",
+           "invalid", "local", "local_config", "need_set", "rc_lines", "remote", "repository", "results_identity",
+           "results_mount", "sandbox_lines", "served"]

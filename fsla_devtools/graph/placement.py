@@ -1,36 +1,55 @@
-"""THE PLACEMENT: which provider runs a GPU step, decided by the router at dispatch (Blake, 2026-11-29: placement lives
-in the router, not Bazel; the router places a GPU step at dispatch by lowest expected cost). Bazel sees one execution
-platform per need set and never a provider (fsla_devtools.graph.platforms), so a result is one cache entry whichever
-provider ran it; the router's platform router sends each action of a platform the providers serve to the scheduler its
-placer chooses (our NativeLink fork's placed routes, `place`), and the placer is this module, served by the router's
-supervisor on a Unix socket (`serve`, `SOCKET`).
+"""THE PLACEMENT: which executor runs a step, CPU or GPU, decided by the router at dispatch (Blake, 2026-11-29: placement
+lives in the router, not Bazel; every executor is a provider offering the platforms it runs, and the router places every
+step, CPU and GPU, by the same total cost). Bazel sees one execution platform per need set and never a provider
+(fsla_devtools.graph.platforms), so a result is one cache entry whichever executor ran it; the router's platform router
+sends each action of a placed route to the scheduler its placer chooses (our NativeLink fork's placed routes, `place`),
+and the placer is this module, served by the router's supervisor on a Unix socket (`serve`, `SOCKET`).
+
+THE EXECUTORS (`router.placed`): the desk, where it runs steps (`router.desk_runs`: CPU at 0, its slots); BuildBuddy
+(CPU at its plan's price, `router.PLAN`: 0 by default, under its transfer cap); each provider's box (its GPU platforms,
+and CPU work where its entry serves Bazel's host platform, only on a box already up). Bazel's host platform's actions
+are THE CPU ROUTE's, placed among every executor running them; a GPU platform's among the providers serving it, the desk
+a candidate for CPU work alone (a test's XML spawn, `boxes.XML_PROGRAM`: it needs no GPU).
 
 THE RULE, for each step the router asks about (`Placer.place`):
-1. THE FILTER: a provider serves the step's needs (its route lists it); it COVERS THE STEP'S TIMEOUT -- a warm box the
-   time left before its absolute end (its start plus its `minutes`, the watchdog's cap: the idle hold is the lease, the
-   cap the absolute maximum), a fresh one its `minutes` less its start -- and a warm box ending too soon is replaced by a
-   fresh one only while no step runs on it; it HAS BUDGET -- the step's worst case (its timeout at the booked price, plus
-   a start where none is warm), with every step already placed on it, within the provider's spend book ceiling, its
-   calendar month's cap and its start's own cap (`limits`); it is HEALTHY -- its key file present, no start of it failed
-   in the last `FAULT_SECS`.
+1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
+   needs (a quiet host, `QUIET`, only on a box: every build here holds the quiet lock shared); a box COVERS THE STEP'S
+   TIMEOUT -- a warm box the time left before its absolute end (its start plus its `minutes`, the watchdog's cap: the
+   idle hold is the lease, the cap the absolute maximum), a fresh one its `minutes` less its start -- and a warm box
+   ending too soon is replaced by a fresh one only while no step runs on it; it HAS BUDGET -- the step's worst case
+   (its timeout at the booked price, plus a start where none is warm), with every step already placed on it, within the
+   provider's spend book ceiling, its calendar month's cap and its start's own cap (`limits`); it is HEALTHY -- its key
+   file present, no start of it failed in the last `FAULT_SECS`, and a tier it reads up (the fork's survey: a provider
+   whose executors or tiers are down is absent from placement).
 2. THE COST of each left (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
    providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
-   the result -- the queue's wait (until a slot that fits the step frees on that provider, by the expected ends of the
-   steps placed on it: 0 where one is free; a busy provider wins while its wait is short), the start's wait (0 on a
-   warm worker, else the median of its cold starts' waits: asked to first step) and the expected run (the step's
-   recorded durations' median, else its timeout) -- plus the provider's money: its
-   start's billed part (billing begins to first step) and the run at its price (`price`, the provider's source of truth,
-   cached a day; 0 while monthly credits cover the step's worst case, the list price after). The smallest wins; ties go
-   to the machine config's order. A provider that must start is started on demand (`bazel --gpu start`, detached).
-3. NOTHING LEFT: the router refuses the step at dispatch, naming each provider's reason.
+   the result -- the queue's wait (until the slots the step asks free on that executor, by the expected ends of the
+   steps placed on it: 0 where they are free; a quiet step asks all of them, so its wait is the executor's drain, and it
+   holds the executor full while it runs), the start's wait (0 on a warm worker, else the median of its cold starts'
+   waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads holds, which the presence
+   rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the expected run (the step's
+   recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, else its
+   timeout) -- plus THE MONEY, MARGINAL: the desk 0; BuildBuddy its plan's price of the run and of the copy's transfer;
+   a warm box only the time the step extends its life past its idle end (its steps' expected ends, or its last activity,
+   plus its idle hold, never before now) at its price, a cold one its start's billed part (billing begins to first step)
+   and the run (`price`, the provider's source of truth, cached a day; 0 while monthly credits cover the step's worst
+   case, the list price after). The smallest wins; ties go to the routes' order (the desk, BuildBuddy, then the machine
+   config's). A provider that must start is started on demand (`bazel --gpu start`, detached), for a GPU step alone: CPU
+   work goes to a box already up.
+3. NOTHING LEFT: the router refuses the step at dispatch, naming each executor's reason.
 
 THE RUNAWAY GUARDS (Blake asked how spend is bounded): the budget filter above; at most `MAX_RETRIES` retries of one
-step across providers, each booked in the provider's book (`retries`), and only for an attempt that ended without a
+step across executors, each booked in the provider's book (`retries`), and only for an attempt that ended without a
 result (a lost worker, a box that never came: the fork's placed routes) -- a non-zero exit is a result, never retried;
 every start's own guards (fsla_devtools.graph.gpu: the book's refusal, the watchdog, the box's own idle guard and
-`shutdown -h` at its cap); and each provider's book reconciled daily against its billed total where its API gives one
-(`refresh`).
+`shutdown -h` at its cap); a test's XML spawn, with no timeout of its own, run under `boxes.XML_SECS` by an executor's
+entrypoint; and each provider's book reconciled daily against its billed total where its API gives one (`refresh`).
+
+FAST ENOUGH FOR EVERY ACTION (the budget, workflows/c7074ef4/placement-all-progress.md): the placer reads no file on
+the dispatch path that has not changed (`_Cached`: the books and the boxes' states by their mtimes, the key files' rows
+for `KEY_SECS`), keeps the steps' durations in memory (`History`, written at most every `HISTORY_WRITE_SECS`) and the
+idle holds for `HOLD_SECS`.
 """
 from __future__ import annotations
 
@@ -43,7 +62,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +94,17 @@ CREDITS_SECS = 600
 RESERVE_GRACE_SECS = 600
 #: the placer's socket in the router's state directory (fsla_devtools.graph.router.state_dir)
 SOCKET = "placer.sock"
+#: THE SPEED OF THE DISPATCH PATH: a key file's row is read again after this many seconds, an idle hold after this many,
+#: and the steps' durations are written at most this often
+KEY_SECS = 10
+HOLD_SECS = 60
+HISTORY_WRITE_SECS = 5
+#: the executors that are no box: the desk and BuildBuddy (fsla_devtools.graph.router.placed)
+DESK, BUILDBUDDY = "desk", "buildbuddy"
+#: a quiet host's property (fsla_devtools.graph.platforms.QUIET): the step asks every slot of its executor
+QUIET = "host_quiet"
+#: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
+CPU_CLASS = "cpu:"
 #: a Unix socket's path is at most this long
 SOCKET_MAX = 107
 
@@ -95,6 +125,12 @@ class Option:
     queue_wait: float = 0.0
     #: a warm box that ends before the step would: a fresh one replaces it
     replace: bool = False
+    #: THE DATA MOVEMENT: the inputs its reads lack (the fork's survey), the copy's seconds and its transfer's money
+    absent_bytes: int = 0
+    transfer: float = 0.0
+    transfer_money: float = 0.0
+    #: a warm box: how long the step extends its life past its idle end (the marginal money's seconds)
+    extends: float = 0.0
     expected: float = 0.0
     price_dph: float = 0.0
     price_source: str = ""
@@ -115,10 +151,11 @@ class Reserved:
     until: float
     attempt: int
     at: float = field(default_factory=time.time)
-    #: the slots it holds and when it should begin and end (its expected run), the queue's model
+    #: the GPU slots and the CPU slots it holds and when it should begin and end (its expected run), the queue's model
     slots: int = 1
     begin: float = 0.0
     end: float = 0.0
+    cpu: int = 0
 
 
 def step_timeout(request: dict) -> float:
@@ -173,9 +210,16 @@ def queue_wait(capacity: int, need: int, held: list[tuple[float, int]], ready: f
     """THE QUEUE WAIT, seconds after `ready`: until `need` of a box's `capacity` slots are free, the steps placed on it
     (`held`: each its expected end and its slots) freeing theirs at their ends; 0 where a fitting slot is free."""
     need = max(1, min(need, capacity))
-    for t in sorted({ready, *(end for end, _ in held if end > ready)}):
-        if capacity - sum(slots for end, slots in held if end > t) >= need:
-            return t - ready
+    running = sorted((end, slots) for end, slots in held if end > ready)
+    used = sum(slots for _, slots in running)
+    if capacity - used >= need:
+        return 0.0
+    #: the steps end in order, each freeing its slots: the first end after which enough are free (one pass, so the
+    #: dispatch path stays fast with a whole executor's steps placed)
+    for end, slots in running:
+        used -= slots
+        if capacity - used >= need:
+            return end - ready
     return 0.0
 
 
@@ -196,10 +240,18 @@ def cold_medians(samples: list[dict], avoids: dict, default: float) -> tuple[flo
 
 class History:
     """THE STEPS' DURATIONS, by the step (its command's digest), in the router's state directory: the last `HISTORY`
-    runs of each, any provider's."""
+    runs of each, any executor's, and the last of every CPU step's (`CPU_CLASS`). Kept in memory, read once and written
+    at most every `HISTORY_WRITE_SECS` (`flush`), never once a step."""
 
-    def __init__(self, path: Path):
+    #: the CPU steps' runs kept: the expected run of a CPU step with none of its own is their median
+    CLASS_RUNS = 50
+
+    def __init__(self, path: Path, now: Callable[[], float] = time.time):
         self.path = path
+        self.now = now
+        self.data = self.read()
+        self.written = now()
+        self.dirty = False
 
     def read(self) -> dict:
         try:
@@ -207,21 +259,68 @@ class History:
         except (OSError, ValueError):
             return {}
 
-    def expected(self, step: str) -> float | None:
+    def expected(self, step: str, cpu: bool = False, scheduler: str | None = None) -> float | None:
+        """A step's expected run, a median: a GPU step's own runs, any executor's; CPU work's own runs on the executor
+        asked about (`scheduler`), else the recent CPU steps there (an executor's start of an action is its own: the
+        desk's docker start is not BuildBuddy's), else its own runs anywhere, else every executor's recent CPU steps."""
         from fsla_devtools.graph import boxes
 
-        runs = self.read().get(step or "", [])
+        own = self.data.get(step or "", [])
+        if cpu:
+            runs = ([r for r in own if r.get("scheduler") == scheduler] or self.data.get(CPU_CLASS + (scheduler or ""))
+                    or own or self.data.get(CPU_CLASS, []))
+        else:
+            runs = own
         return boxes.median([r["secs"] for r in runs]) if runs else None
 
-    def record(self, step: str, secs: float, scheduler: str) -> None:
+    def record(self, step: str, secs: float, scheduler: str, cpu: bool = False) -> None:
         if not step:
             return
-        data = self.read()
-        data[step] = [*data.get(step, []), {"secs": round(secs, 2), "scheduler": scheduler,
-                                            "at": round(time.time())}][-HISTORY:]
+        entry = {"secs": round(secs, 2), "scheduler": scheduler, "at": round(time.time())}
+        self.data[step] = [*self.data.get(step, []), entry][-HISTORY:]
+        if cpu:
+            for key in (CPU_CLASS, CPU_CLASS + scheduler):
+                self.data[key] = [*self.data.get(key, []), entry][-self.CLASS_RUNS:]
+        self.dirty = True
+        if self.now() - self.written >= HISTORY_WRITE_SECS:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.dirty:
+            return
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
         tmp.replace(self.path)
+        self.written, self.dirty = self.now(), False
+
+
+class _Cached:
+    """A JSON file read again only once its mtime or size changed, and looked at at most every `LOOK_SECS`: the
+    dispatch path reads none that did not."""
+
+    #: how stale a file's reading may be (a box's state, a book: each changes at a start, a stop, a session's end)
+    LOOK_SECS = 0.5
+
+    def __init__(self) -> None:
+        self.seen: dict[str, tuple[tuple[int, int], Any, float]] = {}
+
+    def read(self, path: Path, read: Callable[[], Any]) -> Any:
+        key = str(path)
+        held = self.seen.get(key)
+        now = time.monotonic()
+        if held and now - held[2] < self.LOOK_SECS:
+            return held[1]
+        try:
+            st = os.stat(key)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = (0, -1)
+        if held and held[0] == stamp:
+            self.seen[key] = (stamp, held[1], now)
+            return held[1]
+        value = read()
+        self.seen[key] = (stamp, value, now)
+        return value
 
 
 class Prices:
@@ -230,12 +329,16 @@ class Prices:
 
     def __init__(self, path: Path):
         self.path = path
+        self.cache = _Cached()
 
     def read(self) -> dict:
-        try:
-            return json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return {}
+        def load() -> dict:
+            try:
+                return json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                return {}
+
+        return self.cache.read(self.path, load)
 
     def get(self, kind: str, settings: dict, provider: Any, now: float) -> tuple[float, str]:
         """Its price in dollars a running hour and its source: the config's, else the cached one while fresh, else the
@@ -292,47 +395,110 @@ def _start_command(kind: str, timeout: float, replace: str | None, task: str) ->
     return ["bash", "-c", f"{shlex.join([*gpu, replace])} && {shlex.join(start)}"]
 
 
+@dataclass
+class Step:
+    """One step as the placer weighs it: its timeout, its command's digest, the time value, the slots it asks (GPU, and
+    CPU), its owner, whether it locks the clock, whether it is CPU work (Bazel's host platform's, or a test's XML spawn)
+    or needs a quiet host, and what each candidate's reads lack of its inputs (the fork's survey, by scheduler)."""
+
+    timeout: float
+    digest: str
+    value: float
+    need: int = 1
+    task: str | None = None
+    clock: bool = False
+    cpu: bool = False
+    quiet: bool = False
+    absent: dict = field(default_factory=dict)
+
+
+class _Book:
+    """A provider's spend book read through the placer's cache (`_Cached`): every reading method of `boxes.Book`."""
+
+    def __init__(self, book: Any, cache: _Cached):
+        self._book, self._cache = book, cache
+
+    def read(self) -> dict:
+        return self._cache.read(self._book.path, self._book.read)
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(type(self._book), name, None)
+        if not callable(method):
+            return getattr(self._book, name)
+        return lambda *a, **k: method(self, *a, **k)
+
+
 class Placer:
-    """The router's placer over its provider entries (`router.providers`), keeping the steps placed and not ended
-    (`reserved`), the starts it made, and the faults it saw."""
+    """The router's placer over its executors (`router.placed`), keeping the steps placed and not ended (`reserved`),
+    the starts it made, the faults it saw and each executor's last step's end."""
 
     def __init__(self, routing: dict, folder: Path, now: Callable[[], float] = time.time,
                  starter: Callable[[str, list[str], Path], Any] | None = None):
-        from fsla_devtools.graph import boxes, router
+        from fsla_devtools.graph import boxes, cache_reach, router
 
         self.folder = folder
         self.now = now
         self.starter = starter or self._spawn
+        self.routing = routing
         self.entries: dict[str, dict] = {}
-        for entry in router.providers(routing):
-            settings = boxes.filled(boxes.schemas()[entry["kind"]], entry["settings"])
+        for entry in router.placed(routing):
+            kind = entry["kind"]
+            if kind == DESK:
+                capacity = {"gpu": 0, "cpu": int(entry["settings"].get("slots", router.DESK_SLOTS))}
+                self.entries[entry["scheduler"]] = {**entry, "capacity": capacity}
+                continue
+            if kind == BUILDBUDDY:
+                capacity = {"gpu": 0, "cpu": int(config.machine("host.remote_jobs") or 80)}
+                self.entries[entry["scheduler"]] = {**entry, "capacity": capacity}
+                continue
+            settings = boxes.filled(boxes.schemas()[kind], entry["settings"])
             slots = [int(v) for p in entry["platforms"] for k, v in p["properties"].items() if k in router.CONSUMABLE]
-            self.entries[entry["scheduler"]] = {**entry, "settings": settings, "capacity": max(slots, default=1),
-                                                "provider": boxes.provider(entry["kind"], entry["settings"])}
+            capacity = {"gpu": max(slots, default=1), "cpu": int(settings["cpu_slots"]) if entry.get("cpu") else 0}
+            self.entries[entry["scheduler"]] = {**entry, "settings": settings, "capacity": capacity["gpu"],
+                                                "capacities": capacity,
+                                                "provider": boxes.provider(kind, entry["settings"])}
+        for entry in self.entries.values():
+            entry.setdefault("capacities", entry.get("capacity"))
         self.order = list(self.entries)
-        self.history = History(folder / "steps.json")
+        self.history = History(folder / "steps.json", now)
         self.prices = Prices(folder / "prices.json")
+        self.copy_rate = cache_reach.copy_rate(routing, cache_reach.DESK) if routing else cache_reach.COPY_MB_S["local"]
         self.reserved: dict[str, Reserved] = {}
         self.starts: dict[str, Any] = {}
         self.faults: dict[str, tuple[float, str]] = {}
         self.credits: dict[str, tuple[float, float]] = {}
         #: when each start under way should have its worker ready
         self.ready: dict[str, float] = {}
+        #: when each executor's last step ended (the marginal money's idle end), this placer's own knowledge
+        self.last_end: dict[str, float] = {}
+        self.cache = _Cached()
+        self.keys: dict[str, tuple[float, str | None]] = {}
+        self.boxes: dict[str, tuple[float, dict | None, bool]] = {}
+        self.log_file: Any = None
+        self.holds: dict[str, tuple[float, float]] = {}
         self.lock = threading.RLock()
 
-    # -- what a provider is now ------------------------------------------------------------------------------------
+    # -- what an executor is now -----------------------------------------------------------------------------------
 
     def _book(self, entry: dict):
         from fsla_devtools.graph import boxes
 
-        return boxes.book(entry["kind"], entry["settings"])
+        if "book" not in entry:
+            entry["book"] = _Book(boxes.book(entry["kind"], entry["settings"]), self.cache)
+        return entry["book"]
 
     def _box(self, kind: str) -> tuple[dict | None, bool]:
-        """A provider's box state and whether its worker is warm (up: running, its tunnel open)."""
+        """A provider's box state and whether its worker is warm (up: running, its tunnel open), looked at at most
+        every `_Cached.LOOK_SECS`."""
         from fsla_devtools.graph import gpu
 
-        state = gpu.read_state(kind)
-        return state, gpu.up(state)
+        held = self.boxes.get(kind)
+        now = time.monotonic()
+        if held is None or now - held[0] >= _Cached.LOOK_SECS:
+            state = self.cache.read(gpu.state_path(kind), lambda: gpu.read_state(kind))
+            held = (now, state, gpu.up(state))
+            self.boxes[kind] = held
+        return held[1], held[2]
 
     def _starting(self, kind: str) -> bool:
         proc = self.starts.get(kind)
@@ -351,13 +517,24 @@ class Placer:
         self.ready.pop(kind, None)
         return why
 
-    def _healthy(self, entry: dict) -> str | None:
+    def _key_row(self, what: str, path: str) -> str | None:
+        """A key file's row (`router.key_file_row`), read again after `KEY_SECS`: why it is not usable, or None."""
         from fsla_devtools.graph import router
 
+        held = self.keys.get(path)
+        if held is None or self.now() - held[0] >= KEY_SECS:
+            ok, said, fix = router.key_file_row(what, path)
+            held = (self.now(), None if ok else f"{said} ({fix})")
+            self.keys[path] = held
+        return held[1]
+
+    def _healthy(self, entry: dict) -> str | None:
         kind = entry["kind"]
-        ok, what, fix = router.key_file_row(f"{kind}'s key file", entry["settings"]["key_file"])
-        if not ok:
-            return f"{what} ({fix})"
+        if kind == DESK:
+            return None
+        why = self._key_row(f"{kind}'s key file", entry["settings"]["key_file"])
+        if why or kind == BUILDBUDDY:
+            return why
         self._start_failed(kind)
         fault = self.faults.get(kind)
         if fault and self.now() - fault[0] < FAULT_SECS:
@@ -379,27 +556,114 @@ class Placer:
             self.credits[kind] = cached
         return max(0.0, cached[1] - sum(r.worst for r in self.reserved.values() if r.kind == kind))
 
-    # -- one provider's answer -------------------------------------------------------------------------------------
+    def _hold(self, entry: dict, book: Any, state: dict) -> float:
+        """A warm box's idle hold, seconds (the minder's, `gpu.mind`), read again after `HOLD_SECS`."""
+        kind = entry["kind"]
+        held = self.holds.get(kind)
+        if held is None or self.now() - held[0] >= HOLD_SECS:
+            provider = entry["provider"]
+            try:
+                hold = float(book.hold(provider.cold_start_secs, entry["settings"], provider.avoids, None,
+                                       state.get("cold_starts", [])))
+            except (OSError, SystemExit, ValueError, KeyError):
+                hold = float(provider.cold_start_secs)
+            held = (self.now(), hold)
+            self.holds[kind] = held
+        return held[1]
+
+    # -- one executor's answer -------------------------------------------------------------------------------------
 
     def assess(self, scheduler: str, timeout: float, step: str, value_dph: float, need: int = 1,
-               task: str | None = None, clock: bool = False) -> Option:
-        """One provider's answer to a step of `timeout` seconds (its command's digest `step`) asking `need` of its box's
-        slots (`gpu_slots`), at `value_dph` dollars an hour of waiting: the filter, then the cost."""
+               task: str | None = None, clock: bool = False, cpu: bool = False, quiet: bool = False,
+               absent: dict | None = None) -> Option:
+        """One executor's answer to a step of `timeout` seconds (its command's digest `step`) asking `need` of a box's
+        GPU slots (`gpu_slots`) -- or one CPU slot, CPU work (`cpu`); every slot, a quiet host (`quiet`) -- at
+        `value_dph` dollars an hour of waiting, its reads lacking `absent` of its inputs (the fork's survey): the
+        filter, then the cost."""
+        return self._assess(scheduler, Step(timeout, step, value_dph, need, task, clock, cpu, quiet,
+                                            {scheduler: absent} if absent else {}))
+
+    def _assess(self, scheduler: str, s: Step) -> Option:
         entry = self.entries[scheduler]
-        kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
+        kind = entry["kind"]
         out = Option(scheduler, kind)
+        if s.cpu and not entry.get("cpu") and kind in (DESK, BUILDBUDDY):
+            out.why = "it runs no CPU work"
+            return out
+        if not s.cpu and kind in (DESK, BUILDBUDDY):
+            out.why = "it has no GPU: it runs CPU work alone (Bazel's host platform's actions, a test's XML spawn)"
+            return out
+        if s.quiet and kind in (DESK, BUILDBUDDY):
+            out.why = ("a quiet host is a rented box's alone: every build here holds the quiet lock shared"
+                       if kind == DESK else "BuildBuddy's executors share their hosts: no quiet host")
+            return out
         why = self._healthy(entry)
         if why:
             out.why = why
             return out
+        lacking = s.absent.get(scheduler) or {}
+        if lacking and not lacking.get("reads_up", True):
+            out.why = "none of the tiers it reads is up"
+            return out
+        if lacking.get("blobs") and not lacking.get("copy_to_up", True):
+            out.why = f"it lacks {lacking['blobs']} inputs and no tier it reads is up to copy them into"
+            return out
+        out.absent_bytes = int(lacking.get("bytes") or 0)
+        out.transfer = out.absent_bytes / (self.copy_rate * 1e6)
+        out.expected = self.history.expected(s.digest, s.cpu, scheduler) or s.timeout
+        if kind in (DESK, BUILDBUDDY):
+            return self._assess_here(entry, s, out)
+        return self._assess_box(entry, s, out)
+
+    def _queue(self, entry: dict, s: Step, ready: float) -> float:
+        """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
+        are free, the steps placed on the executor freeing theirs at their expected ends."""
+        caps = entry["capacities"]
+        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"]]
+        if s.quiet:
+            needs = {"gpu": caps["gpu"], "cpu": caps["cpu"]}
+        elif s.cpu:
+            needs = {"gpu": 0, "cpu": 1}
+        else:
+            needs = {"gpu": s.need, "cpu": 0}
+        waits = [queue_wait(caps[k], needs[k], [(r.end, r.slots if k == "gpu" else r.cpu) for r in held], ready)
+                 for k in ("gpu", "cpu") if needs[k] and caps[k]]
+        #: a quiet step waits for every step on it whatever their kinds (its drain)
+        if s.quiet:
+            waits.append(max([0.0, *(r.end - ready for r in held)]))
+        return max(waits, default=0.0)
+
+    def _assess_here(self, entry: dict, s: Step, out: Option) -> Option:
+        """The desk (CPU at 0) or BuildBuddy (its plan's price of the run and of the copy's transfer, `router.PLAN`)."""
+        now = self.now()
+        out.warm = True
+        out.queue_wait = self._queue(entry, s, now)
+        if entry["kind"] == BUILDBUDDY:
+            out.price_dph = float(entry["settings"].get("price_dph") or 0.0)
+            per_gb = float(entry["settings"].get("transfer_usd_per_gb") or 0.0)
+            out.transfer_money = per_gb * out.absent_bytes / 1e9
+            out.price_source = f"its plan: ${out.price_dph:g} a running hour, ${per_gb:g} a GB of transfer"
+        else:
+            out.price_source = "the desk: 0"
+        out.time_cost = s.value / 3600.0 * (out.queue_wait + out.transfer + out.expected)
+        out.money = out.price_dph / 3600.0 * out.expected + out.transfer_money
+        out.total = out.time_cost + out.money
+        out.ok = True
+        return out
+
+    def _assess_box(self, entry: dict, s: Step, out: Option) -> Option:
+        kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
+        timeout = s.timeout
         now = self.now()
         book = self._book(entry)
         state, warm = self._box(kind)
+        if s.cpu and not warm:
+            out.why = "its box is not up: CPU work goes to a box already up, never one started for it"
+            return out
         lifetime = settings["minutes"] * 60.0
         wait, billed = cold_medians([*book.samples(), *((state or {}).get("cold_starts") or [])], provider.avoids,
                                     provider.cold_start_secs)
         held = [r for r in self.reserved.values() if r.kind == kind]
-        out.expected = self.history.expected(step) or timeout
         #: WHEN ITS WORKER IS READY: now where it is warm; where its start is under way, when that start should end
         #: (its money already held by the step that began it); else after a cold start of its own
         if warm:
@@ -409,10 +673,10 @@ class Placer:
         else:
             ready, out.start_billed = now + wait, billed
         out.start_wait = ready - now
-        #: THE QUEUE: until a slot that fits the step frees, by the steps placed on it and their expected ends
-        out.queue_wait = queue_wait(entry["capacity"], need, [(r.end, r.slots) for r in held], ready)
+        #: THE QUEUE: until the slots that fit the step free, by the steps placed on it and their expected ends
+        out.queue_wait = self._queue(entry, s, ready)
         begin = ready + out.queue_wait
-        if warm and clock and "lock_clock" not in ((state.get("agent") or {}).get("offers") or []):
+        if warm and s.clock and "lock_clock" not in ((state.get("agent") or {}).get("offers") or []):
             #: a step that locks the clock runs only where the box's host agent offers the clock lock
             out.why = "its box's host agent offers no clock lock (gpu_clock_lock)"
             return out
@@ -420,16 +684,16 @@ class Placer:
             end = state["box"]["created"] + (state.get("minutes") or settings["minutes"]) * 60.0
             if begin + timeout <= end:
                 out.warm = True
-            elif held:
+            elif held or s.cpu:
                 out.why = (f"its box ends in {end - now:.0f} s (its start's cap), before this step could end ("
-                           f"{begin - now:.0f} s to begin, its timeout {timeout:.0f} s), and {len(held)} step(s) are "
-                           "placed on it")
+                           f"{begin - now:.0f} s to begin, its timeout {timeout:.0f} s)"
+                           + (f", and {len(held)} step(s) are placed on it" if held else ""))
                 return out
             else:
                 #: a fresh box replaces it: its own start, then the step
                 out.replace, out.queue_wait = True, 0.0
                 out.start_wait, out.start_billed = wait, billed
-        task = task if task is not None else task_of({})
+        task = s.task if s.task is not None else task_of({})
         if (not out.warm and not self._starting(kind)) and not task:
             out.why = ("its box must start, and no ledger task owns the start (the command's FSLA_TASK, the "
                        f"{TASK_HEADER} header)")
@@ -468,8 +732,21 @@ class Placer:
         if credits is not None:
             out.price_source += f"; credits ${credits:.2f} left this month" + (" cover it: priced at 0"
                                                                                if effective == 0 else ": list price")
-        out.time_cost = value_dph / 3600.0 * (out.start_wait + out.queue_wait + out.expected)
-        out.money = effective / 3600.0 * (out.start_billed + out.expected)
+        if out.warm:
+            #: MARGINAL MONEY (Blake, 2026-11-29): a box already up costs only the time the step extends its life past
+            #: its idle end -- its steps' expected ends, else its last step's end (else its worker's start), plus its
+            #: idle hold, never past its cap; a box whose idle end has passed (its minder stops it at its next look)
+            #: ends now, so a step there extends its life by all of its wait and its run
+            box = state["box"]
+            busy = max([self.last_end.get(kind, state.get("registered_at") or box["created"]),
+                        *(r.end for r in held)])
+            cap_end = box["created"] + (state.get("minutes") or settings["minutes"]) * 60.0
+            idle_end = min(max(now, busy + self._hold(entry, book, state)), cap_end)
+            out.extends = max(0.0, begin + out.expected - idle_end)
+            out.money = effective / 3600.0 * out.extends
+        else:
+            out.money = effective / 3600.0 * (out.start_billed + out.expected)
+        out.time_cost = s.value / 3600.0 * (out.start_wait + out.queue_wait + out.transfer + out.expected)
         out.total = out.time_cost + out.money
         out.ok = True
         return out
@@ -481,7 +758,9 @@ class Placer:
         handler = {"place": self.place, "check": self.check, "done": self.done}.get(op)
         if handler is None:
             return {"refused": f"the placer has no op {op!r}"}
+        asked = time.perf_counter()
         with self.lock:
+            self.waited_us = round((time.perf_counter() - asked) * 1e6)
             return handler(request)
 
     def _expire(self) -> None:
@@ -490,58 +769,70 @@ class Placer:
             if now > held.until:
                 del self.reserved[operation]
 
+    def step(self, request: dict) -> Step:
+        """The step a place request asks about (`Step`): CPU work where it carries no GPU architecture or is a test's
+        XML spawn (its program, `boxes.XML_PROGRAM`, whose timeout an executor's entrypoint holds it to)."""
+        from fsla_devtools.graph import boxes, router
+
+        props = request.get("properties") or {}
+        xml = str(request.get("program") or "").endswith(boxes.XML_PROGRAM)
+        cpu = xml or router.ARCH_PROPERTY not in props
+        timeout = float(boxes.XML_SECS) if xml and not 0 < float(request.get("timeout_s") or 0) <= MAX_GIVEN_SECS \
+            else step_timeout(request)
+        return Step(timeout=timeout, digest=request.get("command_digest") or "", value=time_value(request),
+                    need=int(props.get(router.SLOTS) or 1), task=task_of(request),
+                    clock=props.get("gpu_clock_lock") == router.GRANTED, cpu=cpu,
+                    quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {})
+
     def place(self, request: dict) -> dict:
-        """THE RULE (the module docstring): the cheapest provider that takes the step, started where it must be, its
-        worst case held; or the refusal naming each provider's reason."""
+        """THE RULE (the module docstring): the cheapest executor that takes the step, started where it must be, its
+        worst case held; or the refusal naming each executor's reason."""
         self._expire()
-        timeout = step_timeout(request)
-        value = time_value(request)
-        step = request.get("command_digest") or ""
+        s = self.step(request)
         candidates = [c for c in request.get("candidates", []) if c in self.entries]
         unknown = [c for c in request.get("candidates", []) if c not in self.entries]
         tried = set(request.get("tried") or [])
-        from fsla_devtools.graph import router
-
-        need = int((request.get("properties") or {}).get(router.SLOTS) or 1)
-        task = task_of(request)
-        clock = (request.get("properties") or {}).get("gpu_clock_lock") == router.GRANTED
-        options = [self.assess(c, timeout, step, value, need, task, clock) for c in candidates]
+        options = [self._assess(c, s) for c in candidates]
         fresh = [o for o in options if o.ok and o.scheduler not in tried]
         takers = fresh or [o for o in options if o.ok]
         if not takers:
-            reasons = [f"{o.kind}: {o.why}" for o in options] + [f"{c}: not a provider of this router" for c in unknown]
+            reasons = [f"{o.kind}: {o.why}" for o in options] + [f"{c}: not an executor of this router" for c in unknown]
             needs = ", ".join(f"{k}={v}" for k, v in sorted((request.get("properties") or {}).items()))
-            return {"refused": f"no provider takes this step ({needs}; timeout {timeout:.0f} s): " + "; ".join(reasons)}
-        #: the smallest total; ties to the machine config's order (the candidates' order is the route's, the config's)
+            return {"refused": f"no provider takes this step ({needs}; timeout {s.timeout:.0f} s): " + "; ".join(reasons)}
+        #: the smallest total; ties to the routes' order (the candidates' order: the desk, BuildBuddy, the config's)
         chosen = min(takers, key=lambda o: (round(o.total, 9), candidates.index(o.scheduler)))
         kind = chosen.kind
-        if not chosen.warm and not self._starting(kind):
-            state, _ = self._box(kind)
+        if kind not in (DESK, BUILDBUDDY) and not chosen.warm and not self._starting(kind):
             replace = None
             if chosen.replace:
                 replace = "stop" if self.entries[chosen.scheduler]["provider"].stops else "destroy"
-            self.starts[kind] = self.starter(kind, _start_command(kind, timeout, replace, task),
+            self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.task),
                                              self.folder / f"start-{kind}.log")
             self.ready[kind] = self.now() + chosen.start_wait
         operation = str(request.get("operation"))
-        begin = self.now() + chosen.start_wait + chosen.queue_wait
+        begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
+        caps = self.entries[chosen.scheduler]["capacities"]
+        gpu_slots = caps["gpu"] if s.quiet else (0 if s.cpu else s.need)
+        cpu_slots = caps["cpu"] if s.quiet else (1 if s.cpu else 0)
         self.reserved[operation] = Reserved(operation, chosen.scheduler, kind, chosen.worst,
-                                            begin + timeout + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
-                                            slots=need, begin=begin, end=begin + chosen.expected)
-        if int(request.get("attempt") or 0) > 0:
+                                            begin + s.timeout + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
+                                            slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots)
+        if int(request.get("attempt") or 0) > 0 and kind not in (DESK, BUILDBUDDY):
             self._book(self.entries[chosen.scheduler]).note("retries", {
-                "operation": operation, "step": step, "attempt": int(request["attempt"]),
+                "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
                 "tried": sorted(tried), "why": (request.get("why") or "")[-500:], "worst_usd": round(chosen.worst, 4)})
-        self._log("place", {"operation": operation, "step": step, "timeout_s": timeout, "time_value_dph": value,
-                            "chosen": chosen.scheduler, "options": [asdict(o) for o in options]})
+        self._log("place", {"operation": operation, "step": s.digest, "timeout_s": s.timeout, "time_value_dph": s.value,
+                            "waited_us": getattr(self, "waited_us", 0),
+                            "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"),
+                            "chosen": chosen.scheduler, "options": [dict(vars(o)) for o in options]})
         return {"scheduler": chosen.scheduler}
 
     def check(self, request: dict) -> dict:
         """A step waiting in its provider's queue: a fault where that provider's start failed, or where its box is gone
         -- no worker up and no start under way (a lost box: its scheduler re-queued the step, which no worker will
-        take)."""
+        take). The desk and BuildBuddy are never faulted here."""
         entry = self.entries.get(request.get("scheduler"))
-        if entry is None:
+        if entry is None or entry["kind"] in (DESK, BUILDBUDDY):
             return {}
         kind = entry["kind"]
         why = self._start_failed(kind)
@@ -555,14 +846,20 @@ class Placer:
         return {}
 
     def done(self, request: dict) -> dict:
-        """An attempt's end: its worst case let go, a result's duration recorded as its step's."""
+        """An attempt's end: its worst case let go, its executor's last end noted, a result's duration recorded as its
+        step's (and, CPU work, among the CPU steps')."""
         operation = str(request.get("operation"))
         held = self.reserved.get(operation)
+        cpu = False
         if held and held.scheduler == request.get("scheduler"):
+            cpu = held.cpu > 0 and held.slots == 0
             del self.reserved[operation]
+        entry = self.entries.get(request.get("scheduler"))
+        if entry is not None:
+            self.last_end[entry["kind"]] = self.now()
         if request.get("outcome") in ("result", "timeout") and request.get("duration_s"):
             self.history.record(request.get("command_digest") or "", float(request["duration_s"]),
-                                str(request.get("scheduler")))
+                                str(request.get("scheduler")), cpu)
         self._log("done", {k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
                                                          "duration_s", "retried", "error")})
         return {}
@@ -571,9 +868,14 @@ class Placer:
 
     def refresh(self) -> list[str]:
         """Each provider's price read again where a day passed, and its book reconciled against its billed total where
-        its API gives one (as of the date it names); what was done, one line a provider."""
+        its API gives one (as of the date it names); what was done, one line a provider. The steps' durations
+        written where they changed."""
         said = []
+        with self.lock:
+            self.history.flush()
         for entry in self.entries.values():
+            if entry["kind"] in (DESK, BUILDBUDDY):
+                continue
             kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
             try:
                 price = self.prices.refresh(kind, settings, provider, self.now())
@@ -594,8 +896,9 @@ class Placer:
                                     start_new_session=True)
 
     def _log(self, what: str, record: dict) -> None:
-        with open(self.folder / "placements.jsonl", "a") as log:
-            log.write(json.dumps({"t": round(self.now(), 1), "op": what, **record}, default=str) + "\n")
+        if self.log_file is None:
+            self.log_file = open(self.folder / "placements.jsonl", "a", buffering=1)  # noqa: SIM115 -- the placer's life
+        self.log_file.write(json.dumps({"t": round(self.now(), 1), "op": what, **record}, default=str) + "\n")
 
 
 def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None) -> str:
@@ -652,6 +955,37 @@ def socket_path(folder: Path) -> Path:
     return path
 
 
+def spawn(folder: Path) -> subprocess.Popen:
+    """THE PLACER'S PROCESS (`python -m fsla_devtools.graph.placement serve FOLDER`, the router's supervisor's child): its
+    socket bound before this returns, its output in `FOLDER/placer.log`; it ends with its parent."""
+    from fsla_devtools.graph import front_door
+
+    path = socket_path(folder)
+    path.unlink(missing_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
+    env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
+    with open(folder / "placer.log", "ab") as log:
+        proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.placement", "serve", str(folder)],
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, cwd=folder)
+    deadline = time.time() + 30
+    while not path.exists() and proc.poll() is None and time.time() < deadline:
+        time.sleep(0.05)
+    return proc
+
+
+def main(argv: list[str]) -> int:
+    """`serve FOLDER`: the placer on its socket in FOLDER until its parent (the router's supervisor) is gone."""
+    if argv[:1] != ["serve"] or len(argv) != 2:
+        raise SystemExit("usage: python -m fsla_devtools.graph.placement serve FOLDER")
+    from fsla_devtools.graph import router
+
+    parent = os.getppid()
+    serve(router.settings(), Path(argv[1]))
+    while os.getppid() == parent:
+        time.sleep(1)
+    return 0
+
+
 def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     """The placer on its socket in `folder`, served by threads of this process (the router's supervisor), and its
     providers' prices and books refreshed off the dispatch path (`Placer.refresh`, its first at once)."""
@@ -672,6 +1006,11 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     return server
 
 
-__all__ = ["DEFAULT_STEP_SECS", "HEADERS", "MAX_RETRIES", "SOCKET", "TASK_HEADER", "TIME_VALUE_HEADER", "History",
-           "Option", "Placer", "Prices", "cold_medians", "queue_wait", "reconcile", "serve", "socket_path", "step_timeout",
-           "task_flags", "task_of", "time_value", "urgency_flags"]
+__all__ = ["BUILDBUDDY", "CPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History", "MAX_RETRIES", "Option",
+           "Placer", "Prices", "QUIET", "SOCKET", "Step", "TASK_HEADER", "TIME_VALUE_HEADER", "cold_medians",
+           "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout", "task_flags", "task_of",
+           "time_value", "urgency_flags"]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

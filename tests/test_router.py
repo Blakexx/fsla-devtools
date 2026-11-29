@@ -29,7 +29,7 @@ import fake_agent
 from fake_reach import declared
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import cache_reach, credentials, front_door, platforms, router
+from fsla_devtools.graph import cache_reach, credentials, front_door, gpu, platforms, router
 
 KEY = "dummy-router-key-0123456789"
 #: a provider's platform (every grant, its pool and a resource) and a BuildBuddy pool's
@@ -59,7 +59,7 @@ text = open(sys.argv[1]).read()
 Path(__file__).with_name("seen.json").write_text(text)
 cfg = json.loads(text)
 headers = [s["health"]["backend"]["grpc"]["headers"] for s in cfg["stores"]
-           if "grpc" in s.get("health", {}).get("backend", {})]
+           if "headers" in s.get("health", {}).get("backend", {}).get("grpc", {})]
 print("starting; store headers", json.dumps(headers), flush=True)
 port = int(cfg["servers"][0]["listener"]["http"]["socket_address"].rsplit(":", 1)[1])
 class Status(http.server.BaseHTTPRequestHandler):
@@ -151,9 +151,6 @@ class Schema(Machine):
                 *self.routed()["executors"], {"nebius": {"image": "fsla-box"}, "platforms": ["h100"]}]),
             "are strings or numbers": self.routed(executors=[
                 *self.routed()["executors"], {"nebius": {"key_file": "/n", "ok": True}, "platforms": ["h100"]}]),
-            "never \"host\"": self.routed(executors=[
-                {"buildbuddy": {"key_file": "/k"}, "platforms": ["h100"]},
-                {"nebius": {**NEBIUS, "key_file": "/n"}, "platforms": ["host"]}]),
             "2 BuildBuddy entries": self.routed(executors=[
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["host"]},
                 {"buildbuddy": {"key_file": "/k"}, "platforms": ["a100"]}]),
@@ -256,8 +253,9 @@ class Reach(Machine):
             "slow": {"ref_store": {"name": "TIER_HDD"}}, "slow_direction": "both"})
         self.assertNotIn("TIER_BUILDBUDDY", json.dumps(stores["CAS_NEBIUS"]))
         self.assertNotIn("PROVIDER_CAS", stores)
-        #: the presence rule's source: every shared tier, read-only
-        self.assertEqual(json.dumps(stores["REACH_SOURCE"]).count('"read_only"'), 4)
+        #: the presence rule's source: every shared tier, then the box's own disk through its box, read-only
+        self.assertEqual(json.dumps(stores["REACH_SOURCE"]).count('"read_only"'), 6)
+        self.assertIn('"OWN_NEBIUS"', json.dumps(stores["REACH_SOURCE"]))
         cfg = router.nativelink_config(router.expanded(self.boxed()))
         self.assertEqual(cfg["servers"][1]["services"]["cas"], [{"instance_name": "", "cas_store": "CAS_NEBIUS"}])
         self.assertEqual(cfg["servers"][1]["services"]["ac"], [{"instance_name": "", "ac_store": "LOCAL_AC"}])
@@ -637,7 +635,7 @@ class Samples(unittest.TestCase):
     def test_the_local_sample_is_the_default_path(self):
         self.assertEqual(self.read("local"), ("local", None))
 
-    def test_the_router_sample_routes_its_h100_to_the_nebius_boxes(self):
+    def test_the_router_sample_routes_its_h100_to_the_nebius_boxes_and_places_cpu_work_among_every_executor(self):
         with mock.patch.dict(os.environ, {config.POINTER: str(self.SAMPLES / "router")}):
             config.reload()
             try:
@@ -648,8 +646,10 @@ class Samples(unittest.TestCase):
         self.assertEqual(path, "router")
         self.assertEqual([next(iter(e)) for e in settings["executors"]], ["buildbuddy", "nebius"])
         self.assertFalse(settings["cache"][0]["path"].startswith("~"))
-        [route] = cfg["schedulers"][0]["platform_router"]["routes"]
-        self.assertEqual((route["place"], route["match"]["gpu_arch"]), (["NEBIUS_0"], "sm_90a"))
+        gpu, cpu = cfg["schedulers"][0]["platform_router"]["routes"]
+        self.assertEqual((gpu["place"], gpu["match"]["gpu_arch"]), (["NEBIUS_0", "DESK"], "sm_90a"))
+        self.assertEqual((cpu["place"], cpu["match"]["OSFamily"]), (["DESK", "BUILDBUDDY", "NEBIUS_0"], "Linux"))
+        self.assertEqual(cfg["workers"][0]["local"]["max_inflight_tasks"], 8)
         self.assertIn("forward_headers", json.dumps(cfg))
 
 
@@ -805,3 +805,99 @@ class Lifecycle(Machine):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Executors(Machine):
+    """Blake, 2026-11-29: every executor is a provider offering the platforms it runs -- the desk CPU at 0, BuildBuddy
+    CPU, the boxes CPU and their GPUs -- and the router places every step by one rule; a box's own disk and the desk
+    executor's working store are live copies the router serves a client's read from (T114's open finding)."""
+
+    def everyone(self, **desk) -> dict:
+        value = self.boxed()
+        value["executors"][1]["platforms"] = ["host", "h100"]
+        value["desk"] = {**value["desk"], "platforms": ["host"], "slots": 3, **desk}
+        return value
+
+    def config_for(self, value: dict, image: str | None = None) -> dict:
+        self.host(gpu_platforms=[H100, POOL], remote="router", router=value,
+                  remote_exec_properties={"OSFamily": "Linux",
+                                          "container-image": image or f"docker://{router.box_image()}"})
+        return router.nativelink_config(router.settings())
+
+    def test_the_desk_runs_cpu_work_in_the_router_s_own_process(self):
+        cfg = self.config_for(self.everyone())
+        [worker] = cfg["workers"]
+        local = worker["local"]
+        self.assertEqual(local["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{router.DEFAULT_PORT + 9}")
+        self.assertEqual((local["cas_fast_slow_store"], local["max_inflight_tasks"]), ("DESK_WORKER_CAS", 3))
+        self.assertTrue(local["entrypoint"].endswith("/router/desk/action.sh"))
+        self.assertEqual(local["upload_action_result"], {"ac_store": "AC"})
+        stores = {s["name"]: s for s in cfg["stores"]}
+        self.assertEqual(stores["DESK_WORKER_CAS"]["fast_slow"]["fast"], {"ref_store": {"name": "DESK_WORK"}})
+        self.assertEqual(stores["DESK_WORKER_CAS"]["fast_slow"]["slow"], {"ref_store": {"name": "CAS"}})
+        schedulers = {s["name"]: s for s in cfg["schedulers"]}
+        #: the placer sends it CPU work alone, so it takes whatever properties a step carries
+        self.assertEqual(set(schedulers["DESK"]["simple"]["supported_platform_properties"].values()), {"ignore"})
+        self.assertIn("gpu_arch", schedulers["DESK"]["simple"]["supported_platform_properties"])
+        #: the presence rule covers it: what Bazel reads
+        reach = schedulers["ROUTER"]["platform_router"]["reach"]["children"]["DESK"]
+        self.assertEqual(reach["reads"], ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"])
+
+    def test_the_cpu_route_is_placed_among_every_executor_running_bazel_s_host_platform(self):
+        cfg = self.config_for(self.everyone())
+        routes = cfg["schedulers"][0]["platform_router"]["routes"]
+        cpu = [r for r in routes if "OSFamily" in r["match"]]
+        self.assertEqual([r["place"] for r in cpu], [["DESK", "BUILDBUDDY", "NEBIUS_0"]])
+        #: a box running CPU work takes the host platform's actions (their properties ignored by its scheduler)
+        nebius = {s["name"]: s for s in cfg["schedulers"]}["NEBIUS_0"]["simple"]["supported_platform_properties"]
+        self.assertEqual((nebius["OSFamily"], nebius["container-image"]), ("ignore", "ignore"))
+        #: with BuildBuddy alone running it, it stays BuildBuddy's default, unplaced
+        alone = self.boxed()
+        cfg = self.config_for(alone)
+        self.assertFalse([r for r in cfg["schedulers"][0]["platform_router"]["routes"] if "OSFamily" in r["match"]])
+        self.assertNotIn("workers", cfg)
+
+    def test_a_box_or_the_desk_runs_cpu_work_only_in_the_image_buildbuddy_runs_it_in(self):
+        self.host(gpu_platforms=[H100, POOL], remote="router", router=self.everyone(),
+                  remote_exec_properties={"OSFamily": "Linux", "container-image": "docker://other@sha256:0"})
+        with self.assertRaises(SystemExit) as refused:
+            router.nativelink_config(router.settings())
+        self.assertIn("so a CPU action's result is one wherever it runs", str(refused.exception))
+
+    def test_a_box_s_own_disk_and_the_desk_s_working_store_are_live_copies_bazel_reads_last(self):
+        cfg = self.config_for(self.everyone())
+        stores = {s["name"]: s for s in cfg["stores"]}
+        own = stores["OWN_NEBIUS"]["health"]
+        #: through the first tunnel, down until its box answers: no caller waits on a box that is not up
+        self.assertEqual(own["backend"]["grpc"]["endpoints"],
+                         [{"address": f"grpc://127.0.0.1:{router.DEFAULT_PORT + 30}"}])
+        self.assertTrue(own["start_down"])
+        text = json.dumps(stores["CAS"])
+        self.assertLess(text.index("TIER_BUILDBUDDY"), text.index("DESK_WORK"))
+        self.assertLess(text.index("DESK_WORK"), text.index("OWN_NEBIUS"))
+        self.assertIn("OWN_NEBIUS", json.dumps(stores["REACH_SOURCE"]))
+        #: read-only: nothing is written into a box through the router
+        self.assertNotIn('"update"', json.dumps(stores["CAS"]).split("DESK_WORK")[1])
+        entry = router.providers(router.settings())[0]
+        self.assertIn(f"127.0.0.1:{entry['own_port']}:127.0.0.1:50082",
+                      " ".join(gpu.tunnel_argv(
+                          {"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], None, entry["own_port"])))
+
+    def test_the_desk_s_entrypoint_runs_the_box_image_under_docker_holding_the_quiet_lock_shared(self):
+        self.config_for(self.everyone())
+        text = router.desk_action(router.settings())
+        self.assertIn("docker run --rm --init --network none", text)
+        self.assertIn(router.box_image(), text)
+        self.assertIn("-m fsla_devtools.locks.host --label 'desk executor' --", text)
+        self.assertNotIn("--exclusive", text)
+        self.assertIn("seccomp=", text)
+        done = subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_provider_whose_outputs_the_desk_cannot_read_is_refused(self):
+        value = self.everyone()
+        value["desk"] = {**value["desk"], "reads": ["disk", "hdd", "buildbuddy"], "writes": ["hdd"]}
+        value["executors"][1]["reads"], value["executors"][1]["writes"] = ["disk", "ssd"], ["disk", "ssd"]
+        self.assertIn("none of which the desk reads", router.invalid(value) or "")
+        self.assertIn("the desk runs the platforms", router.invalid(
+            {**self.everyone(), "desk": {**self.everyone()["desk"], "platforms": ["h100"]}}) or "")

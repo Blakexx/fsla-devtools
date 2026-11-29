@@ -1,18 +1,18 @@
 {
     "name": "nativelink",
-    "role": "the router: the build path that is not the default (host.remote \"router\"), the one endpoint every Bazel command of the machine speaks to on localhost -- its cache tiers on the machine's disks and BuildBuddy's last, its executors routed to by each action's platform -- started, configured from the dev config and stopped by the front door (fsla_devtools.graph.router), never by a repository. Our fork's release (Blake, 2026-11-29: NativeLink gets a platform-routing scheduler in our own fork, pinned by devtools from its own release): upstream v1.9.0 plus the platform_router scheduler (branch fsla-routing): routes by platform, children bounded by child_timeout_s, and placed routes whose placer -- fsla_devtools.graph.placement -- chooses each action's scheduler at dispatch and hears each attempt's end, an attempt without a result placed again, its presence rule (`reach`: an action's inputs its child cannot read copied, before it goes, into the nearest live store it reads), and tiers with a health state (`health`: a tier down is absent until a probe finds it answering) under `fast_slow_union` chains, the static (musl) Linux x86_64 build of the fork's release workflow.",
+    "role": "the router: the build path that is not the default (host.remote \"router\"), the one endpoint every Bazel command of the machine speaks to on localhost -- its cache tiers on the machine's disks and BuildBuddy's last, its executors routed to by each action's platform -- started, configured from the dev config and stopped by the front door (fsla_devtools.graph.router), never by a repository. Our fork's release (Blake, 2026-11-29: NativeLink gets a platform-routing scheduler in our own fork, pinned by devtools from its own release): upstream v1.9.0 plus the platform_router scheduler (branch fsla-routing): routes by platform, children bounded by child_timeout_s, and placed routes whose placer -- fsla_devtools.graph.placement -- chooses each action's scheduler at dispatch and hears each attempt's end, an attempt without a result placed again, its presence rule (`reach`: an action's inputs its child cannot read copied, before it goes, into the nearest live store it reads), and tiers with a health state (`health`: a tier down is absent until a probe finds it answering; one usually away may start down) under `fast_slow_union` chains, each placed action's candidates' reach surveyed for the placer (what each lacks of its inputs, the program it runs), the static (musl) Linux x86_64 build of the fork's release workflow.",
     "upstream": "https://github.com/Blakexx/nativelink",
     "fork_of": "https://github.com/TraceMachina/nativelink v1.9.0 (98f86d3b45a28252372b87edcdd0fbe1566c0e05)",
-    "fork_commit": "1c175d86d11f734d9f713aa5d4a637b37b780345",
-    "version": "1.9.0-fsla.5",
+    "fork_commit": "66728ba3e18087d5131828ae78169376a380a42a",
+    "version": "1.9.0-fsla.6",
     "version_string": "nativelink 1.9.0",
-    "release_asset": "nativelink-1.9.0-fsla.5-x86_64-unknown-linux-musl.tar.gz",
-    "release_url": "https://github.com/Blakexx/nativelink/releases/download/v1.9.0-fsla.5/nativelink-1.9.0-fsla.5-x86_64-unknown-linux-musl.tar.gz",
+    "release_asset": "nativelink-1.9.0-fsla.6-x86_64-unknown-linux-musl.tar.gz",
+    "release_url": "https://github.com/Blakexx/nativelink/releases/download/v1.9.0-fsla.6/nativelink-1.9.0-fsla.6-x86_64-unknown-linux-musl.tar.gz",
     "mirror_urls": [
-        "https://api.github.com/repos/Blakexx/nativelink/releases/assets/808406553"
+        "https://api.github.com/repos/Blakexx/nativelink/releases/assets/808752936"
     ],
-    "asset_sha256": "94a5ffb44a60f03c466ed6285221752b407b9ded0bf4ae989548d5e68196ccd0",
+    "asset_sha256": "9fa64dd174d4bc630df386bbceea91dc5897b3483ddad0a99a1d4ba150d14e25",
     "why_not_gated_like_ptxas": "the router moves action results and blobs by their digests and routes actions; it touches neither codegen nor an action's command. Its version is pinned by digest, not ranged, because a router that differs by host is a cache whose behavior differs by host (the release's own limits shape its config: fsla_devtools.graph.router). The fork keeps upstream's Cargo version, so `--version` says 1.9.0; the folder (archive_root) and the digest name the fork's release.",
-    "archive_root": "nativelink-1.9.0-fsla.5",
+    "archive_root": "nativelink-1.9.0-fsla.6",
     "binary_path": "nativelink"
 }

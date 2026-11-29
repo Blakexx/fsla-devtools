@@ -22,9 +22,12 @@ NEEDS = {
     "gpu_counters": Label("//platforms:gpu_counters"),
     "gpu_clock_lock": Label("//platforms:gpu_clock_lock"),
     "gpu_exclusive": Label("//platforms:gpu_exclusive"),
+    #: a quiet host: no other step beside it on its machine (fsla_devtools.graph.platforms.QUIET), a rented box's grant
+    "host_quiet": Label("//platforms:host_quiet"),
 }
 
 _ARCHS = [n for n in NEEDS if n.startswith("sm_")]
+#: the needs a device test may declare beside an architecture: `gpu_device` and the grants
 _GRANTS = [n for n in NEEDS if not n.startswith("sm_")]
 
 #: A NEED THAT NEEDS ANOTHER: a step that locks the clock also needs the device to itself (Blake, 2026-11-29), since a

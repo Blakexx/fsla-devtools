@@ -19,8 +19,12 @@ A STEP'S TIME on a box: its own timeout, which the worker enforces (a test's REA
 (the worker's `max_action_timeout_s`) -- never a constant of its own.
 
 THE TUNNEL is ssh from this machine, the box needing no port but ssh: `-R <worker_port>`, so the worker reaches the
-router's server at 127.0.0.1 on the box. It is opened after the box is verified up and closed before it stops or is
-destroyed.
+router's server at 127.0.0.1 on the box, and on the first, `-L <own_port>`, so the router reaches the box's own disk
+(its worker's NativeLink serves it read-only at `BOX_OWN`: a live copy of what the box made, which Bazel reads last,
+fsla_devtools.graph.cache_reach). It is opened after the box is verified up and closed before it stops or is destroyed.
+
+CPU WORK ON A BOX: an entry that serves Bazel's host platform (`"host"`) takes CPU steps the router places on its box
+while it is up, in the same image, at most `cpu_slots` of them beside its GPU slots (the worker's `max_inflight_tasks`).
 
 THE PREPARED IMAGE (`prepare_script`, run on a box by `bazel --gpu prepare`, saved by `bazel --gpu image FAMILY`): the
 provider's GPU image (its driver) with Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
@@ -86,6 +90,10 @@ BOX_CONFIG = "/etc/fsla-box/worker.json"
 BOX_CAS_GB = 40
 #: the box worker's health listener, on the box's loopback
 BOX_HEALTH = 50081
+#: THE BOX'S OWN DISK AS A LIVE COPY (the presence rule's, for outputs: fsla_devtools.graph.cache_reach): its worker's
+#: NativeLink serves its working store read-only here, on the box's loopback, and the first tunnel forwards the router's
+#: `own_port` to it (`tunnel_argv`)
+BOX_OWN = 50082
 #: the worker's connections to the router through the tunnel: a blob it lacks costs a round trip or two to the desk, so
 #: its fetches are many in flight at once over several connections, not one (measured on Modal, 2026-11-29: one
 #: connection fetched 36 blobs a second)
@@ -145,8 +153,9 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     #: a step's longest run on the box: the box's lifetime (its start's cap), each step's own timeout enforced within it
     lifetime = boxes.filled(boxes.schemas()[provider["kind"]], provider["settings"])["minutes"] * 60
     direct = provider.get("buildbuddy")
-    own = {"disk": {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
-                                   "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}}}
+    disk = {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
+                           "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}}
+    own = {"disk": {"ref_store": {"name": "BOX_DISK"}}}
     if volume:
         own["volume"] = {"filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
                                         "eviction_policy": {"max_bytes": 0}}}
@@ -158,8 +167,12 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
                        "headers": {router.HEADER: router._key(direct["key_file"])}}} if direct else None
     box_cas = cache_reach.worker_chain(provider["kind"], provider["reach"], own, {"ref_store": {"name": "ROUTER_CAS"}},
                                        bb_cas)
+    settings = boxes.filled(boxes.schemas()[provider["kind"]], provider["settings"])
+    gpu_slots = max((int(v["values"][0]) for k, v in router.worker_properties(provider).items()
+                     if k in router.CONSUMABLE), default=1)
     return {
         "stores": [
+            {"name": "BOX_DISK", **disk},
             {"name": "ROUTER_CAS", "grpc": {**grpc, "store_type": "cas"}},
             {"name": "ROUTER_AC", "grpc": {**grpc, "store_type": "ac"}},
             {"name": "BOX_CAS", **box_cas},
@@ -174,9 +187,15 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
             "max_action_timeout_s": lifetime,
             "additional_environment": boxes.STEP_ENV,
             "platform_properties": router.worker_properties(provider),
+            #: a box running CPU work runs its CPU slots beside its GPU slots, and no more
+            **({"max_inflight_tasks": settings["cpu_slots"] + gpu_slots} if provider.get("cpu") else {}),
         }}],
         "servers": [{"name": "health", "listener": {"http": {"socket_address": f"127.0.0.1:{BOX_HEALTH}"}},
-                     "services": {"health": {}}}],
+                     "services": {"health": {}}},
+                    {"name": "own", "listener": {"http": {"socket_address": f"127.0.0.1:{BOX_OWN}"}},
+                     "services": {"cas": [{"instance_name": "", "cas_store": "BOX_DISK"}],
+                                  "bytestream": [{"instance_name": "", "cas_store": "BOX_DISK"}],
+                                  "capabilities": [{"instance_name": ""}]}}],
     }
 
 
@@ -508,12 +527,14 @@ def reach(settings: dict, address: str, tries: int = 40) -> bool:
     return False
 
 
-def tunnel_argv(settings: dict, address: str, worker_port: int, box_port: int | None = None) -> list[str]:
+def tunnel_argv(settings: dict, address: str, worker_port: int, box_port: int | None = None,
+                own_port: int | None = None) -> list[str]:
     """A tunnel: the provider's server on the router (its worker API, CAS and AC), at `box_port` (by default the same
-    port) on the box's loopback."""
+    port) on the box's loopback; with `own_port`, the box's own disk (`BOX_OWN`) at that port on this machine's."""
     host, port = _host_port(address)
+    own = ["-L", f"127.0.0.1:{own_port}:127.0.0.1:{BOX_OWN}"] if own_port else []
     return ["ssh", "-i", settings["ssh_key"], *port, *SSH_OPTIONS, "-N", "-o", "ExitOnForwardFailure=yes",
-            "-R", f"{box_port or worker_port}:127.0.0.1:{worker_port}", f"root@{host}"]
+            "-R", f"{box_port or worker_port}:127.0.0.1:{worker_port}", *own, f"root@{host}"]
 
 
 def open_tunnel(settings: dict, address: str, entry: dict, kind: str | None = None) -> list[int]:
@@ -528,7 +549,8 @@ def open_tunnel(settings: dict, address: str, entry: dict, kind: str | None = No
         for _ in range(TUNNEL_TRIES):
             for i, box_port in enumerate(ports):
                 if procs[i] is None or procs[i].poll() is not None:
-                    procs[i] = subprocess.Popen(tunnel_argv(settings, address, entry["worker_port"], box_port),
+                    procs[i] = subprocess.Popen(tunnel_argv(settings, address, entry["worker_port"], box_port,
+                                                            entry.get("own_port") if i == 0 else None),
                                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                                 start_new_session=True)
             time.sleep(3)

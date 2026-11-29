@@ -24,9 +24,12 @@ bare grpc AC store cannot fill a faster tier), the Execute leg's key sent by Baz
 
 THE ROUTES (Blake, 2026-11-29: NativeLink gets a platform-routing scheduler in our own fork; `routes`): the instance's
 scheduler is the fork's `platform_router`, which sends each action, by its platform properties, to a named child:
-- the BuildBuddy entry's grpc scheduler, the default: every action no route takes, so Bazel's host platform (the CPU
-  work, its properties `host.remote_exec_properties`) and a GPU platform the entry serves as a BuildBuddy pool; with
-  no BuildBuddy entry the router refuses such an action, naming its properties;
+- THE CPU ROUTE (Blake, 2026-11-29: every executor is a provider offering the platforms it runs), where more than one
+  executor runs Bazel's host platform (`placed`: the desk executor, `desk_runs`; BuildBuddy; each provider naming
+  "host"): its properties (`host.remote_exec_properties`) placed among them;
+- the BuildBuddy entry's grpc scheduler, the default: every action no route takes -- Bazel's host platform where
+  BuildBuddy alone runs it, and a GPU platform the entry serves as a BuildBuddy pool; with no BuildBuddy entry the
+  router refuses such an action, naming its properties;
 - the provider entries' (`PROVIDERS`: modal, nebius) simple schedulers, whose workers are their boxes: each dials the
   router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnels the box's
   provider opens), its worker API and the router's own copy as its CAS and AC (THE PRESENCE RULE, below).
@@ -81,8 +84,13 @@ DEFAULT_PORT = 50051
 PROVIDERS = ("modal", "nebius")
 #: the executor kinds an entry may name: BuildBuddy's grpc scheduler (at most one entry, the default), then the providers
 KINDS = ("buildbuddy", *PROVIDERS)
-#: BuildBuddy's settings: the required keys, then the optional ones (a provider's are its own: `_provider_invalid`)
-SETTINGS = {"buildbuddy": (("key_file",), ("endpoint",))}
+#: BuildBuddy's settings: the required keys, then the optional ones (a provider's are its own: `_provider_invalid`);
+#: its plan's prices (`PLAN`) are numbers
+SETTINGS = {"buildbuddy": (("key_file",), ("endpoint", "price_dph", "transfer_usd_per_gb"))}
+#: BUILDBUDDY'S PLAN as the placement prices it (Blake, 2026-11-29: BuildBuddy runs CPU at 0 under its transfer cap): a
+#: running hour of an action (`price_dph`) and a gigabyte of its cache's transfer (`transfer_usd_per_gb`: 0 under the
+#: plan's monthly cap, the Team plan's price past it), each 0 unless the entry says otherwise
+PLAN = ("price_dph", "transfer_usd_per_gb")
 #: the BuildBuddy cache tier's: its key, and the providers' read-only one (THE PRESENCE RULE, above)
 TIER_SETTINGS = {"buildbuddy": (("key_file",), ("endpoint", "providers_key_file"))}
 #: Bazel's own host platform as an executor's `platforms` names it: every action that needs no GPU
@@ -118,6 +126,11 @@ PROVIDER_RETRIES = {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_tim
 NO_WORKER_SECS = 1800
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
+#: the desk executor's worker API (`desk_worker`): the router's port plus this
+DESK_PORT_OFFSET = 9
+#: A PROVIDER'S OWN TIER AS THE ROUTER REACHES IT (`own_store`): its box's own disk, served by its worker's NativeLink on
+#: the box and forwarded to this machine by its first tunnel, at the router's port plus this plus its index
+OWN_PORT_OFFSET = 30
 #: the AC's local tier (on the slowest tier of this machine, behind its health state), and BuildBuddy's AC behind a
 #: completeness check and its health state
 LOCAL_AC = "LOCAL_AC"
@@ -154,8 +167,11 @@ def _kind_invalid(kind: str, value: Any, settings: dict = SETTINGS) -> str | Non
     missing, unknown = [k for k in required if k not in value], sorted(set(value) - set(required + optional))
     if missing or unknown:
         return f"{kind} takes {list(required)} (and {list(optional)}): missing {missing}, unknown {unknown}"
-    if not all(isinstance(v, str) and v for v in value.values()):
+    prices = {k: v for k, v in value.items() if k in PLAN}
+    if not all(isinstance(v, str) and v for k, v in value.items() if k not in PLAN):
         return f"{kind}'s settings are strings, got {value!r}"
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in prices.values()):
+        return f"{kind}'s plan prices {list(PLAN)} are numbers of at least 0, got {prices!r}"
     return None
 
 
@@ -186,9 +202,10 @@ def invalid(value: Any) -> str | None:
     the BuildBuddy tier."""
     if not isinstance(value, dict):
         return "the router is an object {\"cache\", \"executors\", \"port\"}"
-    unknown = sorted(set(value) - {"cache", "desk", "executors", "port"})
+    unknown = sorted(set(value) - {"cache", "desk", "executors", "port", "copy_mb_s"})
     if unknown or "cache" not in value or "desk" not in value:
-        return f"the router takes \"cache\" and \"desk\" (and \"executors\", \"port\"): unknown {unknown}" + (
+        return f"the router takes \"cache\" and \"desk\" (and \"executors\", \"port\", \"copy_mb_s\"): unknown " \
+               f"{unknown}" + (
             "" if "desk" in value else ", and no \"desk\": what Bazel here reads and writes, {\"reads\": [...], "
             "\"writes\": [...]} (README.md#the-reach-table)")
     port = value.get("port", DEFAULT_PORT)
@@ -242,14 +259,13 @@ def invalid(value: Any) -> str | None:
         if len(set(names)) != len(names):
             return f"executor {i}: platforms names a platform twice: {names}"
         for p in names:
-            #: a need set any providers may serve (the router places each step); BuildBuddy's pool serves its own alone
-            if p in served and (kinds[0] not in PROVIDERS or any(k not in PROVIDERS for _, k in served[p])):
+            #: a need set any providers may serve (the router places each step), and Bazel's host platform every
+            #: executor (THE CPU ROUTE); BuildBuddy's pool serves its own alone
+            if p in served and p != HOST_PLATFORM and (kinds[0] not in PROVIDERS
+                                                       or any(k not in PROVIDERS for _, k in served[p])):
                 return f"platform {p!r} is served by executors {[j for j, _ in served[p]]} and {i}: a platform the " \
                        "BuildBuddy entry serves is its pool's alone"
             served.setdefault(p, []).append((i, kinds[0]))
-        if kinds[0] in PROVIDERS and HOST_PLATFORM in names:
-            return f"executor {i} ({kinds[0]}) serves GPU platforms, never \"{HOST_PLATFORM}\": Bazel's host platform's " \
-                   "actions are the BuildBuddy entry's, the routes' default"
     kinds = [next(k for k in KINDS if k in e) for e in executors]
     twice = sorted({k for k in kinds if k in PROVIDERS and kinds.count(k) > 1})
     if twice:
@@ -257,12 +273,45 @@ def invalid(value: Any) -> str | None:
     if kinds.count("buildbuddy") > 1:
         return f"executors name {kinds.count('buildbuddy')} BuildBuddy entries: one, the routes' default, serves its " \
                "platforms"
-    why = cache_reach.invalid(value, kinds)
+    why = _desk_invalid(value["desk"]) or cache_reach.invalid(value, kinds)
     if why:
         return why
-    if port + WORKER_PORT_OFFSET + sum(k in PROVIDERS for k in kinds) > 65536:
+    rates = value.get("copy_mb_s", {})
+    names = {t.get("name") for t in cache if isinstance(t, dict)}
+    if not isinstance(rates, dict) or not all(k in names and isinstance(v, (int, float)) and not isinstance(v, bool)
+                                              and v > 0 for k, v in rates.items()):
+        return f"copy_mb_s maps a cache tier's name to the megabytes a second a copy into or out of it moves, got {rates!r}"
+    if port + OWN_PORT_OFFSET + sum(k in PROVIDERS for k in kinds) > 65536:
         return f"port {port} leaves no room for the providers' worker APIs (port + {WORKER_PORT_OFFSET} + index)"
     return None
+
+
+#: THE DESK AS AN EXECUTOR (Blake, 2026-11-29: every executor is a provider; the desk runs CPU at 0): `host.router.desk`
+#: beside its reach may name the platforms it runs (`DESK_PLATFORMS`: Bazel's host platform), its slots (actions at once)
+#: and its working store's size; the router then runs NativeLink's worker in its own process (`desk_worker`), each action
+#: in the pinned devbox_base under docker as a box runs it, and places CPU work on it like on any executor
+DESK_KEYS = ("reads", "writes", "platforms", "slots", "work_gb")
+DESK_PLATFORMS = (HOST_PLATFORM,)
+DESK_SLOTS = max(1, (os.cpu_count() or 2) // 2)
+DESK_WORK_GB = 10
+
+
+def _desk_invalid(desk: Any) -> str | None:
+    if not isinstance(desk, dict) or sorted(set(desk) - set(DESK_KEYS)):
+        return f"the desk takes {list(DESK_KEYS)}, got {desk!r}"
+    names = desk.get("platforms", [])
+    if not isinstance(names, list) or not set(names) <= set(DESK_PLATFORMS) or len(set(names)) != len(names):
+        return f"the desk runs the platforms {list(DESK_PLATFORMS)} (its CPU work) or none, got {names!r}"
+    for key in ("slots", "work_gb"):
+        n = desk.get(key, 1)
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+            return f"the desk's {key} is a whole number of at least 1, got {n!r}"
+    return None
+
+
+def desk_runs(router: dict) -> bool:
+    """Whether the desk is an executor of the router (`DESK_KEYS`: it names platforms)."""
+    return bool(router["desk"].get("platforms"))
 
 
 def expanded(value: dict) -> dict:
@@ -276,8 +325,11 @@ def expanded(value: dict) -> dict:
     lists = ("platforms", "reads", "writes")
     executors = [{**{k: kind(v) for k, v in e.items() if k not in lists}, **{k: list(e[k]) for k in lists}}
                  for e in value.get("executors", [])]
-    desk = {"reads": list(value["desk"]["reads"]), "writes": list(value["desk"]["writes"])}
-    return {"cache": cache, "desk": desk, "executors": executors, "port": value.get("port", DEFAULT_PORT)}
+    desk = {"reads": list(value["desk"]["reads"]), "writes": list(value["desk"]["writes"]),
+            **({"platforms": list(value["desk"]["platforms"]), "slots": value["desk"].get("slots", DESK_SLOTS),
+                "work_gb": value["desk"].get("work_gb", DESK_WORK_GB)} if value["desk"].get("platforms") else {})}
+    return {"cache": cache, "desk": desk, "executors": executors, "port": value.get("port", DEFAULT_PORT),
+            "copy_mb_s": dict(value.get("copy_mb_s", {}))}
 
 
 def mode() -> str:
@@ -346,8 +398,25 @@ def provider_platforms(router: dict | None = None) -> dict[str, list[str]]:
     for e in router["executors"]:
         if kind_of(e) in PROVIDERS:
             for p in e["platforms"]:
-                out.setdefault(p, []).append(kind_of(e))
+                if p != HOST_PLATFORM:
+                    out.setdefault(p, []).append(kind_of(e))
     return out
+
+
+def host_properties() -> dict[str, str]:
+    """Bazel's host platform's exec properties as an executor sees them (`host.remote_exec_properties`)."""
+    return dict(config.machine("host.remote_exec_properties") or {})
+
+
+def host_image_refused(what: str) -> None:
+    """Refuse `what` running Bazel's host platform's actions unless their image is the box image: a CPU action runs in
+    `host.remote_exec_properties`' container-image on BuildBuddy, and in the box image on a box or the desk, so a
+    result is one cache entry wherever it ran only where the two are one image."""
+    image = host_properties().get("container-image", "")
+    if image.removeprefix("docker://") != box_image():
+        raise SystemExit(f"{what} runs the \"{HOST_PLATFORM}\" platform's actions in the box image {box_image()}, "
+                         f"and host.remote_exec_properties' container-image is {image or 'unset'}: name the box image "
+                         "there (docker://<image>@<digest>), so a CPU action's result is one wherever it runs")
 
 
 def box_image() -> str:
@@ -391,7 +460,12 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
             continue
         index = len(out)
         served = []
+        cpu = HOST_PLATFORM in e["platforms"]
+        if cpu:
+            host_image_refused(f"the {kind} executor")
         for name in e["platforms"]:
+            if name == HOST_PLATFORM:
+                continue
             if name not in declared:
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, which host.gpu_platforms does not "
                                  "declare (README.md#gpu-routing)")
@@ -414,7 +488,8 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
             served.append({"name": name, "properties": props})
         out.append({"kind": kind, "settings": e[kind], "platforms": served, "scheduler": f"{kind.upper()}_{index}",
                     "worker_port": router["port"] + WORKER_PORT_OFFSET + index, "buildbuddy": direct(router, kind),
-                    "reach": cache_reach.entry_reach(router, kind)})
+                    "reach": cache_reach.entry_reach(router, kind), "cpu": cpu,
+                    "own_port": router["port"] + OWN_PORT_OFFSET + index})
     #: each provider's platform once, with every scheduler serving it (its placed route's candidates)
     every: dict[str, tuple[tuple[str, ...], dict]] = {}
     for e in out:
@@ -445,6 +520,27 @@ def direct(router: dict, kind: str) -> dict | None:
         if bb and cache_reach.reads_buildbuddy(router, kind) else None
 
 
+#: the desk executor's scheduler (`desk_runs`)
+DESK_SCHEDULER = "DESK"
+
+
+def placed(router: dict) -> list[dict]:
+    """EVERY EXECUTOR THE ROUTER PLACES ON (Blake, 2026-11-29: every executor is a provider offering the platforms it
+    runs), in the routes' tie order -- the desk where it runs steps, BuildBuddy where it runs Bazel's host platform,
+    then each provider (`providers`' entries): `kind` ("desk", "buildbuddy" or the provider's), `scheduler`, `cpu`
+    (whether it runs Bazel's host platform's actions, CPU work) and `settings`; a provider's every `providers` field."""
+    out: list[dict] = []
+    if desk_runs(router):
+        host_image_refused("the desk")
+        out.append({"kind": "desk", "scheduler": DESK_SCHEDULER, "cpu": True, "settings": router["desk"],
+                    "platforms": []})
+    for e in router["executors"]:
+        if kind_of(e) == "buildbuddy" and HOST_PLATFORM in e["platforms"]:
+            out.append({"kind": "buildbuddy", "scheduler": BUILDBUDDY_SCHEDULER, "cpu": True, "settings": e["buildbuddy"],
+                        "platforms": []})
+    return out + (providers(router) if router["executors"] else [])
+
+
 def routes(router: dict) -> list[dict]:
     """The platform router's routes: one a need set the providers serve, PLACED (`place`) among the schedulers of every
     entry serving it, in the config's order, its match the platform's properties but the consumable ones (two platforms
@@ -459,10 +555,25 @@ def routes(router: dict) -> list[dict]:
         for p in e["platforms"]:
             served.setdefault(p["name"], []).append(e["scheduler"])
             found[p["name"]] = _match(p["properties"])
+    #: A TEST'S XML SPAWN (T108's finding) runs on its test's platform and needs no GPU: the desk, where it runs steps,
+    #: is every GPU route's candidate too, for CPU work alone (fsla_devtools.graph.placement)
+    desk = [DESK_SCHEDULER] if desk_runs(router) else []
     for name, schedulers in served.items():
-        route = {"match": found[name], "place": schedulers}
+        route = {"match": found[name], "place": [*schedulers, *desk]}
         if route not in out:
             out.append(route)
+    #: THE CPU ROUTE: Bazel's host platform's actions placed among every executor running them, where more than one does
+    #: (one alone, BuildBuddy, is the default, unplaced as before)
+    cpu = [e["scheduler"] for e in placed(router) if e["cpu"]]
+    if len(cpu) > 1:
+        match = host_properties()
+        pools = {p["name"]: {**p.get("exec_properties", {}), **routing_properties(p)}
+                 for p in config.machine("host.gpu_platforms") or [] if p["name"] not in served}
+        taken = sorted(n for n, props in pools.items() if match.items() <= props.items())
+        if taken:
+            raise SystemExit(f"the CPU route's match {match} (host.remote_exec_properties) would take the actions of "
+                             f"the pool platforms {taken}: give them an exec property it lacks")
+        out.append({"match": match, "place": cpu})
     return sorted(out, key=lambda r: -len(r["match"]))
 
 
@@ -475,8 +586,32 @@ def worker_properties(provider: dict) -> dict[str, dict]:
         for k, v in p["properties"].items():
             if v not in values.setdefault(k, []):
                 values[k].append(v)
+    if provider.get("cpu"):
+        #: a box running CPU work takes Bazel's host platform's actions too (their image is the box's: `placed`)
+        for k, v in host_properties().items():
+            if v not in values.setdefault(k, []):
+                values[k].append(v)
     return {k: {"values": [str(max(int(v) for v in vs))] if k in CONSUMABLE else vs}
             for k, vs in sorted(values.items())}
+
+
+def own_store(kind: str) -> str:
+    """A provider's own tier as the router reaches it (`OWN_PORT_OFFSET`): read-only, behind its health state, down
+    from the start (`start_down`) and joining while its box serves it."""
+    return f"OWN_{kind.upper()}"
+
+
+#: THE DESK EXECUTOR'S WORKING STORE (its worker's own disk: it links an action's inputs from it) and its worker's CAS
+DESK_WORK = "DESK_WORK"
+DESK_WORKER_CAS = "DESK_WORKER_CAS"
+#: the desk executor's longest step, seconds (each step's own timeout enforced within it)
+DESK_MAX_STEP_SECS = 6 * 3600
+
+
+def desk_dir() -> Path:
+    """The desk executor's directory: its working store and its actions' directories, one filesystem (the worker links
+    between them), and its entrypoint (`desk_action`)."""
+    return state_dir() / "desk"
 
 
 def uploads() -> bool:
@@ -559,9 +694,23 @@ def nativelink_config(router: dict) -> dict:
         stores.append({"name": BUILDBUDDY_AC, **cache_reach.health(f"{bb_name} ac", {"completeness_checking": {
             "backend": {"grpc": {**grpc, "store_type": "ac"}},
             "cas_store": {"ref_store": {"name": cache_reach.tier_store(bb_name)}}}})})
-    stores.append({"name": cache_reach.SOURCE, **cache_reach.source(router)})
+    boxes = providers(router) if router["executors"] else []
+    #: EVERY LIVE COPY, OWN TIERS TOO (T114's open finding, ruled by the presence rule): a provider's box's own disk,
+    #: reached through its box while it is up, and the desk executor's working store, each read-only and last -- an
+    #: output whose every tier of this machine was down when it was written is served from where it was made
+    own = [own_store(b["kind"]) for b in boxes]
+    for b in boxes:
+        stores.append({"name": own_store(b["kind"]), **cache_reach.health(f"{b['kind']} own", {"grpc": {
+            "instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{b['own_port']}"}], "store_type": "cas"}},
+            start_down=True)})
+    if desk_runs(router):
+        stores.append({"name": DESK_WORK, "filesystem": {
+            "content_path": str(desk_dir() / "cas"), "temp_path": str(desk_dir() / "tmp-cas"),
+            "eviction_policy": {"max_bytes": router["desk"]["work_gb"] * GIB}}})
+        own.insert(0, DESK_WORK)
+    stores.append({"name": cache_reach.SOURCE, **cache_reach.source(router, own)})
     desk = t["entries"][cache_reach.DESK]
-    stores.append({"name": "CAS", **cache_reach.router_chain(router, cache_reach.DESK)})
+    stores.append({"name": "CAS", **cache_reach.router_chain(router, cache_reach.DESK, own)})
     #: Bazel's AC: the local tier where the desk reads a tier of this machine, BuildBuddy's where it reads BuildBuddy
     ac_tiers = []
     if any(t["tiers"].get(n, {}).get("kind") == cache_reach.LOCAL for n in desk["reads"]):
@@ -570,7 +719,6 @@ def nativelink_config(router: dict) -> dict:
     if bb and bb_name in desk["reads"]:
         ac_tiers.append(({"ref_store": {"name": BUILDBUDDY_AC}}, bb_name in desk["writes"], False))
     stores.append({"name": "AC", **cache_reach.chain(ac_tiers)})
-    boxes = providers(router) if router["executors"] else []
     for box in boxes:
         stores.append({"name": served_cas(box["kind"]), **cache_reach.router_chain(router, box["kind"])})
     services: dict[str, Any] = {"cas": [{"instance_name": "", "cas_store": "CAS"}],
@@ -584,6 +732,7 @@ def nativelink_config(router: dict) -> dict:
         bb = buildbuddy(router)
         placed = routes(router)
         schedulers = {**({"buildbuddy": BUILDBUDDY_SCHEDULER} if bb else {}),
+                      **({cache_reach.DESK: DESK_SCHEDULER} if desk_runs(router) else {}),
                       **{box["kind"]: box["scheduler"] for box in boxes}}
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
             "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
@@ -596,8 +745,9 @@ def nativelink_config(router: dict) -> dict:
         for box in boxes:
             box_cas = served_cas(box["kind"])
             keys = {k for p in box["platforms"] for k in p["properties"]}
+            host = dict.fromkeys(host_properties(), "ignore") if box.get("cpu") else {}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
-                **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"},
+                **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"},
                 **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
@@ -606,10 +756,102 @@ def nativelink_config(router: dict) -> dict:
                                          "ac": [{"instance_name": "", "ac_store": LOCAL_AC}],
                                          "bytestream": [{"instance_name": "", "cas_store": box_cas}],
                                          "capabilities": [{"instance_name": ""}]}})
+        if desk_runs(router):
+            _desk_executor(router, out, servers, boxes)
         services["execution"] = [{"instance_name": "", "cas_store": "CAS", "scheduler": ROUTER}]
         services["capabilities"] = [{"instance_name": "", "remote_execution": {"scheduler": ROUTER}}]
     out["servers"] = servers
     return out
+
+
+def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dict]) -> None:
+    """THE DESK EXECUTOR in the router's config (`desk_runs`): its scheduler (every property an action may carry
+    ignored: the placer sends it CPU work alone, a host platform's action or a GPU test's XML spawn), its worker API on
+    127.0.0.1, and NativeLink's worker in this same process -- its working store before the router's own CAS (the desk's
+    reach), its results in the router's AC, `max_inflight_tasks` its slots, each action through the desk's entrypoint
+    (`desk_action`: the pinned devbox_base under docker, holding this machine's quiet lock)."""
+    keys = set(host_properties()) | {TIMEOUT, QUIET}
+    for box in boxes:
+        for p in box["platforms"]:
+            keys |= set(p["properties"])
+    for p in config.machine("host.gpu_platforms") or []:
+        keys |= {*p.get("exec_properties", {}), *routing_properties({**p, "image": box_image()})}
+    out["stores"].append({"name": DESK_WORKER_CAS, "fast_slow": {
+        "fast": {"ref_store": {"name": DESK_WORK}}, "slow": {"ref_store": {"name": "CAS"}}}})
+    out["schedulers"].append({"name": DESK_SCHEDULER, "simple": {
+        "supported_platform_properties": dict.fromkeys(sorted(keys), "ignore"), **PROVIDER_RETRIES,
+        "no_worker_action_timeout_s": NO_WORKER_SECS}})
+    port = router["port"] + DESK_PORT_OFFSET
+    servers.append({"name": "worker_api_desk", "listener": {"http": {"socket_address": f"127.0.0.1:{port}"}},
+                    "services": {"worker_api": {"scheduler": DESK_SCHEDULER}}})
+    from fsla_devtools.graph import boxes as box_kinds
+
+    out["workers"] = [{"local": {
+        "name": "desk-",
+        "worker_api_endpoint": {"uri": f"grpc://127.0.0.1:{port}"},
+        "cas_fast_slow_store": DESK_WORKER_CAS,
+        "upload_action_result": {"ac_store": "AC"},
+        "work_directory": str(desk_dir() / "work"),
+        "entrypoint": str(desk_dir() / "action.sh"),
+        "max_action_timeout_s": DESK_MAX_STEP_SECS,
+        "max_inflight_tasks": router["desk"]["slots"],
+        "additional_environment": dict(box_kinds.STEP_ENV),
+        "platform_properties": {},
+    }}]
+
+
+#: A QUIET HOST, a need (fsla_devtools.graph.platforms.QUIET): its exec property, by which the placer drains the executor
+#: for the step and holds it full while it runs; never the desk's (every build here holds the quiet lock shared, so a
+#: quiet step here is no action: README.md#the-host-agent)
+QUIET = platforms.QUIET
+
+
+def desk_action(router: dict) -> str:
+    """THE DESK EXECUTOR'S ENTRYPOINT (bash; `desk_dir()/action.sh`, written at each start): the action's command in the
+    pinned devbox_base under docker as a box runs it -- its directory at the same path, its environment (NativeLink
+    clears the worker's), no network, this user's uid, the box's seccomp profile -- under the step's own timeout
+    (`boxes.STEP_TIMEOUT`), holding this machine's quiet lock shared as every build step does, so a measurement here
+    (the lock exclusive) has the desk to itself, and inside the build's limit (`host.build_limit`) as a build is."""
+    import shlex
+    import shutil
+
+    from fsla_devtools.graph import boxes as box_kinds
+    from fsla_devtools.graph import front_door
+
+    docker = shutil.which("docker") or "/usr/bin/docker"
+    lock = [sys.executable, "-m", "fsla_devtools.locks.host", "--label", "desk executor"]
+    work = str(desk_dir() / "work")
+    run = (f"{shlex.quote(docker)} run --rm --init --network none --user \"$(id -u):$(id -g)\" "
+           f"--security-opt seccomp={shlex.quote(str(desk_dir() / 'seccomp.json'))} "
+           f"-v {shlex.quote(work)}:{shlex.quote(work)} -w \"$PWD\" \"${{env_args[@]}}\" "
+           f"{shlex.quote(box_image())} \"$@\"")
+    return ("#!/bin/bash\n"
+            "# THE DESK EXECUTOR'S ACTION (fsla_devtools.graph.router.desk_action): the pinned devbox_base under docker, "
+            "the quiet lock held\nset -euo pipefail\nenv_args=()\n"
+            "while IFS= read -r -d '' kv; do\n"
+            "  case ${kv%%=*} in PWD|OLDPWD|SHLVL|_|FSLA_STEP_TIMEOUT_S|FSLA_SIDE_CHANNEL) ;; "
+            "*) env_args+=(--env \"${kv%%=*}\") ;; esac\n"
+            "done < <(env -0)\n"
+            + box_kinds.STEP_TIMEOUT
+            + f"export PYTHONPATH={shlex.quote(str(front_door.CHECKOUT))} "
+              f"{config.POINTER}={shlex.quote(str(config.directory()))}\n"
+            #: the build's slice (`host.build_limit`) is the user's systemd manager's, found by its runtime directory,
+            #: which NativeLink's cleared environment does not hold
+            "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n"
+            + box_kinds.step_run(f"{shlex.join(lock)} -- {run}"))
+
+
+def write_desk(router: dict) -> None:
+    """The desk executor's directory made and its entrypoint and seccomp profile written (`desk_action`)."""
+    from fsla_devtools.graph import box_sandbox
+
+    folder = desk_dir()
+    for sub in ("cas", "tmp-cas", "work"):
+        (folder / sub).mkdir(parents=True, exist_ok=True)
+    (folder / "seccomp.json").write_text(box_sandbox.seccomp_text())
+    script = folder / "action.sh"
+    script.write_text(desk_action(router))
+    script.chmod(0o755)
 
 
 def served_cas(kind: str) -> str:
@@ -862,8 +1104,11 @@ def ensure(router: dict | None = None) -> None:
 
     router = router or settings()
     providers(router)
+    routes(router)
     _refuse_unready(router)
     pinned.ensure(PIN)
+    if desk_runs(router):
+        write_desk(router)
     text = json.dumps(nativelink_config(router), indent=2, sort_keys=True) + "\n"
     digest = hashlib.sha256(f"{pinned.installed(PIN)}\n{text}".encode()).hexdigest()
     with host.file_lock(LOCK, label="router"):
@@ -926,9 +1171,9 @@ def serve(unfilled: Path, digest: str, port: int) -> int:
     folder = unfilled.parent
     (folder / "refused").unlink(missing_ok=True)
     routing = settings()
-    #: THE PLACER first, on its socket, before NativeLink can ask it
-    if routing and routes(routing):
-        placement.serve(routing, folder)
+    #: THE PLACER first, on its socket, before NativeLink can ask it: a process of its own (`placement.spawn`), so this
+    #: one's log pump never holds the interpreter a placement waits on
+    placer = placement.spawn(folder) if routing and routes(routing) else None
     text, keys = filled(unfilled.read_text())
     data = text.encode()
     if len(data) > 60000:
@@ -955,6 +1200,8 @@ def serve(unfilled: Path, digest: str, port: int) -> int:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if placer is not None:
+            placer.terminate()
         state = folder / "state.json"
         try:
             if json.loads(state.read_text()).get("supervisor") == os.getpid():

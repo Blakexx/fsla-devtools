@@ -106,13 +106,16 @@ MACHINE: dict[str, dict[str, Key]] = {
         "router": Key("router?", None, "the router's tiers and executors under `remote` \"router\" "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"name\", \"path\", \"size_gb\"}..., "
                       "{\"name\", \"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"desk\": "
-                      "{\"reads\", \"writes\"}, \"executors\": [{\"buildbuddy\": {\"key_file\"}, \"platforms\": "
-                      "[...], \"reads\", \"writes\"}, {\"nebius\": {\"key_file\", ...}, \"platforms\": [...], "
+                      "{\"reads\", \"writes\", \"platforms\"?, \"slots\"?, \"work_gb\"?}, \"executors\": "
+                      "[{\"buildbuddy\": {\"key_file\"}, \"platforms\": [...], \"reads\", \"writes\"}, "
+                      "{\"nebius\": {\"key_file\", ...}, \"platforms\": [...], "
                       "\"reads\", \"writes\"}], \"port\"}: the cache tiers fastest first, each named, BuildBuddy's "
                       "last; the desk's and each executor's tiers it reads, nearest first, and writes (the reach table, "
                       "fsla_devtools.graph.cache_reach; README.md#the-reach-table); each executor with the execution "
-                      "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform: "
-                      "BuildBuddy the default, each provider's platforms to its boxes"),
+                      "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform and "
+                      "placed among the executors serving it (the desk where it names \"platforms\": [\"host\"], "
+                      "BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's name to "
+                      "its copy rate"),
         "buildbuddy_key_file": Key("path?", None, "the BuildBuddy API key's file for the direct path "
                                    "(`remote_executor` on BuildBuddy, and a user rc's BuildBuddy cache): the credential "
                                    "helper hands its key to Bazel for that host, so no rc carries it; mode 0600, read "
@@ -142,9 +145,9 @@ MACHINE: dict[str, dict[str, Key]] = {
                              "registered while Bazel has an executor (`remote_executor`, or the router's). Null or "
                              "[]: this machine's own platform alone"),
         #: THE TIME VALUE (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
-        #: providers rate, and just pick the smallest"): the router places a GPU step where its waiting at this rate plus
-        #: the provider's money is least (fsla_devtools.graph.placement); one command's by `--gpu_urgency`
-        "gpu_time_value_dph": Key("float", 30.0, "dollars an hour of waiting for a GPU step's result, which the router's "
+        #: providers rate, and just pick the smallest"): the router places a step, CPU or GPU, where its waiting at this
+        #: rate plus the executor's money is least (fsla_devtools.graph.placement); one command's by `--gpu_urgency`
+        "gpu_time_value_dph": Key("float", 30.0, "dollars an hour of waiting for a step's result, which the router's "
                                   "placement weighs against a provider's price (a placeholder: set it to what your "
                                   "time is worth); one command's by the front door's `--gpu_urgency=batch` (0: the "
                                   "cheapest money alone) or `--gpu_urgency=<dollars an hour>`"),

@@ -384,7 +384,9 @@ class Worker(_Modal):
         entry = router.providers(config.machine("host.router"))[0]
         stores = {s["name"]: s for s in gpu.worker_config(entry, box_modal.MOUNT)["stores"]}
         tiers = stores["BOX_CAS"]["fast_slow_union"]
-        self.assertEqual(tiers["fast"]["filesystem"]["content_path"], f"{gpu.BOX_ROOT}/cas")
+        #: its disk a named store, which its own server serves too (the router's live copy of what it made)
+        self.assertEqual(tiers["fast"], {"ref_store": {"name": "BOX_DISK"}})
+        self.assertEqual(stores["BOX_DISK"]["filesystem"]["content_path"], f"{gpu.BOX_ROOT}/cas")
         middle = tiers["slow"]["fast_slow_union"]
         self.assertEqual(middle["fast"]["filesystem"]["content_path"], "/vol/cas")
         #: the Volume is bounded by its provider's sweep, never by NativeLink
@@ -451,7 +453,7 @@ class Lifecycle(_Modal):
         written = [(c, s) for c, s in self.commands if gpu.BOX_CONFIG in c]
         self.assertTrue(written[0][0].endswith(box_modal.WORKER["restart"]))
         stores = {s["name"] for s in json.loads(written[0][1])["stores"]}
-        self.assertEqual(stores, {"ROUTER_CAS", "ROUTER_AC", "BOX_CAS"})
+        self.assertEqual(stores, {"BOX_DISK", "ROUTER_CAS", "ROUTER_AC", "BOX_CAS"})
         self.assertIn("/vol/cas", written[0][1])
         with self.assertRaisesRegex(SystemExit, "destroy"):
             gpu.stop()
