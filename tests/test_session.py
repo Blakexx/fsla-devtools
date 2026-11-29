@@ -34,7 +34,8 @@ ROOT = HERE.parent
 STAMP = {"checkout": "tip", "branch": "main", "git_sha": "a" * 40, "diff_sha256": None}
 
 
-class Session(unittest.TestCase):
+class SessionCase(unittest.TestCase):
+    """The fixtures the session's tests share: a runfiles tree and the stub entries."""
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -93,6 +94,8 @@ class Session(unittest.TestCase):
         return session.measure(manifest, self.runfiles, run=run, scratch=self.tmp / "scratch" / run,
                                read_devices=lambda: [{"name": "stub", "driver": "0", "compute_cap": "0.0"}])
 
+
+class Session(SessionCase):
     def test_an_unlocked_host_is_refused_unless_the_session_claims_unlocked_and_the_record_says_which(self):
         fast = self.entry("fast", "fixed", params={"ms": 0.5})
         with self.assertRaisesRegex(session.Refused, "declares no clock lock"):
@@ -181,17 +184,6 @@ class Session(unittest.TestCase):
         row = {r["owner"]: r for r in doc["null"]}["//measure:unbuilt"]
         self.assertIsNone(row["trusted"])
         self.assertIn("no kernel", row["error"])
-
-    def test_the_memory_pass_takes_each_member_alone_and_records_one_that_cannot_set_up(self):
-        manifest = {"session": "//measure:memory", "mode": "memory", "calls": 5, "label": "@ws//measure:memory",
-                    "entries": [self.entry("fast", "fixed", params={"ms": 1.0}), self.entry("unbuilt", "unbuilt")]}
-        out, semantics, provenance = self.measure(manifest)
-        self.assertEqual([(r["owner"], r["status"]) for r in out["rows"]],
-                         [("//measure:fast", "ok"), ("//measure:unbuilt", "failed")])
-        self.assertEqual((out["rows"][0]["calls"], semantics["calls"], semantics["mode"]), (5, 5, "memory"))
-        self.assertEqual(provenance["checkouts"]["//measure:fast"], STAMP)
-        with self.assertRaisesRegex(session.Refused, "no member"):
-            self.measure({**manifest, "entries": [manifest["entries"][1]]})
 
     def run_program(self, *args: str) -> subprocess.CompletedProcess:
         path = "_main/measure/session.session.json"

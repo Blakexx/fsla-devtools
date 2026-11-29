@@ -66,12 +66,22 @@ tree_test(
     data = [":tree"],
 )
 
-#: the suite realizes the cells on the card (torch's CUDA runtime, through the machine's driver), which the hermetic sandbox does not
-#: mount: a test of the device runs outside it, like a tier test (hermetic.json's `kind:_tier_test`)
+#: every test but the device's, in the hermetic sandbox (the device's are `tests/device_*.py`, the next target)
 tree_test(
     name = "tests",
     size = "medium",
     cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"],
+    data = [":tree"],
+    git = True,
+)
+
+#: the tests of the device: the cells realized on the card (torch's CUDA runtime through the machine's driver) and the timing
+#: session's memory pass, which the hermetic sandbox does not mount the driver for, so they run outside it, like a tier test
+#: (hermetic.json's `kind:_tier_test`)
+tree_test(
+    name = "device_tests",
+    size = "medium",
+    cmd = ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "device_*.py"],
     data = [":tree"],
     git = True,
     tags = ["no-sandbox"],
@@ -115,6 +125,7 @@ hermetic_test(
     targets = [
         ":bazelversion",
         ":declarations",
+        ":device_tests",
         ":docrefs",
         ":ruff",
         ":ruff_e3",
@@ -132,6 +143,7 @@ test_suite(
     tests = [
         ":bazelversion",
         ":declarations",
+        ":device_tests",
         ":docrefs",
         ":hermetic",
         ":ruff",

@@ -1,25 +1,17 @@
 """The central registry: every file loads into the one form, every name is computed from its cell's fields and no record
-writes one, a record holds its input and nothing a package runs it with, every carry cell realizes on the device and
-sits in its declared regime, the regime checks have teeth, and the frozen corners stay. Needs torch and a CUDA device --
-the gate runs in a venv with both, and a missing device fails rather than skips; the device tests hold the GPU lock
-shared, with the machine's lock settings but `host.nice` off, so this process's priority is left for the lock tests to
-observe.
+writes one, a record holds its input and nothing a package runs it with, the regime checks have teeth, and the frozen
+corners stay. Needs torch, on the host: the cells' realization on the device is `tests/device_cells.py`.
 `python -m unittest tests.test_central_cells`"""
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 import torch
 
-from fsla_devtools import config
-from fsla_devtools.cells import FILES, build, carry, cell, central, form, layer, producer, qkv
+from fsla_devtools.cells import FILES, build, carry, cell, central, form, producer
 from fsla_devtools.cells.regimes import REGIME_AXES, View, check
-from fsla_devtools.locks.gpu import gpu_lock
 
 #: THE CORNERS, frozen: a named region of the distribution, once a cell, never leaves the registry.
 CORNERS = ("carry-tied-k4-256x256-T1024", "carry-concentrated-256x256-T1024", "carry-flip-256x256-T1536",
@@ -187,50 +179,7 @@ class Names(unittest.TestCase):
             form.cell("flagship-dense", kind="qkv", seed=0, tokens=8)
 
 
-class Realized(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.config = tempfile.TemporaryDirectory()
-        host = {name: config.machine(f"host.{name}") for name in config.MACHINE["host"]}
-        (Path(cls.config.name) / "host.json").write_text(json.dumps(dict(host, nice=False)))
-        cls.pointer = os.environ.get(config.POINTER)
-        os.environ[config.POINTER] = cls.config.name
-        config.reload()
-
-    @classmethod
-    def tearDownClass(cls):
-        os.environ.pop(config.POINTER) if cls.pointer is None else os.environ.__setitem__(config.POINTER, cls.pointer)
-        config.reload()
-        cls.config.cleanup()
-
-    def test_every_carry_cell_realizes_in_its_regime_and_reproduces_from_its_name(self):
-        with gpu_lock(mode="shared"):
-            for c in map(build, central().cells.values()):
-                if c.kind != "carry":
-                    continue
-                with self.subTest(c.name):
-                    drawn = carry.realize(c)
-                    self.assertEqual([tuple(x.shape) for x in drawn.read],
-                                     [(1, c.tokens, c.H * c.group, w) for w in c.routing.topology])
-                    self.assertEqual([tuple(x.shape) for x in drawn.write],
-                                     [(1, c.tokens, c.H, w) for w in c.routing.topology])
-                    self.assertEqual(drawn.entry is not None, c.state == "carried")
-                    del drawn
-                    torch.cuda.empty_cache()
-            cold = cell("carry-cold-64x64-T1024-sup0.125-carried")
-            first, again = carry.realize(cold), carry.realize(cold)
-            self.assertTrue(all(torch.equal(a, b) for a, b in zip(first.write, again.write, strict=True)))
-            self.assertTrue(torch.equal(first.entry, again.entry))
-
-    def test_a_layer_cell_and_a_qkv_cell_realize_their_shapes(self):
-        with gpu_lock(mode="shared"):
-            drawn = layer.realize(cell("layer-alt-entmax1.5-16x16-T128-h2-dec8-fp32"))
-            self.assertEqual((tuple(drawn.x.shape), tuple(drawn.v.shape)), ((2, 136, 128), (2, 136, 2, 64)))
-            self.assertEqual(tuple(drawn.prefill[1].shape), (2, 128, 2, 64))
-            q, k, v = qkv.realize(cell("qkv-L256-dv64"))
-            self.assertEqual({tuple(t.shape) for t in (q, k, v)}, {(1, 1, 256, 64)})
-            self.assertFalse(torch.equal(q, k))
-
+class Producers(unittest.TestCase):
     def test_a_producer_cell_draws_at_its_scale_and_masks_raggedly(self):
         """The SCALE is the cell's reason to exist -- it is what moves the support boundary two implementations
         disagree about -- and the mask is RAGGED, because a uniform mask is a narrower cell and not a masked one."""

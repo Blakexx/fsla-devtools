@@ -4,6 +4,6 @@
   "environment": {},
   "tools": {},
   "opt_outs": {
-    "@@//:tests": "the suite realizes the cells on the card (torch's CUDA runtime through the machine's driver, which the sandbox does not mount): a test of the device, like a tier test"
+    "@@//:device_tests": "the tests of the device realize the cells and the timing session's memory pass on the card (torch's CUDA runtime through the machine's driver, which the sandbox does not mount): a test of the device, like a tier test"
   }
 }
