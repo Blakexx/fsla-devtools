@@ -18,7 +18,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
 | `fsla_devtools.shell_layer` | the hermetic sandbox's shell layer: the pinned dev box base's shell, coreutils and the libraries they load as exact files (`pins/devbox_base_pin.json`, the allowlist's programs), fetched and checked by digest, composed by the front door and linked at one fixed path every workspace's `.bazelrc` mounts from, [below](#the-shell-layer) |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
-| `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (the machine's, counted by its holders) and the named file locks of the machine's own tools |
+| `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (one a card, exclusive or shared; a holder naming no card holds every card's), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (a card's where nvidia-smi locks one card, else the machine's; counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box, whose actions hold its quiet lock) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
@@ -477,10 +477,10 @@ The locks read only those sections, and the GPU, quiet and clock locks are the h
 containers share one of each:
 
 ```python
-from fsla_devtools.locks.gpu import gpu_lock
+from fsla_devtools.locks.gpu import gpu_lock, visible_card
 from fsla_devtools.locks import host
 
-with gpu_lock():                      # a measurement: the device to itself (mode="shared" for a correctness run)
+with gpu_lock(card=visible_card()):   # a measurement: its card to itself (mode="shared" for a correctness run)
     with host.quiet(exclusive=True):  # ...and the host: it waits for every build phase, and none starts beside it
         ...
 with host.quiet(label="tidy"):        # a CPU-heavy tool, as a build: never beside a measurement
@@ -488,9 +488,15 @@ with host.quiet(label="tidy"):        # a CPU-heavy tool, as a build: never besi
 ```
 
 Every lock is a request to the host agent ([below](#the-host-agent); Blake, 2026-11-29: one agent serves every lock),
-held by the holder's own connection, so a holder that dies releases it with its connection. The GPU lock: exclusive for
-a measurement, shared by up to `host.gpu_shared_slots` correctness runs, a pending exclusive request holding back new
-shared ones.
+held by the holder's own connection, so a holder that dies releases it with its connection. The GPU lock is ONE A CARD,
+keyed by the card's uuid (nvidia-smi's `GPU-...`; T138, the agent's protocol 2): exclusive for a measurement, shared by
+up to `host.gpu_shared_slots` correctness runs on the card, a pending exclusive request holding back new shared ones on
+its card alone, so a step on one card of a desk waits on no other card's. A holder names its card (`gpu_lock(card=)`,
+`python -m fsla_devtools.locks.gpu --card <uuid>`, `fsla-host-agent hold --gpu MODE --card <uuid>`): a desk card's
+step names its own, a timing session the one card its process sees (`visible_card()`: CUDA_VISIBLE_DEVICES naming one
+uuid). A holder naming no card -- an older client, an fsla tool, a process that sees every card -- holds every card's lock
+at once, the whole machine's, as before: it waits for each card's holders and holds back what comes after it on each;
+a card the agent does not know is refused, naming the ones it does.
 
 The quiet lock counts nothing: held shared by every other step -- every build phase (the front door), a CPU tier's
 shard, a shared GPU holder (a device test, the sanitizer: after the GPU, on the same connection), the CLI's command --
@@ -507,8 +513,8 @@ command that is not a Bazel action as a build runs (the quiet lock shared, niced
 its own: `cuda-gdb`, `ncu` by hand). A nested
 acquire in the same process or a child is a no-op, so an outer tool that locks can start an inner tool that locks. A
 shared GPU holder and the quiet lock's CLI command lower their own priority (`host.nice`); an exclusive holder, a
-measurement, never does. `with fsla_devtools.locks.clock.held(mhz=None) as cfg:` holds the machine's clock lock through
-the host agent, at `mhz` or the card's default (`clock.levels`), and yields the level locked (`{"mhz", "ghz"}`), or None
+measurement, never does. `with fsla_devtools.locks.clock.held(mhz=None, card=None) as cfg:` holds the clock lock of
+`card` (none: every card) through the host agent, at `mhz` or the card's default (`clock.levels`), and yields the level locked (`{"mhz", "ghz"}`), or None
 where the agent offers no clock lock (the host runs unlocked, which the caller states); the caller proves the lock with
 the device's own reading (`within`). Each step that needs a fixed clock takes it itself, on every platform, and no host
 keeps its clock locked between steps (Blake, 2026-11-29). The agent counts the holders: the first locks, a second at the
@@ -520,12 +526,20 @@ host refuses fails the step naming why.
 
 One host agent a machine, serving every lock (Blake, 2026-11-29), owned here (`fsla_devtools.agent`; the process is
 `fsla_devtools/agent/server.py`): a small process offering a fixed list of operations over a unix socket in
-`host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello` (its protocol, root or not,
-its offers), `gpu_lock {mode}` / `gpu_unlock`, `quiet_lock {mode}` / `quiet_unlock`, `file_lock {name}` / `file_unlock {name}`, `lock_clock {mhz}` /
-`unlock_clock`, `status`, `retire`. A new privileged operation is a new listed function, never a general shell, and
-nothing a config names is run. Its file is also a client, `fsla-host-agent hold --quiet shared|exclusive -- COMMAND`
+`host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello {protocol}` (the
+protocol the connection speaks, the protocols the agent speaks, root or not, the machine's cards by uuid and model, its
+offers), `gpu_lock {mode, card}` / `gpu_unlock {card}`, `quiet_lock {mode}` / `quiet_unlock`, `file_lock {name}` /
+`file_unlock {name}`, `lock_clock {mhz, card}` / `unlock_clock`, `status` (the GPU lock summed as one lock, as before,
+and each card's under `cards`), `retire`. **The protocol is versioned**: the agent speaks 1 and 2 (`server.PROTOCOLS`)
+and answers each hello in the client's own -- 1 to a client that names none, an older client, which refuses any other
+and whose every GPU request is the whole machine's -- so an older client still works; this checkout's client names 2,
+and an agent of protocol 1 is replaced like one lacking a lock (`agent.lacking`). The agent learns the machine's cards at
+its start from nvidia-smi (`--query-gpu=uuid,name`; a test's `--uuid`, never under sudo); one that knows none (no
+driver: CI) has the machine's one GPU lock, and a request naming a card is refused there. A new privileged operation is a new listed function, never a general shell, and
+nothing a config names is run. Its file is also a client, `fsla-host-agent hold [--gpu MODE [--card UUID]] --quiet shared|exclusive -- COMMAND`
 (never under sudo: it runs a command), by which a box's action entrypoint, where no fsla_devtools is installed, holds the
-box's quiet lock for its step. That socket is the sandbox's one lock input: this machine's sandbox mounts the agent's
+box's quiet lock for its step (the quiet lock alone: a box's worker holds its card for the step by the platform's
+resources), and a caller of the GPU lock without fsla_devtools holds a card's (or, naming none, every card's) first. That socket is the sandbox's one lock input: this machine's sandbox mounts the agent's
 directory at itself on every machine (`host:/var/tmp/fsla-agent` in `bazel/hermetic.json`; Bazel 9.3.1 mounts a pair
 writable, so it is the directory's owner that keeps a test from writing it: root's, 0755, under the sudoers rule), where
 a CPU tier's shard takes the quiet lock and a device test the GPU lock (with the quiet lock shared) and the clock lock, and a box's action container
@@ -536,7 +550,10 @@ drops its clock hold; the last clock holder's end resets the clock at once. An a
 (`clock.locked` in its directory), and the next agent resets the clock before it serves.
 
 **The clock backends**, a fixed list the agent picks at its start: `nvidia-smi` (Linux, as root: `nvidia-smi -lgc M,M`,
-`nvidia-smi -rgc`); `windows-task` (WSL, whose driver refuses a lock from Linux: the elevated scheduled tasks
+`nvidia-smi -rgc`, ONE A CARD: each card's SM clock is its own, `-i <uuid>` locking or resetting that card alone and
+no `-i` every card, so a holder naming a card counts on that card's clock and one naming none on every card's);
+`windows-task` (THE MACHINE'S ONE CLOCK: its tasks run `nvidia-smi -lgc M,M` / `-rgc` with no `-i`, every card of the
+Windows host at once, so a card named is the machine's clock; WSL, whose driver refuses a lock from Linux: the elevated scheduled tasks
 `gpu-lock`/`gpu-unlock` fsla's `bazel run //:clock -- --mhz N` registers, which lock at the one level the task's launcher
 names, so a step asking another is refused naming the re-registration); none (the agent then offers no `lock_clock`).
 The level a step asks none for is its card's default, `clock.levels` by the model nvidia-smi names (handed to the agent
@@ -556,7 +573,7 @@ can write runs as root; under sudo it serves `/var/tmp/fsla-agent` alone, a dire
 made it, its socket the sudo user's with mode 0600, a peer of another user refused); without the rule (CI, where no
 privileged operation is offered) it runs as the user from this checkout, offering the GPU and quiet locks, and the clock
 lock where its backend needs no root (WSL's tasks). An agent an older checkout started that offers fewer locks than
-this one takes (`agent.NEEDED`) is retired and replaced at the next command's start once nothing is held of it (the
+this one takes (`agent.NEEDED`) or speaks an older protocol (`server.PROTOCOL`) is retired and replaced at the next command's start once nothing is held of it (the
 front door says it waits while something is).
 
 ```sh
@@ -1070,17 +1087,17 @@ by cost like any provider; a machine may list GPUs of different kinds): where th
 action runs through the card's entrypoint (`router/desk/gpu<i>.sh`, `router.desk_gpu_action`): the desk executor's
 container with that card alone (docker's `--gpus device=<uuid>` and `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on
 another card) and the host agent's directory read-only at its own path (the clock lock a step takes itself), under the
-host agent's GPU lock -- exclusive where the step's platform grants `gpu_exclusive` or asks every slot, shared else --
-and the quiet lock shared after it (`python -m fsla_devtools.locks.gpu --step`), the locks' wait outside the step's
-timeout. Every GPU route lists every card, and the placer refuses one whose card lacks a need, naming why
+host agent's GPU lock of that card -- exclusive where the step's platform grants `gpu_exclusive` or asks every slot,
+shared else -- and the quiet lock shared after it (`python -m fsla_devtools.locks.gpu --step --card <uuid>`), the
+locks' wait outside the step's timeout. Every GPU route lists every card, and the placer refuses one whose card lacks a need, naming why
 (`router.card_serves`: "its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a"); a declared need set no
 provider serves and no BuildBuddy pool names is the cards' route where one serves it, and each card kind's need sets
 that no `host.gpu_platforms` entry declares are platforms of their own (`router.desk_platforms`: the shared one, its
 architecture and its grants but `gpu_exclusive` and what needs it, `sm_86`; and the exclusive one, every grant,
 `sm_86_gpu_clock_lock_gpu_exclusive`), so a machine whose cards are the router's keeps a platform for every device test.
-`local` then holds no device ([GPU routing](#gpu-routing)). The plain path, no router, is as it was. The GPU lock is the
-host agent's one lock of the machine, so on a machine of several cards an exclusive step on one card holds back the
-others' steps too.
+`local` then holds no device ([GPU routing](#gpu-routing)). The plain path, no router, is as it was. The GPU lock is
+one a card (T138), so on a machine of several cards an exclusive step on one card holds back no other card's steps; a
+holder naming no card (a measurement by hand, an fsla tool) waits for every card's.
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made

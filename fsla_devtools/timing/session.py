@@ -61,7 +61,7 @@ from pathlib import Path
 
 from ..config import machine
 from ..locks import clock, host
-from ..locks.gpu import gpu_lock
+from ..locks.gpu import gpu_lock, visible_card
 from ..results.store import run_id
 from . import interpreter
 from .pool import EntryWorker, Pool
@@ -160,12 +160,13 @@ HELD = "FSLA_GPU_LOCK_HELD"
 
 @contextlib.contextmanager
 def machine_locks(label: str, held: bool):
-    """This machine's GPU lock exclusive, then its quiet lock exclusive -- or neither where the platform holds the device
-    (`held`): a box running one action at a time has no build beside it and no other holder of its card."""
+    """This machine's GPU lock exclusive -- of the one card the session sees (`visible_card`), else of every card --
+    then its quiet lock exclusive, or neither where the platform holds the device (`held`): a box running one action at a
+    time has no build beside it and no other holder of its card."""
     if held:
         yield
         return
-    with gpu_lock(mode="exclusive"), host.quiet(exclusive=True, label=label):
+    with gpu_lock(mode="exclusive", card=visible_card()), host.quiet(exclusive=True, label=label):
         yield
 
 
@@ -305,7 +306,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
 
     seed, pool = seed_of(run), Pool()
     try:
-        with machine_locks(f"timing session {p['session']}", held), clock.held() as cfg:
+        with machine_locks(f"timing session {p['session']}", held), clock.held(card=visible_card()) as cfg:
             if cfg is None and p["claim"] != UNLOCKED:
                 raise Refused(f"this host's agent offers no clock lock (`bazel --agent status` says why): a session "
                               f"here is measured only under the claim {UNLOCKED!r}, which {p['session']} does not make")

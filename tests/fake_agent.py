@@ -15,6 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "fsla_devtools" / "agent" / "server.py"
 CARD = "NVIDIA GeForce RTX 3080 Ti"
+#: two fake cards of one machine, by uuid as nvidia-smi names them (the agent's lock is one a card)
+CARD_A = "GPU-aaaaaaaa-0000-0000-0000-000000000001"
+CARD_B = "GPU-bbbbbbbb-0000-0000-0000-000000000002"
 
 
 def short_dir(case: unittest.TestCase) -> Path:
@@ -26,12 +29,13 @@ def short_dir(case: unittest.TestCase) -> Path:
 
 class Agent:
     def __init__(self, case: unittest.TestCase, where: Path, *, slots: int = 2, levels: dict | None = None,
-                 card: str | None = CARD, clock: str | None = None, idle: int = 0):
+                 card: str | None = CARD, clock: str | None = None, idle: int = 0, uuids: tuple[str, ...] = ()):
         self.dir, self.calls = where / "agent", where / "calls"
         levels = {CARD: 1500} if levels is None else levels
         argv = [sys.executable, "-I", str(SERVER), "serve", "--dir", str(self.dir), "--gpu-slots", str(slots),
                 "--clock", clock or f"stub:{self.calls}", "--idle-secs", str(idle),
-                *(f"--level={k}={v}" for k, v in levels.items()), *(["--card", card] if card else [])]
+                *(f"--level={k}={v}" for k, v in levels.items()), *(["--card", card] if card else []),
+                *(f"--uuid={u}" for u in uuids)]
         with open(where / "agent.log", "a") as log:
             self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         case.addCleanup(self.stop)

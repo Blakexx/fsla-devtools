@@ -36,9 +36,11 @@ HOLD_QUIET = ("import sys\n"
               "with host.quiet(exclusive=sys.argv[1] == 'exclusive', label='test-hold'):\n"
               "    print('ACQUIRED', flush=True)\n"
               "    sys.stdin.readline()\n")
-#: an agent an older checkout started: it offers the GPU lock alone, and retires when asked
+#: an agent an older checkout started, of protocol 1: it offers the GPU lock alone (or argv[2]'s, a JSON list), and
+#: retires when asked
 OLD_AGENT = ("import json, os, socket, sys\n"
              "path = sys.argv[1]\n"
+             "offers = json.loads(sys.argv[2]) if sys.argv[2:] else ['gpu_lock']\n"
              "s = socket.socket(socket.AF_UNIX)\n"
              "s.bind(path)\n"
              "s.listen(4)\n"
@@ -47,7 +49,7 @@ OLD_AGENT = ("import json, os, socket, sys\n"
              "    c, _ = s.accept()\n"
              "    for line in c.makefile('r'):\n"
              "        op = json.loads(line)['op']\n"
-             "        c.sendall((json.dumps({'ok': True, 'protocol': 1, 'pid': os.getpid(), 'offers': ['gpu_lock']}"
+             "        c.sendall((json.dumps({'ok': True, 'protocol': 1, 'pid': os.getpid(), 'offers': offers}"
              " if op == 'hello' else {'ok': op == 'retire'}) + '\\n').encode())\n"
              "        if op == 'retire':\n"
              "            os.unlink(path)\n"
@@ -179,6 +181,20 @@ class QuietLock(Configured):
                               text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("'quiet_lock'", done.stdout)
+        self.assertEqual(old.wait(timeout=TIMEOUT_S), 0)
+
+    def test_an_agent_of_protocol_1_offering_every_lock_is_replaced_by_one_whose_gpu_lock_is_a_card_s(self):
+        """T138: the GPU lock a card is protocol 2's; an older agent, though it offers every lock, is replaced."""
+        where = fake_agent.short_dir(self) / "agent"
+        where.mkdir()
+        old = self.spawn(OLD_AGENT, self.env(), str(where / "agent.sock"), json.dumps(list(agent.NEEDED)))
+        self.assertEqual(self.line(old, TIMEOUT_S), "SERVING\n")
+        env = self.env(host={"agent_dir": str(where), "nice": False, "agent_idle_secs": 1,
+                             "scratch": str(self.tmp / "scratch")})
+        done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
+                               "c = agent.ensure()\nprint(c.protocol, agent.lacking(c))\nc.close()\n"], env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (0, "2 []\n"), done.stderr)
         self.assertEqual(old.wait(timeout=TIMEOUT_S), 0)
 
     def test_the_cli_runs_a_command_under_the_lock_its_children_see_held(self):

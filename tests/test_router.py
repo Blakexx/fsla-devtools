@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -949,8 +950,9 @@ class Executors(Machine):
         #: exclusive where the step's platform grants gpu_exclusive or asks every slot, else shared; the quiet lock
         #: shared after it either way, and its wait no part of the step's timeout
         self.assertIn('if [ "${FSLA_GPU_EXCLUSIVE:-}" = granted ] || [ "${FSLA_GPU_SLOTS:-0}" -ge 2 ]', text)
-        self.assertIn("-m fsla_devtools.locks.gpu --step --label 'desk card 0' \"$mode\" -- \"${step_timeout[@]}\" ",
-                      text)
+        #: the GPU lock of this card alone (the agent's lock is one a card): a step on another card waits on none here
+        self.assertIn(f"-m fsla_devtools.locks.gpu --step --card {shlex.quote(CARD['uuid'])} --label 'desk card 0' "
+                      "\"$mode\" -- \"${step_timeout[@]}\" ", text)
         done = subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 

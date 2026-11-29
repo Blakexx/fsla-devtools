@@ -9,7 +9,8 @@ connection for `host.agent_idle_secs` it exits. It starts as root through one su
 (`INSTALLED`, a root-owned copy of `server.py`: `bazel --agent rule` prints the rule and the install), and where that
 rule is not installed (CI, where no privileged operation is offered), as the user from this checkout -- the GPU and
 quiet locks alike, and the clock lock only where its backend needs no root (WSL's scheduled tasks). An agent an older
-checkout started that lacks a lock this one takes (`NEEDED`) is replaced once nothing is held of it. ON A BOX it is a
+checkout started that lacks a lock this one takes (`NEEDED`) or speaks an older protocol than this checkout's
+(`server.PROTOCOL`: 2, the GPU lock a card) is replaced once nothing is held of it. ON A BOX it is a
 system service of the prepared image (fsla_devtools.graph.gpu). A platform grants `gpu_clock_lock` exactly when its
 machine's agent offers `lock_clock` (fsla_devtools.graph.platforms).
 
@@ -55,17 +56,24 @@ def socket_path() -> Path:
 
 
 class Connection:
-    """One connection to the agent: its holds are this connection's, released when it closes."""
+    """One connection to the agent: its holds are this connection's, released when it closes. Its hello names this
+    checkout's protocol (`server.PROTOCOL`), and the agent answers in the one this connection speaks (`protocol`): this
+    checkout's, or 1 from an agent an older checkout started, which takes every GPU request as the whole machine's."""
 
     def __init__(self, sock: socket.socket):
         self.sock, self.reader = sock, sock.makefile("r", encoding="utf-8")
-        self.hello = self.request("hello")
-        if self.hello.get("protocol") != server.PROTOCOL:
+        self.hello = self.request("hello", protocol=server.PROTOCOL)
+        self.protocol = self.hello.get("protocol")
+        if self.protocol not in server.PROTOCOLS:
             self.close()
-            raise SystemExit(f"host agent at {socket_path()} speaks protocol {self.hello.get('protocol')}, this "
-                             f"checkout {server.PROTOCOL}: `bazel --agent stop`, then any bazel command starts this one"
+            raise SystemExit(f"host agent at {socket_path()} speaks protocol {self.protocol}, this checkout "
+                             f"{list(server.PROTOCOLS)}: `bazel --agent stop`, then any bazel command starts this one"
                              + (f" (its installed copy {INSTALLED} is older: `bazel --agent rule` names the install)"
                                 if self.hello.get("root") else ""))
+
+    def cards(self) -> list[str]:
+        """The machine's cards by uuid, as the agent knows them (none from an older agent)."""
+        return [c["uuid"] for c in self.hello.get("cards", [])]
 
     def request(self, op: str, **fields) -> dict:
         self.sock.sendall((json.dumps({"op": op, **fields}) + "\n").encode())
@@ -192,8 +200,10 @@ def start() -> str:
 
 
 def lacking(conn: Connection) -> list[str]:
-    """The locks of `NEEDED` the agent at `conn` does not offer (an agent an older checkout started)."""
-    return [op for op in NEEDED if op not in conn.offers()]
+    """The locks of `NEEDED` the agent at `conn` does not offer, and the GPU lock a card where it speaks an older
+    protocol (an agent an older checkout started)."""
+    return [op for op in NEEDED if op not in conn.offers()] + (
+        [f"GPU lock a card (protocol {server.PROTOCOL})"] if (conn.protocol or 0) < server.PROTOCOL else [])
 
 
 def _replace(conn: Connection) -> None:
@@ -298,11 +308,15 @@ def install_text(user: str | None = None) -> str:
 def describe(hello: dict) -> str:
     clock = hello.get("clock", {})
     lock = ("lock_clock" in hello.get("offers", [])
-            and f"lock_clock ({clock.get('backend')}, {clock.get('card')}, default {clock.get('default_mhz')} MHz"
+            and f"lock_clock ({clock.get('backend')}{', a card' if clock.get('per_card') else ''}, "
+            f"{clock.get('card')}, default {clock.get('default_mhz')} MHz"
             + (f", fixed at {clock['fixed_mhz']} MHz" if clock.get("fixed_mhz") else "") + ")")
     quiet = ", quiet_lock" if "quiet_lock" in hello.get("offers", []) else ""
-    return (f"pid {hello.get('pid')}, {'root' if hello.get('root') else 'unprivileged'}, offers gpu_lock "
-            f"({hello.get('gpu_slots')} shared){quiet}"
+    cards = [c["uuid"] for c in hello.get("cards", [])]
+    return (f"pid {hello.get('pid')}, protocol {hello.get('protocol')}, "
+            f"{'root' if hello.get('root') else 'unprivileged'}, offers gpu_lock "
+            f"({hello.get('gpu_slots')} shared a card, {len(cards)} card(s){': ' + ', '.join(cards) if cards else ''})"
+            f"{quiet}"
             + (f", {lock}" if lock else f"; no clock lock ({clock.get('why_none')})"))
 
 

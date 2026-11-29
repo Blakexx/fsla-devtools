@@ -39,10 +39,11 @@ TIMEOUT_S = 10.0
 ROOT = os.geteuid() == 0
 WHO = "root" if ROOT else "unprivileged"
 
-#: holds the GPU lock in argv[1]'s mode, announces it, and blocks on stdin until told to let go
+#: holds the GPU lock in argv[1]'s mode (of argv[2]'s card, else every card), announces it, and blocks on stdin until
+#: told to let go
 HOLD_GPU_LOCK = ("import sys\n"
                  "from fsla_devtools.locks.gpu import gpu_lock\n"
-                 "with gpu_lock(mode=sys.argv[1]):\n"
+                 "with gpu_lock(mode=sys.argv[1], card=sys.argv[2] if sys.argv[2:] else None):\n"
                  "    print('ACQUIRED', flush=True)\n"
                  "    sys.stdin.readline()\n")
 #: the same for the clock lock, at argv[1]'s level ('' the default), printing what it holds
@@ -342,6 +343,228 @@ class FileLock(AgentCase):
         self.assertIn("bazel --agent start", done.stderr)
 
 
+A, B = fake_agent.CARD_A, fake_agent.CARD_B
+#: a step that runs until told to end
+RUN = "import sys; print('RUNNING', flush=True); sys.stdin.readline()"
+SMI = "/usr/bin/nvidia-smi"
+
+
+class PerCard(AgentCase):
+    """THE GPU LOCK A CARD (T138; protocol 2), on an agent of two fake cards (`--uuid`, no driver asked): this desk has
+    one card, so a second is the agent's own."""
+
+    def two(self, **kw) -> fake_agent.Agent:
+        return self.agent(uuids=(A, B), **kw)
+
+    def step(self, env: dict, mode: str, card: str | None = None) -> subprocess.Popen:
+        """A desk card's step (fsla_devtools.graph.router.desk_gpu_action): `locks.gpu --step` naming `card` (none:
+        every card), running until told to end."""
+        proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", f"--{mode}", "--step",
+                                 *(["--card", card] if card else []), "--", sys.executable, "-c", RUN], env=env,
+                                cwd=fake_agent.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, proc)
+        return proc
+
+    def cards(self) -> dict:
+        return {card: held["gpu"] for card, held in self.connect().call("status")["cards"].items()}
+
+    def raw(self):
+        """An older client's connection (protocol 1): its hello names no protocol, its GPU requests no card."""
+        import socket
+
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(str(self.root / "agent" / server.SOCKET))
+        self.addCleanup(sock.close)
+        reader = sock.makefile("r", encoding="utf-8")
+        self.addCleanup(reader.close)
+
+        def ask(req: dict) -> dict:
+            sock.sendall((json.dumps(req) + "\n").encode())
+            return json.loads(reader.readline())
+        return sock, ask
+
+    def test_hello_reports_the_protocol_each_client_speaks_and_the_machine_s_cards(self):
+        self.two()
+        hello = self.connect().hello
+        self.assertEqual((hello["protocol"], hello["protocols"], hello["cards"], hello["clock"]["per_card"]),
+                         (2, [1, 2], [{"uuid": A, "name": fake_agent.CARD}, {"uuid": B, "name": fake_agent.CARD}], True))
+        _, ask = self.raw()
+        self.assertEqual(ask({"op": "hello"})["protocol"], 1, "an older client, naming none, is answered in its own")
+        self.assertEqual(ask({"op": "hello", "protocol": 9})["protocol"], 2, "one this agent does not speak: its own")
+
+    def test_two_exclusive_steps_on_two_cards_run_at_once(self):
+        self.two()
+        env = self.env()
+        on_a, on_b = self.step(env, "exclusive", A), self.step(env, "exclusive", B)
+        self.assertEqual(self.line(on_a, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.line(on_b, TIMEOUT_S), "RUNNING\n", "a step on one card waited on another card's")
+        held = {"exclusive": True, "shared": 0, "waiting": 0}
+        self.assertEqual(self.cards(), {A: held, B: held})
+        self.assertEqual(self.connect().call("status")["quiet"]["shared"], 2)
+        self.release(on_a)
+        self.release(on_b)
+
+    def test_two_exclusive_steps_on_one_card_queue(self):
+        self.two()
+        env = self.env()
+        first = self.step(env, "exclusive", A)
+        self.assertEqual(self.line(first, TIMEOUT_S), "RUNNING\n")
+        second = self.step(env, "exclusive", A)
+        self.assertIsNone(self.line(second, 1.0), "two exclusive steps ran on one card at once")
+        self.assertEqual(self.cards()[A], {"exclusive": True, "shared": 0, "waiting": 1})
+        self.release(first)
+        self.assertEqual(self.line(second, TIMEOUT_S), "RUNNING\n")
+        self.release(second)
+
+    def test_a_caller_naming_no_card_waits_for_both_and_holds_both(self):
+        self.two()
+        env = self.env()
+        on_a, on_b = self.step(env, "exclusive", A), self.step(env, "exclusive", B)
+        self.assertEqual(self.line(on_a, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.line(on_b, TIMEOUT_S), "RUNNING\n")
+        whole = self.step(env, "exclusive")
+        self.assertIsNone(self.line(whole, 1.0), "a caller naming no card ran beside a card's holder")
+        self.release(on_a)
+        self.assertIsNone(self.line(whole, 1.0), "a caller naming no card ran beside card B's holder")
+        self.release(on_b)
+        self.assertEqual(self.line(whole, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.cards(), {c: {"exclusive": True, "shared": 0, "waiting": 0} for c in (A, B)})
+        #: every card's lock is the whole machine's: a step on either card waits for it, and a shared one too
+        later = self.step(env, "exclusive", B)
+        shared = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        self.assertIsNone(self.line(later, 1.0))
+        self.assertIsNone(self.line(shared, 0.5))
+        self.release(whole)
+        self.assertEqual(self.line(later, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.line(shared, TIMEOUT_S), "ACQUIRED\n")
+        self.release(later)
+        self.release(shared)
+
+    def test_a_waiting_exclusive_holds_back_new_shared_holders_on_its_card_alone(self):
+        self.two()
+        env = self.env()
+        shared_a = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        self.assertEqual(self.line(shared_a, TIMEOUT_S), "ACQUIRED\n")
+        exclusive_a = self.spawn(HOLD_GPU_LOCK, env, "exclusive", A)
+        self.assertIsNone(self.line(exclusive_a, 1.0))
+        late_a = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        self.assertIsNone(self.line(late_a, 1.0), "a shared request walked past a pending exclusive one on its card")
+        shared_b = self.spawn(HOLD_GPU_LOCK, env, "shared", B)
+        self.assertEqual(self.line(shared_b, TIMEOUT_S), "ACQUIRED\n", "card A's pending exclusive held back card B")
+        self.release(shared_a)
+        self.assertEqual(self.line(exclusive_a, TIMEOUT_S), "ACQUIRED\n")
+        self.release(exclusive_a)
+        self.assertEqual(self.line(late_a, TIMEOUT_S), "ACQUIRED\n")
+        self.release(late_a)
+        self.release(shared_b)
+
+    def test_an_older_client_still_works_its_lock_the_whole_machine_s(self):
+        """Protocol 1's client, byte for byte: a hello naming no protocol (it refuses any answer but 1), a GPU request
+        naming no card -- every card's -- and the unlock."""
+        self.two()
+        _, ask = self.raw()
+        hello = ask({"op": "hello"})
+        self.assertEqual((hello["ok"], hello["protocol"], hello["offers"][:3]),
+                         (True, 1, ["gpu_lock", "quiet_lock", "file_lock"]))
+        self.assertTrue(ask({"op": "gpu_lock", "mode": "exclusive"})["ok"])
+        self.assertEqual(self.cards(), {c: {"exclusive": True, "shared": 0, "waiting": 0} for c in (A, B)})
+        on_b = self.step(self.env(), "exclusive", B)
+        self.assertIsNone(self.line(on_b, 1.0), "a card's step ran beside an older client's whole-machine hold")
+        self.assertTrue(ask({"op": "gpu_unlock"})["ok"])
+        self.assertEqual(self.line(on_b, TIMEOUT_S), "RUNNING\n")
+        self.release(on_b)
+        #: its status reads as it did: the GPU lock as one lock
+        self.assertEqual(set(ask({"op": "status"})["gpu"]), {"exclusive", "shared", "waiting"})
+
+    def test_a_card_the_agent_does_not_know_is_refused_and_one_with_no_card_has_the_machine_s_lock(self):
+        self.two()
+        self.assertIn(f"its cards are ['{A}', '{B}']",
+                      self.connect().request("gpu_lock", mode="exclusive", card="GPU-ffffffff-0")["error"])
+        self.root = fake_agent.short_dir(self)
+        self.agent()
+        conn = self.connect()
+        self.assertEqual(conn.hello["cards"], [])
+        self.assertIn("knows no card", conn.request("gpu_lock", mode="exclusive", card=A)["error"])
+        conn.call("gpu_lock", mode="exclusive")
+        self.assertEqual(self.connect().call("status")["gpu"], {"exclusive": True, "shared": 0, "waiting": 0})
+
+    def test_a_box_s_hold_names_its_card(self):
+        """`fsla-host-agent hold --gpu MODE --card UUID`: the card's GPU lock, then the quiet lock, on one connection."""
+        self.two()
+        argv = [sys.executable, "-I", str(server.__file__), "hold", "--dir", str(self.root / "agent")]
+        step = subprocess.Popen([*argv, "--gpu", "exclusive", "--card", A, "--quiet", "shared", "--", sys.executable,
+                                 "-c", RUN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, bufsize=1)
+        self.addCleanup(self.reap, step)
+        self.assertEqual(self.line(step, TIMEOUT_S), "RUNNING\n")
+        status = self.connect().call("status")
+        self.assertEqual((status["cards"][A]["gpu"]["exclusive"], status["cards"][B]["gpu"]["exclusive"],
+                          status["quiet"]["shared"]), (True, False, 1))
+        self.release(step)
+        done = subprocess.run([*argv, "--card", A, "--quiet", "shared", "--", "true"], capture_output=True, text=True,
+                              timeout=TIMEOUT_S)
+        self.assertIn("names the card of the GPU lock `--gpu` asks for", done.stderr)
+
+    def test_a_card_s_clock_is_its_own_where_the_backend_locks_one_card(self):
+        """The stub, as nvidia-smi (`-i <uuid>`): each card counted apart, a request naming none on every card."""
+        fake = self.two()
+        on_a, on_b, whole = self.connect(), self.connect(), self.connect()
+        self.assertEqual(on_a.call("lock_clock", mhz=None, card=A)["mhz"], 1500)
+        self.assertEqual(on_b.call("lock_clock", mhz=1400, card=B)["mhz"], 1400, "card B waited on card A's level")
+        self.assertEqual(fake.lines(), [f"lock 1500 {A}", f"lock 1400 {B}"])
+        self.assertIn(f"the clock of {B} is held at 1400 MHz", whole.request("lock_clock", mhz=1500)["error"])
+        on_b.call("unlock_clock")
+        self.assertEqual(whole.call("lock_clock", mhz=1500)["mhz"], 1500)
+        self.assertEqual(fake.lines(), [f"lock 1500 {A}", f"lock 1400 {B}", f"unlock {B}", f"lock 1500 {B}"])
+        on_a.call("unlock_clock")
+        self.assertEqual(len(fake.lines()), 4, "a holder leaving unlocked a card another holds")
+        self.assertTrue((fake.dir / server.CLOCK_MARK).exists())
+        whole.close()
+        self.settle(lambda: fake.lines()[4:] == [f"unlock {A}", f"unlock {B}"], str(fake.lines()))
+        self.settle(lambda: not (fake.dir / server.CLOCK_MARK).exists(), "the mark stayed with nothing held")
+
+    def test_a_machine_s_clock_is_one_whatever_card_a_step_names(self):
+        """WSL's scheduled tasks (`windows-task`): `nvidia-smi -lgc` with no `-i`, every card's at once."""
+        calls = []
+
+        class MachineClock:
+            name, per_card = "windows-task", False
+
+            def fixed(self):
+                return None
+
+            def lock(self, mhz, card=None):
+                calls.append(("lock", mhz, card))
+
+            def unlock(self, card=None):
+                calls.append(("unlock", card))
+
+        held = server.Agent(self.root, MachineClock(), {fake_agent.CARD: 1500},
+                            [(A, fake_agent.CARD), (B, fake_agent.CARD)], 2, False)
+        self.assertEqual((held.lock_clock(1, None, A), held.lock_clock(2, None, B)), (1500, 1500))
+        self.assertEqual(calls, [("lock", 1500, None)])
+        with self.assertRaisesRegex(server.Refused, "the clock is held at 1500 MHz by 2"):
+            held.lock_clock(3, 1400, B)
+        held.unlock_clock(1)
+        self.assertEqual(calls, [("lock", 1500, None)])
+        held.unlock_clock(2)
+        self.assertEqual(calls, [("lock", 1500, None), ("unlock", None)])
+        self.assertFalse(held.hello()["clock"]["per_card"])
+
+    def test_nvidia_smi_locks_one_card_by_its_uuid_and_every_card_without(self):
+        ran = []
+        saved, server._run = server._run, lambda argv, timeout=60: ran.append(argv) or ""
+        self.addCleanup(setattr, server, "_run", saved)
+        smi = server.NvidiaSmi(SMI)
+        smi.lock(1500, A)
+        smi.unlock(A)
+        smi.lock(1500)
+        smi.unlock()
+        self.assertEqual(ran, [[SMI, "-i", A, "-lgc", "1500,1500"], [SMI, "-i", A, "-rgc"], [SMI, "-lgc", "1500,1500"],
+                               [SMI, "-rgc"]])
+
+
 class ClockLock(AgentCase):
     def test_the_first_holder_locks_at_the_default_a_second_joins_and_the_last_one_out_unlocks(self):
         fake = self.agent()
@@ -430,8 +653,9 @@ class RuleAndCheck(AgentCase):
         done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
                                "for ok, what, fix in agent.checks(): print(ok, what)\n"], env=env, capture_output=True,
                               text=True, timeout=60)
-        self.assertIn(f"True host agent at {fake.dir / server.SOCKET}: pid {fake.proc.pid}, {WHO}, offers "
-                      "gpu_lock (2 shared), quiet_lock, lock_clock (stub, NVIDIA GeForce RTX 3080 Ti, default 1500 MHz)",
+        self.assertIn(f"True host agent at {fake.dir / server.SOCKET}: pid {fake.proc.pid}, protocol 2, {WHO}, offers "
+                      "gpu_lock (2 shared a card, 0 card(s)), quiet_lock, lock_clock (stub, NVIDIA GeForce RTX 3080 Ti, "
+                      "default 1500 MHz)",
                       done.stdout, done.stderr)
         #: a machine with no device (CI) runs one too: its quiet lock is every build's
         done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"

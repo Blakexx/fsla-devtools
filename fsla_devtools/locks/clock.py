@@ -5,7 +5,9 @@ itself, on every platform, through the machine's one counted lock (Blake, 2026-1
 A GPU's boost governor moves the SM clock with power, and a kernel number is comparable
 across runs only at one clock (fsla's `docs/internals/common/sm_clock.md`). How a clock is locked
 is a fact about the HOST, so it is the agent's: one of its fixed backends (`nvidia-smi -lgc` as root on Linux, the
-Windows host's elevated scheduled tasks under WSL), never a command a config names. A step asks for a level, or for the
+Windows host's elevated scheduled tasks under WSL), never a command a config names -- a card's clock its own under
+nvidia-smi (`-i <uuid>` locks that card alone), the machine's one under WSL's tasks (their `-lgc` names no card).
+A step asks for a level, or for the
 card's default (the machine config's `clock.levels`); the agent locks it for the machine's first holder, joins a second
 at the same level, and resets it when the last one out releases it -- or when the last holder's connection closes, so a
 step that died holding never leaves the clock locked under the next. No host keeps its clock locked between steps.
@@ -47,9 +49,11 @@ _HELD: list[dict | None] = []
 
 
 @contextlib.contextmanager
-def held(mhz: int | None = None) -> Iterator[dict | None]:
-    """The machine's clock locked for the block at `mhz`, or at the card's default: `{"mhz", "ghz"}`, the level the agent
-    locked; None where this host's agent offers no clock lock, where nothing is held."""
+def held(mhz: int | None = None, card: str | None = None) -> Iterator[dict | None]:
+    """The clock of `card` (its uuid; None: every card) locked for the block at `mhz`, or at the card's default:
+    `{"mhz", "ghz"}`, the level the agent locked; None where this host's agent offers no clock lock, where nothing is
+    held. A card's clock is its own where the agent's backend locks one card (nvidia-smi's `-i`), else the machine's
+    (WSL's scheduled tasks), so the card named is the machine's clock there."""
     if _HELD:
         if mhz is not None and _HELD[-1] and mhz != _HELD[-1]["mhz"]:
             raise SystemExit(f"CLOCK: a nested hold asks {mhz} MHz under this process's hold at {_HELD[-1]['mhz']}")
@@ -63,7 +67,8 @@ def held(mhz: int | None = None) -> Iterator[dict | None]:
     try:
         cfg = None
         if conn is not None and "lock_clock" in conn.offers():
-            reply = conn.request("lock_clock", mhz=mhz)
+            reply = conn.request("lock_clock", mhz=mhz,
+                                 **({"card": card} if card is not None and conn.protocol >= 2 else {}))
             if not reply.get("ok"):
                 raise SystemExit(f"CLOCK: the host agent refuses the lock: {reply.get('error')}")
             cfg = {"mhz": reply["mhz"], "ghz": reply["mhz"] / 1000.0}

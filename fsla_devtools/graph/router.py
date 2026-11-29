@@ -1016,9 +1016,10 @@ def desk_gpu_action(router: dict, card: dict) -> str:
     pinned devbox_base under docker as a box runs it (`desk_action`'s environment, no network, this user's uid, the box's
     seccomp profile) with this card alone -- docker's `--gpus device=<uuid>` and `CUDA_VISIBLE_DEVICES=<uuid>`, so no
     step lands on another card -- and the host agent's directory at its own path (its socket: the clock lock a step takes
-    itself); under the host agent's GPU lock, exclusive where the step asks the card to itself (`GPU_MODE_ENV`) and
-    shared else, and the quiet lock shared after it either way (`fsla_devtools.locks.gpu --step`): a measurement here
-    (the GPU lock and the quiet lock exclusive) has the card and the desk to itself, and a step here waits for it."""
+    itself); under the host agent's GPU lock OF THIS CARD (`--card <uuid>`: the agent's lock is one a card, so a step on
+    one card waits on no other card's), exclusive where the step asks the card to itself (`GPU_MODE_ENV`) and shared
+    else, and the quiet lock shared after it either way (`fsla_devtools.locks.gpu --step`): a measurement here (the GPU
+    lock and the quiet lock exclusive) has the card and the desk to itself, and a step here waits for it."""
     import shlex
     import shutil
 
@@ -1026,7 +1027,8 @@ def desk_gpu_action(router: dict, card: dict) -> str:
     from fsla_devtools.graph import front_door
 
     docker = shutil.which("docker") or "/usr/bin/docker"
-    lock = [sys.executable, "-m", "fsla_devtools.locks.gpu", "--step", "--label", f"desk card {card['index']}"]
+    lock = [sys.executable, "-m", "fsla_devtools.locks.gpu", "--step", "--card", card["uuid"], "--label",
+            f"desk card {card['index']}"]
     work, agent_dir = str(desk_dir() / "work"), str(config.machine("host.agent_dir"))
     uuid = shlex.quote(card["uuid"])
     run = (f"{shlex.quote(docker)} run --rm --init --gpus '\"device={card['uuid']}\"' --ipc=host --network none "

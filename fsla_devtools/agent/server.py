@@ -4,11 +4,20 @@ fixed list of operations over a unix socket, the one host input a sandboxed acti
 devices. A new privileged operation is a new listed function here, never a general shell.
 
 THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
-- `hello`: the agent's protocol, whether it runs as root, and what it offers (`gpu_lock`, `quiet_lock`, and
-  `lock_clock` where its clock backend can lock this machine's clock);
-- `gpu_lock {mode}` / `gpu_unlock`: THE GPU LOCK, `exclusive` (a measurement: the device to itself) or `shared` (a
-  correctness run: up to `--gpu-slots` at once); a pending exclusive request holds back every new shared one, so a stream
-  of correctness runs never starves a measurement; requests of one mode are granted in their order;
+- `hello {protocol}`: the protocol this connection speaks -- the one the client names where this agent speaks it, else
+  this agent's own (`PROTOCOL`), and 1 for a client that names none (an older client, which refuses any other), so an
+  older client still works -- the protocols the agent speaks (`protocols`), whether it runs as root, the machine's cards
+  (`cards`, each its uuid and model) and what it offers (`gpu_lock`, `quiet_lock`, `file_lock`, and `lock_clock` where
+  its clock backend can lock this machine's clock);
+- `gpu_lock {mode, card}` / `gpu_unlock {card}`: THE GPU LOCK, ONE A CARD (protocol 2; T138), keyed by the card's uuid
+  (nvidia-smi's `GPU-...`, the CUDA_VISIBLE_DEVICES a step on that card runs under): `exclusive` (a measurement: the
+  card to itself) or `shared` (a correctness run: up to `--gpu-slots` at once on the card); a pending exclusive request
+  holds back every new shared one on its card alone, so a stream of correctness runs never starves a measurement and a
+  measurement on one card holds back nothing on another; requests are granted in their order. A request naming no card
+  (`card` absent or null: protocol 1's only form, an older client's) is every card's -- the whole machine's lock, as
+  before -- held on every card at once, so it waits for each card's holders and holds back what comes after it on each;
+  a card the agent does not know is refused, naming the ones it does. `gpu_unlock` with no card releases every GPU hold
+  of the connection;
 - `quiet_lock {mode}` / `quiet_unlock`: THE QUIET LOCK (Blake, 2026-11-29: one agent serves every lock), the host's "no
   build beside a measurement": `shared` by every other step (a build phase, a CPU tier's shard), any number at once,
   `exclusive` by the quiet step (a measurement, after the GPU lock), a pending exclusive request holding back every new
@@ -16,9 +25,14 @@ THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
 - `file_lock {name}` / `file_unlock {name}`: A NAMED FILE LOCK, one exclusive holder of a name (`FILE_NAME`) at a time:
   the machine's own tools' mutual exclusion over one shared file each (the router's state, a GPU box's, the worktree
   census, a Bazel server's start), waiters granted in their order;
-- `lock_clock {mhz}` / `unlock_clock`: THE SM CLOCK, at the requested level or, for `mhz` null, the card's default (the
-  machine config's `clock.levels`, handed to the agent as `--level`), counted by its holders: the first locks, a second
-  at the same level joins, one at another level is refused while the clock is held, and the last one out resets it;
+- `lock_clock {mhz, card}` / `unlock_clock`: THE SM CLOCK, at the requested level or, for `mhz` null, the card's
+  default (the machine config's `clock.levels` by the card's model, handed to the agent as `--level`), counted by its
+  holders: the first locks, a second at the same level joins, one at another level is refused while the clock is held,
+  and the last one out resets it. ONE A CARD WHERE A CARD'S CLOCK IS ITS OWN: under `nvidia-smi` each card's SM clock is
+  independent (`nvidia-smi -i <uuid> -lgc M,M` locks that card alone, `-i <uuid> -rgc` resets it; without `-i` both act
+  on every card), so a request naming a card counts on that card's clock and one naming none on every card's; under
+  `windows-task` the clock is the machine's (the registered tasks run `nvidia-smi -lgc M,M` / `-rgc` with no `-i`: every
+  card of the Windows host at once), so a card named is the machine's clock;
 - `status`: the holds; `retire`: the agent exits now where nothing is held (`bazel --agent stop`).
 
 `hold --quiet MODE -- COMMAND` (a client, never under sudo) runs COMMAND holding the quiet lock on its own connection:
@@ -61,8 +75,10 @@ import threading
 import time
 from pathlib import Path
 
-#: the protocol a client and this agent speak; a client refuses another
-PROTOCOL = 1
+#: the protocol this agent speaks at most (2: the GPU lock and the clock lock name a card); it speaks each client's own
+#: where it is listed in `PROTOCOLS`, and 1 to a client that names none in its hello (an older client)
+PROTOCOL = 2
+PROTOCOLS = (1, 2)
 DEFAULT_DIR = "/var/tmp/fsla-agent"
 SOCKET = "agent.sock"
 #: the agent's own lock: one agent a directory
@@ -80,6 +96,10 @@ MODES = ("exclusive", "shared")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 #: a named file lock's key among the agent's locks
 FILE = "file:"
+#: the GPU lock's and the clock's one key where the agent knows no card (no driver, or a clock that is the machine's)
+MACHINE = "*"
+#: a card's uuid as nvidia-smi names it
+UUID = re.compile(r"GPU-[0-9a-fA-F-]{8,64}")
 _LEVEL = re.compile(r"-lgc (\d+),(\d+)")
 
 
@@ -110,6 +130,7 @@ def _which(name: str) -> str | None:
 
 class NoClock:
     name = "none"
+    per_card = False
 
     def __init__(self, why: str):
         self.why = why
@@ -119,8 +140,10 @@ class NoClock:
 
 
 class NvidiaSmi:
-    """Linux, as root: the driver's own lock of the application clock range."""
+    """Linux, as root: the driver's own lock of the application clock range -- each card's its own (`-i <uuid>`), every
+    card's without one."""
     name = "nvidia-smi"
+    per_card = True
 
     def __init__(self, smi: str):
         self.smi = smi
@@ -128,17 +151,21 @@ class NvidiaSmi:
     def fixed(self) -> int | None:
         return None
 
-    def lock(self, mhz: int) -> None:
-        _run([self.smi, "-lgc", f"{mhz},{mhz}"])
+    def _on(self, card: str | None) -> list[str]:
+        return [self.smi, *(["-i", card] if card else [])]
 
-    def unlock(self) -> None:
-        _run([self.smi, "-rgc"])
+    def lock(self, mhz: int, card: str | None = None) -> None:
+        _run([*self._on(card), "-lgc", f"{mhz},{mhz}"])
+
+    def unlock(self, card: str | None = None) -> None:
+        _run([*self._on(card), "-rgc"])
 
 
 class WindowsTask:
     """WSL: the Windows host's elevated tasks, started and waited for (a task's start returns before it runs), its
-    result nvidia-smi's own code."""
+    result nvidia-smi's own code. The tasks run nvidia-smi with no `-i`: the clock is the machine's, every card's."""
     name = "windows-task"
+    per_card = False
 
     def __init__(self, level: int):
         self.level = level
@@ -155,13 +182,13 @@ class WindowsTask:
               "{ Start-Sleep -Milliseconds 50 }; $r = (Get-ScheduledTaskInfo -TaskName $t).LastTaskResult; "
               "if ($r -ne 0) { [Console]::Error.WriteLine(\"$t exited $r (nvidia-smi's code)\"); exit 1 }"])
 
-    def lock(self, mhz: int) -> None:
+    def lock(self, mhz: int, card: str | None = None) -> None:
         if mhz != self.level:
             raise Refused(f"this host's clock task locks at {self.level} MHz, not {mhz}: fsla's `bazel run //:clock -- "
                           f"--mhz {mhz}` registers it at another level")
         self._task(TASKS["lock"])
 
-    def unlock(self) -> None:
+    def unlock(self, card: str | None = None) -> None:
         self._task(TASKS["unlock"])
 
     @staticmethod
@@ -177,8 +204,10 @@ class WindowsTask:
 
 
 class Stub:
-    """A test's backend: each call a line in its file; never as root."""
+    """A test's backend: each call a line in its file (the card after the level where one is named), a card's clock its
+    own as nvidia-smi's; never as root."""
     name = "stub"
+    per_card = True
 
     def __init__(self, path: str):
         self.path = path
@@ -192,11 +221,11 @@ class Stub:
         if os.path.exists(self.path + ".refuse"):
             raise Refused(f"stub refuses: {line}")
 
-    def lock(self, mhz: int) -> None:
-        self._say(f"lock {mhz}")
+    def lock(self, mhz: int, card: str | None = None) -> None:
+        self._say(f"lock {mhz}" + (f" {card}" if card else ""))
 
-    def unlock(self) -> None:
-        self._say("unlock")
+    def unlock(self, card: str | None = None) -> None:
+        self._say("unlock" + (f" {card}" if card else ""))
 
 
 def _wsl() -> bool:
@@ -226,16 +255,26 @@ def backend(choice: str, root: bool, sudo: bool = False):
     return NvidiaSmi(smi) if root else NoClock("not root: nvidia-smi -lgc needs root (`bazel --agent rule`)")
 
 
-def card() -> str | None:
-    """The machine's card model, as nvidia-smi names it; None without a driver or with cards of several models."""
+def cards() -> list[tuple[str, str]]:
+    """The machine's cards, `(uuid, model)` as nvidia-smi names them, in its order; none without a driver."""
     smi = WSL_SMI if os.access(WSL_SMI, os.X_OK) else _which("nvidia-smi")
     if not smi:
-        return None
+        return []
     try:
-        names = {line.strip() for line in _run([smi, "--query-gpu=name", "--format=csv,noheader"]).splitlines()
-                 if line.strip()}
+        text = _run([smi, "--query-gpu=uuid,name", "--format=csv,noheader"])
     except Refused:
-        return None
+        return []
+    found = []
+    for line in text.splitlines():
+        uuid, _, name = (f.strip() for f in line.partition(","))
+        if UUID.fullmatch(uuid):
+            found.append((uuid, name))
+    return found
+
+
+def card(found: list[tuple[str, str]]) -> str | None:
+    """The machine's card model; None without a card or with cards of several models."""
+    names = {name for _, name in found}
     return names.pop() if len(names) == 1 else None
 
 
@@ -261,8 +300,17 @@ class ReadersWriter:
             return first_exclusive == cid and not self.shared
         return first_exclusive is None and (self.slots is None or len(self.shared) < self.slots)
 
+    def holds(self, cid: int) -> bool:
+        return cid == self.exclusive or cid in self.shared
+
     def held(self) -> bool:
         return self.exclusive is not None or bool(self.shared)
+
+    def grant(self, cid: int, mode: str) -> None:
+        if mode == "exclusive":
+            self.exclusive = cid
+        else:
+            self.shared.add(cid)
 
     def release(self, cid: int) -> None:
         if self.exclusive == cid:
@@ -273,19 +321,34 @@ class ReadersWriter:
         return {"exclusive": self.exclusive is not None, "shared": len(self.shared), "waiting": len(self.queue)}
 
 
+def _summary(locks: list[ReadersWriter]) -> dict:
+    """Several locks' status as one lock's: any held exclusive, and the distinct connections holding shared and
+    waiting (a request for every card counted once)."""
+    return {"exclusive": any(lock.exclusive is not None for lock in locks),
+            "shared": len(set().union(*(lock.shared for lock in locks))),
+            "waiting": len({cid for lock in locks for cid, _ in lock.queue})}
+
+
 class Agent:
-    def __init__(self, where: Path, clock, levels: dict[str, int], card_name: str | None, slots: int, root: bool):
-        self.where, self.clock, self.levels, self.card, self.slots, self.root = where, clock, levels, card_name, slots, root
+    def __init__(self, where: Path, clock, levels: dict[str, int], found: list[tuple[str, str]], slots: int,
+                 root: bool, card_name: str | None = None):
+        self.where, self.clock, self.levels, self.slots, self.root = where, clock, levels, slots, root
+        #: the machine's cards, uuid -> model, in nvidia-smi's order; the one model where all are one (or `card_name`)
+        self.models = dict(found)
+        self.card = card_name if card_name is not None else card(found)
         #: the GPU and quiet locks' state and their waiters; the clock's, apart, so a slow lock command holds back no
         #: request of either
         self.cond = threading.Condition()
         self.clock_mutex = threading.Lock()
-        #: the GPU lock, shared by up to `slots`; the quiet lock, shared by any number; each named file lock while held or
-        #: asked for (`FILE` + its name), exclusive alone
-        self.locks = {"gpu": ReadersWriter("the GPU lock", slots), "quiet": ReadersWriter("the quiet lock", None)}
-        #: the clock: its level while held, and its holders
-        self.level: int | None = None
-        self.clock_holders: set[int] = set()
+        #: THE GPU LOCK, one a card (`MACHINE` alone where the agent knows none), each shared by up to `slots`; the quiet
+        #: lock, shared by any number; each named file lock while held or asked for (`FILE` + its name), exclusive alone
+        self.gpus = {uuid: ReadersWriter(f"the GPU lock of {uuid}", slots) for uuid in self.models} or {
+            MACHINE: ReadersWriter("the GPU lock", slots)}
+        self.locks = {"quiet": ReadersWriter("the quiet lock", None)}
+        #: THE CLOCK, one a card where a card's clock is its own (`clock.per_card`) and the agent knows its cards, else
+        #: the machine's one (`MACHINE`): each key's level while held, and its holders
+        keys = list(self.models) if getattr(clock, "per_card", False) and self.models else [MACHINE]
+        self.clocks: dict[str, dict] = {key: {"level": None, "holders": set()} for key in keys}
         self.connections = 0
         self.last_seen = time.monotonic()
         self.retired = False
@@ -293,47 +356,87 @@ class Agent:
     def offers(self) -> list[str]:
         return ["gpu_lock", "quiet_lock", "file_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
 
-    def default(self) -> int | None:
-        return self.levels.get(self.card) if self.card else None
+    def default(self, key: str = MACHINE) -> int | None:
+        model = self.models.get(key, self.card)
+        return self.levels.get(model) if model else None
 
-    def hello(self) -> dict:
-        return {"protocol": PROTOCOL, "root": self.root, "pid": os.getpid(), "offers": self.offers(),
+    def hello(self, asked=None) -> dict:
+        """The hello in the protocol the client names (`asked`): its own where this agent speaks it, else this agent's;
+        1 for a client that names none (an older client, which refuses any other)."""
+        protocol = 1 if asked is None else asked if asked in PROTOCOLS else PROTOCOL
+        return {"protocol": protocol, "protocols": list(PROTOCOLS), "root": self.root, "pid": os.getpid(),
+                "offers": self.offers(),
+                "cards": [{"uuid": uuid, "name": name} for uuid, name in self.models.items()],
                 "clock": {"backend": self.clock.name, "card": self.card, "default_mhz": self.default(),
-                          "fixed_mhz": self.clock.fixed(), "why_none": getattr(self.clock, "why", None)},
+                          "fixed_mhz": self.clock.fixed(), "why_none": getattr(self.clock, "why", None),
+                          "per_card": MACHINE not in self.clocks},
                 "gpu_slots": self.slots}
 
     def status(self) -> dict:
         with self.clock_mutex:
-            clock = {"mhz": self.level, "holders": len(self.clock_holders)}
+            levels = {c["level"] for c in self.clocks.values() if c["holders"]}
+            clock = {"mhz": levels.pop() if len(levels) == 1 else None,
+                     "holders": len(set().union(*(c["holders"] for c in self.clocks.values())))}
+            clocks = {key: {"mhz": c["level"], "holders": len(c["holders"])} for key, c in self.clocks.items()}
         with self.cond:
-            return {"gpu": self.locks["gpu"].status(), "quiet": self.locks["quiet"].status(),
+            cards = {key: {"gpu": lock.status(), **({"clock": clocks[key]} if key in clocks else {})}
+                     for key, lock in self.gpus.items() if key != MACHINE}
+            return {"gpu": _summary(list(self.gpus.values())), "quiet": self.locks["quiet"].status(),
                     "files": {name[len(FILE):]: lock.status() for name, lock in self.locks.items()
-                              if name.startswith(FILE)}, "clock": clock, "connections": self.connections}
+                              if name.startswith(FILE)}, "clock": clock, "cards": cards,
+                    "connections": self.connections}
 
     # the GPU lock, the quiet lock and the named file locks
-    def lock(self, name: str, cid: int, mode: str, gone) -> None:
-        """`cid` holds the lock `name` in `mode` once it is granted; a waiter whose connection closed (`gone`) leaves
-        the queue."""
+    def gpu_keys(self, card) -> list[str]:
+        """The GPU locks a request takes: its card's, or every card's where it names none."""
+        if card is None:
+            return list(self.gpus)
+        if not isinstance(card, str) or card not in self.gpus or card == MACHINE:
+            known = [key for key in self.gpus if key != MACHINE]
+            raise Refused(f"no card {card!r} on this machine: its cards are {known}" if known else
+                          f"no card {card!r}: this machine's agent knows no card (nvidia-smi names none), so its GPU "
+                          "lock is the whole machine's, a request naming no card")
+        return [card]
+
+    def acquire(self, locks: list[ReadersWriter], cid: int, mode: str, gone) -> None:
+        """`cid` holds every one of `locks` in `mode` once each grants it at once -- queued on each in the same order
+        under the one condition, so two requests' orders agree on every lock they share and none waits on a holder that
+        waits on it; a waiter whose connection closed (`gone`) leaves every queue."""
         if mode not in MODES:
             raise Refused(f"mode is one of {list(MODES)}, not {mode!r}")
         with self.cond:
-            lock = self.locks.get(name) or self.locks.setdefault(name, ReadersWriter(f"the file lock {name[len(FILE):]}",
-                                                                                     None))
-            if cid == lock.exclusive or cid in lock.shared:
-                raise Refused(f"this connection holds {lock.name} already")
-            lock.queue.append((cid, mode))
+            for lock in locks:
+                if lock.holds(cid):
+                    raise Refused(f"this connection holds {lock.name} already")
+            for lock in locks:
+                lock.queue.append((cid, mode))
             try:
-                while not lock.grantable(cid, mode):
+                while not all(lock.grantable(cid, mode) for lock in locks):
                     self.cond.wait(0.5)
                     if gone():
                         raise ConnectionResetError
             finally:
-                lock.queue.remove((cid, mode))
+                for lock in locks:
+                    lock.queue.remove((cid, mode))
                 self.cond.notify_all()
-            if mode == "exclusive":
-                lock.exclusive = cid
-            else:
-                lock.shared.add(cid)
+            for lock in locks:
+                lock.grant(cid, mode)
+
+    def lock(self, name: str, cid: int, mode: str, gone) -> None:
+        """`cid` holds the quiet lock or the file lock `name` in `mode` once it is granted."""
+        with self.cond:
+            lock = self.locks.get(name) or self.locks.setdefault(name, ReadersWriter(f"the file lock {name[len(FILE):]}",
+                                                                                     None))
+            self.acquire([lock], cid, mode, gone)
+
+    def gpu_lock(self, cid: int, mode: str, card, gone) -> None:
+        self.acquire([self.gpus[key] for key in self.gpu_keys(card)], cid, mode, gone)
+
+    def gpu_unlock(self, cid: int, card) -> None:
+        with self.cond:
+            for key in self.gpu_keys(card):
+                self.gpus[key].release(cid)
+            self.cond.notify_all()
 
     def unlock(self, name: str, cid: int) -> None:
         with self.cond:
@@ -345,6 +448,12 @@ class Agent:
                 del self.locks[name]
             self.cond.notify_all()
 
+    def busy(self) -> bool:
+        """Whether anything is held of this agent (a retirement waits for nothing to be); under the clock's mutex."""
+        with self.cond:
+            return (any(lock.held() for lock in [*self.locks.values(), *self.gpus.values()])
+                    or any(c["holders"] for c in self.clocks.values()))
+
     @staticmethod
     def file(name) -> str:
         if not isinstance(name, str) or not FILE_NAME.fullmatch(name):
@@ -352,50 +461,83 @@ class Agent:
         return FILE + name
 
     # the clock
-    def lock_clock(self, cid: int, mhz: int | None) -> int:
+    def clock_keys(self, card) -> list[str]:
+        """The clocks a request counts on: its card's where a card's clock is its own, every card's where it names
+        none, and the machine's one where the clock is the machine's (a card named is checked all the same)."""
+        if card is not None:
+            self.gpu_keys(card)
+        if MACHINE in self.clocks:
+            return [MACHINE]
+        return [card] if card is not None else list(self.clocks)
+
+    def lock_clock(self, cid: int, mhz: int | None, card=None) -> int:
         if isinstance(self.clock, NoClock):
             raise Refused(f"this host's agent offers no clock lock ({self.clock.why})")
-        want = mhz if mhz is not None else self.default()
-        if want is None:
-            raise Refused(f"no level asked and no default for this card ({self.card}): the machine config's "
-                          "clock.levels names a card's")
+        keys = self.clock_keys(card)
+        if mhz is not None:
+            want = mhz
+        else:
+            defaults = {self.default(key) for key in keys}
+            if len(defaults) > 1:
+                raise Refused(f"no level asked and the cards' defaults differ ({sorted(defaults, key=str)}): ask one")
+            want = defaults.pop()
+            if want is None:
+                raise Refused(f"no level asked and no default for this card ({self.card if card is None else card}): "
+                              "the machine config's clock.levels names a card's")
         if not isinstance(want, int) or isinstance(want, bool) or not 100 <= want <= 5000:
             raise Refused(f"a level is a whole MHz in [100, 5000], not {want!r}")
         with self.clock_mutex:
-            if cid in self.clock_holders:
-                raise Refused("this connection holds the clock already")
-            if self.clock_holders:
-                if want != self.level:
-                    raise Refused(f"the clock is held at {self.level} MHz by {len(self.clock_holders)} holder(s); "
-                                  f"{want} MHz waits for them")
-            else:
+            for key in keys:
+                held = self.clocks[key]
+                if cid in held["holders"]:
+                    raise Refused("this connection holds the clock already")
+                if held["holders"] and want != held["level"]:
+                    raise Refused(f"the clock{'' if key == MACHINE else ' of ' + key} is held at {held['level']} MHz "
+                                  f"by {len(held['holders'])} holder(s); {want} MHz waits for them")
+            fresh = [key for key in keys if not self.clocks[key]["holders"]]
+            if fresh and not any(c["holders"] for c in self.clocks.values()):
                 (self.where / CLOCK_MARK).write_text(str(want))
-                try:
-                    self.clock.lock(want)
-                except BaseException:
-                    with contextlib.suppress(Refused):
-                        self._reset("a lock that failed")
-                    raise
-                self.level = want
-            self.clock_holders.add(cid)
+            tried: list[str] = []
+            try:
+                for key in fresh:
+                    tried.append(key)
+                    self.clock.lock(want, None if key == MACHINE else key)
+                    self.clocks[key]["level"] = want
+            except BaseException:
+                with contextlib.suppress(Refused):
+                    self._reset("a lock that failed", tried)
+                raise
+            for key in keys:
+                self.clocks[key]["holders"].add(cid)
             return want
 
-    def _reset(self, why: str) -> None:
-        print(f"host agent: resetting the clock ({why})", file=sys.stderr, flush=True)
+    def _reset(self, why: str, keys: list[str] | None = None) -> None:
+        """The clocks of `keys` reset (None: the machine's, every card's at once); the mark goes once none is held."""
+        print(f"host agent: resetting the clock{'' if keys in (None, [MACHINE]) else ' of ' + ', '.join(keys)} ({why})",
+              file=sys.stderr, flush=True)
         try:
-            self.clock.unlock()
+            if keys is None:
+                self.clock.unlock(None)
+            else:
+                for key in keys:
+                    self.clock.unlock(None if key == MACHINE else key)
         finally:
-            self.level = None
-            with contextlib.suppress(FileNotFoundError):
-                (self.where / CLOCK_MARK).unlink()
+            for key in (list(self.clocks) if keys is None else keys):
+                self.clocks[key]["level"] = None
+            if not any(c["holders"] for c in self.clocks.values()):
+                with contextlib.suppress(FileNotFoundError):
+                    (self.where / CLOCK_MARK).unlink()
 
     def unlock_clock(self, cid: int, why: str = "its last holder released it") -> None:
         with self.clock_mutex:
-            if cid not in self.clock_holders:
-                return
-            self.clock_holders.discard(cid)
-            if not self.clock_holders:
-                self._reset(why)
+            emptied = []
+            for key, held in self.clocks.items():
+                if cid in held["holders"]:
+                    held["holders"].discard(cid)
+                    if not held["holders"]:
+                        emptied.append(key)
+            if emptied:
+                self._reset(why, emptied)
 
     def close(self, cid: int) -> None:
         """A connection's end: its holds released; a clock it held last, reset."""
@@ -403,6 +545,7 @@ class Agent:
             names = list(self.locks)
         for name in names:
             self.unlock(name, cid)
+        self.gpu_unlock(cid, None)
         with contextlib.suppress(Refused):
             self.unlock_clock(cid, "its last holder's connection closed holding it")
 
@@ -424,14 +567,20 @@ class Agent:
                     req = json.loads(line)
                     op = req.get("op")
                     if op == "hello":
-                        reply = {"ok": True, **self.hello()}
+                        reply = {"ok": True, **self.hello(req.get("protocol"))}
                     elif op == "status":
                         reply = {"ok": True, **self.status()}
-                    elif op in ("gpu_lock", "quiet_lock"):
-                        self.lock(op.removesuffix("_lock"), cid, req.get("mode", "exclusive"), gone)
+                    elif op == "gpu_lock":
+                        self.gpu_lock(cid, req.get("mode", "exclusive"), req.get("card"), gone)
                         reply = {"ok": True}
-                    elif op in ("gpu_unlock", "quiet_unlock"):
-                        self.unlock(op.removesuffix("_unlock"), cid)
+                    elif op == "gpu_unlock":
+                        self.gpu_unlock(cid, req.get("card"))
+                        reply = {"ok": True}
+                    elif op == "quiet_lock":
+                        self.lock("quiet", cid, req.get("mode", "exclusive"), gone)
+                        reply = {"ok": True}
+                    elif op == "quiet_unlock":
+                        self.unlock("quiet", cid)
                         reply = {"ok": True}
                     elif op == "file_lock":
                         self.lock(self.file(req.get("name")), cid, "exclusive", gone)
@@ -440,13 +589,13 @@ class Agent:
                         self.unlock(self.file(req.get("name")), cid)
                         reply = {"ok": True}
                     elif op == "lock_clock":
-                        reply = {"ok": True, "mhz": self.lock_clock(cid, req.get("mhz"))}
+                        reply = {"ok": True, "mhz": self.lock_clock(cid, req.get("mhz"), req.get("card"))}
                     elif op == "unlock_clock":
                         self.unlock_clock(cid)
                         reply = {"ok": True}
                     elif op == "retire":
-                        with self.cond, self.clock_mutex:
-                            busy = any(lock.held() for lock in self.locks.values()) or bool(self.clock_holders)
+                        with self.clock_mutex:
+                            busy = self.busy()
                             self.retired = not busy
                         reply = {"ok": not busy, **({"error": "the agent holds locks: it retires when idle"} if busy
                                                     else {})}
@@ -533,13 +682,23 @@ def serve(a: argparse.Namespace) -> int:
         os.chown(path, owner, -1)
     listener.listen(64)
     clock = backend(a.clock, root, sudo)
-    agent = Agent(where, clock, levels, a.card if a.card is not None and not sudo else card(), a.gpu_slots, root)
+    if not sudo and (a.card is not None or a.uuid):
+        #: a test's cards: each `--uuid UUID[=MODEL]`, its model `--card`'s where it names none
+        found = [(uuid, model or a.card) for uuid, _, model in (u.partition("=") for u in a.uuid)]
+        named = a.card
+    else:
+        found, named = cards(), None
+    for uuid, _ in found:
+        if not UUID.fullmatch(uuid):
+            raise SystemExit(f"host agent: a card is named by its uuid (GPU-...), not {uuid!r}")
+    agent = Agent(where, clock, levels, found, a.gpu_slots, root, named)
     if (where / CLOCK_MARK).exists() and not isinstance(clock, NoClock):
         #: an agent died holding the clock: reset it before anything is served
         with contextlib.suppress(Refused):
             agent._reset("an earlier agent ended holding it")
     print(f"host agent: pid {os.getpid()} at {path}, {'root' if root else 'unprivileged'}, offers "
-          f"{agent.offers()} (clock: {clock.name}, card {agent.card}, default {agent.default()} MHz)",
+          f"{agent.offers()} (cards {list(agent.models) or 'none'}, clock: {clock.name}"
+          f"{' a card' if MACHINE not in agent.clocks else ''}, card {agent.card}, default {agent.default()} MHz)",
           file=sys.stderr, flush=True)
     cid = 0
     try:
@@ -564,10 +723,12 @@ def serve(a: argparse.Namespace) -> int:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
         with agent.clock_mutex:
-            if agent.clock_holders:
-                agent.clock_holders.clear()
+            held = [key for key, c in agent.clocks.items() if c["holders"]]
+            if held:
+                for key in held:
+                    agent.clocks[key]["holders"].clear()
                 with contextlib.suppress(Refused):
-                    agent._reset("the agent stopped holding it")
+                    agent._reset("the agent stopped holding it", held)
     print(f"host agent: pid {os.getpid()} exits ({'retired' if agent.retired else 'idle'})", file=sys.stderr, flush=True)
     return 0
 
@@ -579,7 +740,7 @@ def offers(a: argparse.Namespace) -> int:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(10)
             s.connect(str(path))
-            s.sendall(b'{"op": "hello"}\n')
+            s.sendall((json.dumps({"op": "hello", "protocol": PROTOCOL}) + "\n").encode())
             print(s.makefile("r").readline().strip())
     except OSError as no:
         print(json.dumps({"ok": False, "error": f"no agent at {path}: {no}"}))
@@ -592,15 +753,21 @@ HOLD_CONNECT_SECS = 60
 
 
 def hold(a: argparse.Namespace) -> int:
-    """`hold --quiet shared|exclusive -- COMMAND...`: COMMAND run holding the agent's quiet lock in that mode on this
-    process's own connection, its exit code this one's -- A BOX'S ACTION ENTRYPOINT (fsla_devtools.graph.gpu, box_modal:
-    Blake, 2026-11-29, a quiet host is a declared need the host agent's quiet lock guarantees on the machine: the quiet
-    step exclusive, every other step shared), where no fsla_devtools is installed. Never under sudo: it runs a command."""
+    """`hold [--gpu shared|exclusive [--card UUID]] --quiet shared|exclusive -- COMMAND...`: COMMAND run holding the
+    agent's quiet lock in that mode on this process's own connection -- after the GPU lock in `--gpu`'s mode, of the
+    card `--card` names or, naming none, of every card (the whole machine's), where `--gpu` is given -- its exit code
+    this one's. A BOX'S ACTION ENTRYPOINT (fsla_devtools.graph.gpu, box_modal: Blake, 2026-11-29, a quiet host is a
+    declared need the host agent's quiet lock guarantees on the machine: the quiet step exclusive, every other step
+    shared), where no fsla_devtools is installed, holds the quiet lock alone: a box's worker holds its card for the step
+    (its platform's resources, `FSLA_GPU_LOCK_HELD=platform`). Never under sudo: it runs a command."""
     if "SUDO_UID" in os.environ:
         raise SystemExit("host agent: `hold` runs a command, never under sudo")
     cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
     if not cmd:
-        raise SystemExit("usage: fsla-host-agent hold --quiet shared|exclusive -- COMMAND...")
+        raise SystemExit("usage: fsla-host-agent hold [--gpu shared|exclusive [--card UUID]] --quiet shared|exclusive "
+                         "-- COMMAND...")
+    if a.card is not None and a.gpu is None:
+        raise SystemExit("host agent: `hold --card` names the card of the GPU lock `--gpu` asks for")
     path = Path(a.dir or DEFAULT_DIR) / SOCKET
     deadline = time.monotonic() + HOLD_CONNECT_SECS
     while True:
@@ -614,10 +781,14 @@ def hold(a: argparse.Namespace) -> int:
                 raise SystemExit(f"host agent: none answers at {path} ({no}): the step holds no quiet lock") from None
             time.sleep(0.5)
     reader = s.makefile("r", encoding="utf-8")
-    s.sendall((json.dumps({"op": "quiet_lock", "mode": a.quiet}) + "\n").encode())
-    reply = json.loads(reader.readline() or "{}")
-    if not reply.get("ok"):
-        raise SystemExit(f"host agent: the quiet lock {a.quiet} refused: {reply.get('error', 'no answer')}")
+    #: THE LOCK ORDER IS THE GPU, THEN THE QUIET LOCK (fsla_devtools.locks.host), on the one connection
+    asks = ([("the GPU lock", {"op": "gpu_lock", "mode": a.gpu, "card": a.card})] if a.gpu else []) + [
+        ("the quiet lock", {"op": "quiet_lock", "mode": a.quiet})]
+    for what, ask in asks:
+        s.sendall((json.dumps(ask) + "\n").encode())
+        reply = json.loads(reader.readline() or "{}")
+        if not reply.get("ok"):
+            raise SystemExit(f"host agent: {what} {ask['mode']} refused: {reply.get('error', 'no answer')}")
     try:
         return subprocess.run(cmd).returncode
     finally:
@@ -633,12 +804,17 @@ def main(argv: list[str]) -> int:
     s.add_argument("--clock", default="auto", help="auto, nvidia-smi, windows-task, none, or stub:<file> (a test's)")
     s.add_argument("--level", action="append", default=[], help="CARD=MHZ: a card model's default level")
     s.add_argument("--card", help="the card model (a test's, never under sudo; else nvidia-smi's)")
+    s.add_argument("--uuid", action="append", default=[],
+                   help="UUID[=MODEL]: a card of the machine (a test's, never under sudo; else nvidia-smi's)")
     s.add_argument("--gpu-slots", type=int, default=2, help="shared GPU holders at once")
     s.add_argument("--idle-secs", type=int, default=600, help="exit after this long with no connection; 0: never")
     o = sub.add_parser("offers", help="print the running agent's hello")
     o.add_argument("--dir")
-    h = sub.add_parser("hold", help="run a command holding the quiet lock (a box's action entrypoint)")
+    h = sub.add_parser("hold", help="run a command holding the quiet lock (a box's action entrypoint), and the GPU "
+                                    "lock of a card first where --gpu asks it")
     h.add_argument("--dir")
+    h.add_argument("--gpu", choices=MODES, help="the GPU lock too, before the quiet lock, in this mode")
+    h.add_argument("--card", help="the card of --gpu's lock, by its uuid; none: every card (the whole machine)")
     h.add_argument("--quiet", choices=MODES, required=True)
     h.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
