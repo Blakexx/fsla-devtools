@@ -19,6 +19,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks: the GPU lock (exclusive or shared), the quiet lock (builds shared, a measurement exclusive) and named file locks, the SM clock lock (the machine's, counted by its holders) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
@@ -400,7 +401,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk)), `clock` (the SM
+machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -449,7 +450,7 @@ It holds the machine's disk ([below](#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
 and every command that reads repositories builds the bundles it needs first ([above](#bundles)). `bazel --commit-gate`
-is the commit gate below.
+is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([below](#the-bootstrap)).
 
 **The environment extension** (`bazel/extensions.bzl`). Its tags make the repositories a graph runs on:
 
@@ -522,10 +523,10 @@ re-exporting it; each refusal names the file and the fix.
 | Pin | Names |
 |---|---|
 | `uv_pin.json` | the uv every workspace's environment is built by, and the Python it installs |
-| `cuda_toolkit_pin.json` | the CUDA toolkit (CUDA 13.5): NVIDIA's redistributable components at the release manifest's digest, what a workspace's `cuda_toolkit` tag unpacks |
+| `cuda_toolkit_pin.json` | the CUDA toolkit (CUDA 13.5): NVIDIA's redistributable components at the release manifest's digest, what a workspace's `cuda_toolkit` tag unpacks; its CUDA major and the torch index that serves torch's wheels for it (`cuda_major`, `torch_index`), and the whole `--version` text of ptxas, cuobjdump, nvdisasm and compute-sanitizer (`version_texts`), which a workspace's build gate holds the unpacked tools to byte for byte (fsla's closed-world rule 1) |
 | `nsight_compute_pin.json` | Nsight Compute, the profiler (`ncu`): the toolkit's manifest release of the component, by its archive's digest, what a workspace's `pinned` tag fetches and a developer's box installs |
 | `nsight_systems_pin.json` | Nsight Systems, the timeline profiler (`nsys`): the toolkit's manifest release of the component, by its archive's digest, what a developer's box installs |
-| `bazelisk_pin.json` | Bazel's launcher, the one tool a workspace bootstraps outside its graph |
+| `bazelisk_pin.json` | Bazel's launcher, the one tool a workspace bootstraps outside its graph ([the bootstrap](#the-bootstrap)) |
 | `mold_pin.json` | the linker a workspace's graph links with (`@mold`, a `pinned` tag) |
 | `host_toolchain_pin.json` | the host C++ toolchain (`host_toolchain`): the AlmaLinux 8.10 RPMs of the gcc-toolset PyTorch's CUDA 13 manylinux_2_28 builder carries and of its glibc 2.28 sysroot, each by its repository's digest |
 | `clang_tidy_pin.json` | the analyzer of a workspace's unit lints (`@clang_tidy`, a `pinned` tag): LLVM's clang-tidy as a wheel, by the wheel's digest |
@@ -595,6 +596,27 @@ Then `"build_limit": "machine"` in the dev config's `host.json` and `bazel run /
 (rewritten when the machine changes). The machine check (fsla's `bazel run //:check`) holds it: systemd running, the
 user manager answering, the cpu and memory controllers delegated, the slice installed and its limits in force, and every
 live server inside its scope, each failure with its fix.
+
+## <a id="the-bootstrap"></a>The bootstrap
+
+A machine runs one step outside the graph, since nothing can run through `bazel` before `bazel` exists: by the
+machine's own `python3`, in any FSLA checkout,
+
+```bash
+python3 bazel/bazel --bootstrap             # the pinned bazelisk under host.tools_dir; `bazel` (host.bazel) linked to it
+python3 bazel/bazel --bootstrap --bin-dir   # the directory `bazel`'s link is in, for a PATH that lacks it
+```
+
+A repository's `bazel/bazel` is a stub of the standard library: it finds this checkout as the front door does
+(the dev config's workspace section's `devtools`, else the `fsla-devtools` checkout beside the repository's,
+a worktree's beside its worktrees folder) and runs the front door, whose `--bootstrap` is `fsla_devtools.pinned`'s.
+The bazelisk is `pins/bazelisk_pin.json`'s release, downloaded from its URL or a mirror (asked again after a server
+error or a dropped connection), verified against the pin's digest and installed in its pin's folder under
+`host.tools_dir`; `host.bazel` (`~/.local/bin/bazel`) is linked to it. A link to another pinned release is replaced,
+and anything else at that path is refused, never overwritten. A repository's own setup installs its developer tools the
+same way (`fsla_devtools.pinned.ensure`: fsla's `bazel run //:init`, its Nsight releases), and its machine check reads
+a release's version through `pinned.version` -- bazelisk's by its digest, since it prints none without downloading a
+Bazel.
 
 ## <a id="the-machines-disk"></a>The machine's disk
 

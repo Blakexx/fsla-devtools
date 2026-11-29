@@ -1,5 +1,6 @@
 """The shared pins (pins/*.json) are each a complete pin, and the ones that name one release agree on it: Nsight Compute and
-Nsight Systems are components of the toolkit's manifest, and the toolkit's own component list names neither of its own."""
+Nsight Systems are components of the toolkit's manifest, and the toolkit's own component list names neither of its own;
+the toolkit's tools' version texts name its release, and its torch index its CUDA major."""
 from __future__ import annotations
 
 import json
@@ -30,6 +31,16 @@ class Pins(unittest.TestCase):
         self.assertTrue(toolkit["manifest_url"].endswith(f"/redistrib_{toolkit['version']}.json"))
         self.assertEqual(len(toolkit["manifest_sha256"]), 64)
         self.assertEqual(len(toolkit["components"]), len(set(toolkit["components"])))
+
+    def test_the_toolkit_names_its_tools_version_texts_and_its_torch(self):
+        toolkit = pin("cuda_toolkit")
+        texts = toolkit["version_texts"]
+        self.assertEqual(sorted(texts), ["compute-sanitizer", "cuobjdump", "nvdisasm", "ptxas"])
+        for tool in ("ptxas", "cuobjdump", "nvdisasm"):
+            with self.subTest(tool):
+                self.assertIn(toolkit["version_string"], " ".join(texts[tool].split()))
+        self.assertTrue(toolkit["version"].startswith(f"{toolkit['cuda_major']}."))
+        self.assertTrue(toolkit["torch_index"].endswith(f"/cu{toolkit['cuda_major']}0"))
 
     def test_nsight_is_the_toolkits_manifest_release(self):
         for name in ("nsight_compute", "nsight_systems"):

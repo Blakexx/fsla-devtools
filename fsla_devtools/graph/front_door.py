@@ -27,6 +27,9 @@ It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no reposit
 [PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
 `host.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
 checkout's bundle a command names (`--repo_env=<worktree_env>=PATH`) and a commit's bundle on its first miss.
+
+It is the BOOTSTRAP's entry (`fsla_devtools.pinned`): `python3 bazel/bazel --bootstrap`, by the machine's own `python3`
+before `bazel` exists, installs the pinned bazelisk and links `bazel` to it.
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fsla_devtools import config
+from fsla_devtools import config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, devices
 from fsla_devtools.locks import host
@@ -190,7 +193,7 @@ def commit_gate(workspace: Path) -> int:
     import shutil
 
     if shutil.which("bazel") is None:
-        print("pre-commit hook: refusing -- no `bazel` on PATH: fsla's `python3 tools/bootstrap.py` links the pinned "
+        print("pre-commit hook: refusing -- no `bazel` on PATH: `python3 bazel/bazel --bootstrap` links the pinned "
               "bazelisk", file=sys.stderr)
         return 1
     git = ["git", "-C", str(workspace)]
@@ -225,7 +228,10 @@ def commit_gate(workspace: Path) -> int:
 
 def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--commit-gate`, the commit hook's run
-    of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`)."""
+    of its gate (`commit_gate`); `--worktree ...`, the worktree tool (`fsla_devtools.disk.worktrees`); `--bootstrap
+    ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by the machine's `python3`."""
+    if argv[:1] == ["--bootstrap"]:
+        return pinned.main(argv[1:])
     if argv == ["--commit-gate"]:
         return commit_gate(workspace)
     if argv[:1] == ["--worktree"]:
@@ -236,7 +242,7 @@ def main(argv: list[str], workspace: Path) -> int:
     real = os.environ.get("BAZEL_REAL")
     if not real:
         raise SystemExit("bazel/bazel is the graph's front door, which bazelisk runs in Bazel's place: run `bazel`, the "
-                         "pinned bazelisk")
+                         "pinned bazelisk (`python3 bazel/bazel --bootstrap` links it)")
     downloads.trim_if_due()
     startup, command, rest = _split(argv)
     if command == "coverage":

@@ -73,7 +73,12 @@ MACHINE: dict[str, dict[str, Key]] = {
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),
-        "tools_dir": Key("path", "~/.local/share/fsla/tools", "where fsla's `tools/dev.py init` installs pinned tools"),
+        "tools_dir": Key("path", "~/.local/share/fsla/tools", "where the pinned releases a machine runs outside the graph "
+                         "are installed, each in its own versioned folder (fsla_devtools.pinned: the bootstrap's "
+                         "bazelisk, a repository's developer tools)"),
+        "bazel": Key("path", "~/.local/bin/bazel", "where the bootstrap (`python3 bazel/bazel --bootstrap`, "
+                     "fsla_devtools.pinned) links `bazel`, the command the docs name, to the pinned bazelisk; its "
+                     "directory on PATH"),
         #: THE MACHINE'S DISK (fsla_devtools.disk): a cap on live worktrees, and a free-space floor under every build
         "repositories": Key("paths?", None, "the main checkouts of the machine's FSLA repositories, whose linked "
                             "worktrees the worktree cap counts together; null: every git checkout beside fsla-devtools' "
