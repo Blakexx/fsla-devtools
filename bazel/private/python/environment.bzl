@@ -26,10 +26,14 @@ def _repository(f):
     """A file's repository by its own name (`fsla_pypi_311_torch_cp311_..._07686af6`), never Bazel's canonical prefix."""
     return f.owner.repo_name.replace("~", "+").rstrip("+").split("+")[-1]
 
-def _place(links, path, f):
-    """`f` at `path` in the tree; two different files at one path is a composition no installer would make."""
+def _place(links, path, f, shared = False):
+    """`f` at `path` in the tree; two different files at one path is a composition no installer would make -- but a
+    `shared` one, a top-level namespace's `__init__.py` several wheels each ship (CUDA 12's `nvidia/` wheels, an empty one
+    each), which an installer writes over and leaves once: the first wheel's by the lock's order is kept."""
     held = links.get(path)
     if held and held != f:
+        if shared:
+            return
         fail("the environment places two files at %s: %s and %s" % (path, held.short_path, f.short_path))
     links[path] = f
 
@@ -91,7 +95,8 @@ def _py_environment_impl(ctx):
                 continue
             path = _in_repository(f)
             if path.startswith("site-packages/"):
-                _place(links, root + "/" + site + path.removeprefix("site-packages/"), f)
+                placed = path.removeprefix("site-packages/")
+                _place(links, root + "/" + site + placed, f, shared = placed.count("/") == 1 and placed.endswith("/__init__.py"))
             elif path.startswith("bin/") and path.count("/") == 1:
                 _place(links, root + "/bin/" + path.removeprefix("bin/"), f)
             else:
