@@ -27,7 +27,8 @@ POINTER = "FSLA_DEV_CONFIG"
 
 @dataclass(frozen=True)
 class Key:
-    kind: str  #: path, paths (a list of them), str, int, float, bool or argv; a trailing ? admits null
+    kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices or properties (an object of
+    #: strings); a trailing ? admits null
     default: Any
     doc: str
 
@@ -70,6 +71,18 @@ MACHINE: dict[str, dict[str, Key]] = {
         "repo_contents_max_gb": Key("int?", 20, "the bound of the repository cache's `contents/` in GiB: the front door "
                                     "deletes the least recently used extracted repositories no live Bazel server's "
                                     "output base links to until it is under, before a build; null: none"),
+        #: REMOTE EXECUTION (Blake, 2026-11-29): the front door hands the executor to every build (the machine's rc); its
+        #: credentials are the user's own rc's, never a key of this config
+        "remote_executor": Key("str?", None, "the remote executor every build runs its actions on (`--remote_executor`, "
+                               "a public endpoint, `grpcs://<host>`); an action tagged `local`, `no-remote` or "
+                               "`no-remote-exec` (a test tier, a device test) runs on this machine. Null: every action "
+                               "runs on this machine"),
+        "remote_jobs": Key("int", 80, "the actions in flight under `remote_executor` (`--jobs`): the executor's cores, "
+                           "not this machine's, whose own actions stay within the build's limit"),
+        "remote_exec_properties": Key("properties?", None, "the executor's platform under `remote_executor` "
+                                      "(`--remote_default_exec_properties`, one a property), e.g. {\"OSFamily\": \"Linux\", "
+                                      "\"container-image\": \"docker://<image>@sha256:<digest>\"}: an image with glibc >= "
+                                      "2.28, the pinned host toolchain's floor. Null: the executor's default"),
         #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
         "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                               "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),
@@ -142,7 +155,9 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
     strings = isinstance(value, list) and all(isinstance(x, str) for x in value)
     ok = {"path": isinstance(value, str), "str": isinstance(value, str), "int": isinstance(value, int)
           and not isinstance(value, bool), "float": isinstance(value, (int, float)) and not isinstance(value, bool),
-          "bool": isinstance(value, bool), "argv": strings, "paths": strings, "devices": _devices(value)}
+          "bool": isinstance(value, bool), "argv": strings, "paths": strings, "devices": _devices(value),
+          "properties": isinstance(value, dict) and all(isinstance(k, str) and "=" not in k and isinstance(v, str)
+                                                        for k, v in value.items())}
     if not ok[kind]:
         raise SystemExit(f"{where} must be {kind}, got {value!r} ({key.doc})")
     if kind == "paths":

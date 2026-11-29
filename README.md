@@ -401,7 +401,7 @@ commit) reads the directory the front door ran with through the checkout's `.baz
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
 a default. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
-machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
+machine's devices (`devices`, the `host_gpu` identity's one input), the build's limit ([below](#the-builds-limit)), niceness, the caches and the disk's bounds: [the machine's disk](#the-machines-disk), the remote executor: [remote execution](#remote), the pinned tools' folder and `bazel`'s link: [the bootstrap](#the-bootstrap)), `clock` (the SM
 clock the harness locks) and `store` (`root`, the data repository's checkout the results store writes) -- and
 `machine("host.gpu_lock")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
@@ -443,7 +443,8 @@ fsla-devtools it has).
 **The front door.** bazelisk runs a repository's `bazel/bazel` (the wrapper its `.bazeliskrc` names) in place of the
 Bazel it downloaded; that stub runs `fsla_devtools.graph.front_door`, found through the machine's fsla-devtools checkout,
 so every Bazel command in a checkout goes through one implementation. It hands Bazel the machine's settings from the
-dev config (the shared caches and the bundle cache), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
+dev config (the shared caches and the bundle cache, build without the bytes and the remote executor,
+[below](#remote)), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
 machine's checkout (an rc file of the workspace's own), so a change made here is the one every graph on the machine
 runs, holds the quiet lock shared around each build phase and holds the build's limit ([below](#the-builds-limit)).
 It holds the machine's disk ([below](#the-machines-disk)): a
@@ -681,6 +682,32 @@ it on each use) is its last use. An entry a live server's output base links to i
 output base's `external/` symlinks (under `host.bazel_output_roots`) for each whose `server/server.pid.txt` names a
 running process. A deleted entry is extracted again when a fetch needs it. Null `host.repo_contents_max_gb` trims
 nothing.
+
+## <a id="remote"></a>Remote execution and build without the bytes
+
+A worktree's output base holds what the checkout runs, not the graph's intermediates: the front door's machine rc
+(`front_door.remote`) builds without the bytes on every command -- `--remote_download_outputs=toplevel` (a build
+downloads the outputs of the targets it was asked for and what a local action or test reads; every other output stays
+in the cache) and `--experimental_remote_cache_eviction_retries=5` (an output the cache evicted mid-build is rebuilt and
+the build retried). Both are Bazel 9's defaults, written so a user rc read before the machine's cannot widen them; with
+no remote cache they change nothing. The remote cache itself, and every credential a remote takes, are the user's own
+rc's: no repository and no key here names them.
+
+With `host.remote_executor` set, every build runs its actions on that executor:
+
+| `host` key | default | the machine rc writes |
+|---|---|---|
+| `remote_executor` | null: every action runs on this machine | `--remote_executor=<value>`, a public endpoint (`grpcs://<host>`), and `--spawn_strategy=remote,linux-sandbox,local`: remote first, then the workspace's own hermetic sandbox, then local for an action tagged out of it |
+| `remote_jobs` | 80 | `--jobs`: the actions in flight, the executor's cores; this machine's own actions stay within the build's limit (`--local_resources`) |
+| `remote_exec_properties` | null: the executor's default platform | `--remote_default_exec_properties=<key>=<value>`, one a property: the executor's platform, e.g. `{"OSFamily": "Linux", "container-image": "docker://<image>@sha256:<digest>"}` -- an image with glibc >= 2.28, the pinned host toolchain's floor (fsla's dev box base, so a remote action and a local one run on one glibc) |
+
+What runs here under an executor: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the
+executor; `no-sandbox` alone does not). Every test tier and device lane is (`pytest_tier`, `device_lane`: `no-sandbox`
+and `no-remote-exec`, `tier.bzl`'s `MACHINE`), since it takes the machine's locks and its device, and so is this
+repository's `//:device_tests`; a check of the commit and the doc references are `local`. Their passes are still
+cached. The hermetic check holds every such tag to an `opt_outs` entry, as it does `no-sandbox`. An action runs remotely
+on its declared inputs alone, as in the hermetic sandbox: the interpreter's standard library through `python_inputs`, a
+compile's `PWD` the fixed `/proc/self/cwd` (fsla's `cuda_unit`), so a remote object and a local one are the same bytes.
 
 ## Tests and the gate
 

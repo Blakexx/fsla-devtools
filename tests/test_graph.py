@@ -3,6 +3,7 @@ with this checkout only where the workspace depends on the module, since Bazel r
 graph does not hold; and the environment's store key follows a local package's content, its leftovers aside."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -67,6 +68,39 @@ class FrontDoor(unittest.TestCase):
     def test_the_machine_rc_hands_the_config_s_devices_to_the_repositories(self):
         text = front_door.machine_rc().read_text()
         self.assertIn("common '--repo_env=FSLA_HOST_DEVICES=[]'", text)
+
+    def _host(self, **keys):
+        keys["build_cache"] = str(self.root / "cache")
+        (self.root / "config" / "host.json").write_text(json.dumps(keys))
+        config.reload()
+
+    def test_the_machine_rc_builds_without_the_bytes_and_executes_here_by_default(self):
+        text = front_door.machine_rc().read_text()
+        self.assertIn("common --remote_download_outputs=toplevel\n", text)
+        self.assertIn("common --experimental_remote_cache_eviction_retries=5\n", text)
+        self.assertNotIn("--remote_executor", text)
+        self.assertNotIn("--jobs", text)
+        self.assertNotIn("--spawn_strategy", text)
+
+    def test_a_configured_executor_runs_the_build_remotely_with_its_jobs_and_platform(self):
+        self._host(remote_executor="grpcs://executor.example", remote_exec_properties={
+            "container-image": "docker://example/base@sha256:00", "OSFamily": "Linux"})
+        lines = front_door.machine_rc().read_text().splitlines()
+        self.assertIn("build --remote_executor=grpcs://executor.example", lines)
+        self.assertIn("build --jobs=80", lines)
+        self.assertIn(f"build {front_door.REMOTE_STRATEGY}", lines)
+        self.assertEqual([line for line in lines if "exec_properties" in line],
+                         ["build --remote_default_exec_properties=OSFamily=Linux",
+                          "build --remote_default_exec_properties=container-image=docker://example/base@sha256:00"])
+
+    def test_the_executor_s_jobs_are_the_config_s(self):
+        self._host(remote_executor="grpcs://executor.example", remote_jobs=12)
+        self.assertIn("build --jobs=12", front_door.machine_rc().read_text().splitlines())
+
+    def test_a_platform_property_is_an_object_of_strings(self):
+        self._host(remote_executor="grpcs://executor.example", remote_exec_properties={"cores": 8})
+        with self.assertRaises(SystemExit):
+            front_door.machine_rc()
 
 
 if __name__ == "__main__":

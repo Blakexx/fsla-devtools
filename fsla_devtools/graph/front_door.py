@@ -3,7 +3,8 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, as an rc file
+`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the
+bytes, and the remote executor `host.remote_executor` names with its jobs and platform (`remote`), as an rc file
 read after the workspace's), and, where
 the workspace depends on the `fsla_devtools` module, the machine's fsla-devtools checkout as that module's override (a
 second rc file, the workspace's own), so a change made there is the one the graph runs and nothing names a machine path
@@ -36,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -90,6 +92,29 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+#: BUILD WITHOUT THE BYTES, under any remote (the user's own rc's cache, `host.remote_executor`): a build downloads the
+#: outputs of the targets it was asked for and what a local action or test reads, never the intermediates, so an output
+#: base holds what the checkout runs; an output the cache evicted mid-build is rebuilt, the build retried. Bazel 9's
+#: defaults, written here so a user rc read before this one cannot widen them; without a remote they change nothing
+REMOTE_ALWAYS = ("--remote_download_outputs=toplevel", "--experimental_remote_cache_eviction_retries=5")
+#: THE SPAWN STRATEGIES under an executor: remote first, then the workspace's own (its rc's hermetic sandbox, and local for
+#: an action tagged out of it); an action tagged `local`, `no-remote` or `no-remote-exec` skips the executor
+REMOTE_STRATEGY = "--spawn_strategy=remote,linux-sandbox,local"
+
+
+def remote() -> list[str]:
+    """The machine rc's remote lines: build without the bytes always, and the executor, its jobs and its platform where
+    the dev config names one (`host.remote_executor`)."""
+    lines = [f"common {flag}" for flag in REMOTE_ALWAYS]
+    executor = config.machine("host.remote_executor")
+    if executor:
+        lines += [f"build {shlex.quote('--remote_executor=' + executor)}",
+                  f"build --jobs={config.machine('host.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
+        lines += [f"build {shlex.quote(f'--remote_default_exec_properties={key}={value}')}"
+                  for key, value in sorted((config.machine("host.remote_exec_properties") or {}).items())]
+    return lines
+
+
 def machine_rc() -> Path:
     """The machine's settings as an rc file, regenerated from the dev config on every run."""
     cache = _cache()
@@ -113,7 +138,8 @@ def machine_rc() -> Path:
         #: the machine's devices, as the config names them (fsla_devtools.graph.devices): the `host_gpu` repository's input
         + devices.rc_line(devices.configured())
         #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
-        + "".join(f"build {flag}\n" for flag in build_limit.resources(build_limit.budget())))
+        + "".join(f"build {flag}\n" for flag in build_limit.resources(build_limit.budget()))
+        + "".join(f"{line}\n" for line in remote()))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own
     # file instead of overwriting the other's mid-run (the write itself is a rename, and skipped when unchanged)
     return _write(cache / f"machine-{hashlib.sha256(text.encode()).hexdigest()[:12]}.bazelrc", text)
