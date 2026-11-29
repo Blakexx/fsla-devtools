@@ -26,7 +26,7 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
 - the BuildBuddy entry's grpc scheduler, the default: every action no route takes, so Bazel's host platform (the CPU
   work, its properties `host.remote_exec_properties`) and a GPU platform the entry serves as a BuildBuddy pool; with
   no BuildBuddy entry the router refuses such an action, naming its properties;
-- each provider entry's (`PROVIDERS`: nebius, ...) simple scheduler, whose workers are that provider's boxes: each dials
+- each provider entry's (`PROVIDERS`: modal, nebius) simple scheduler, whose workers are that provider's boxes: each dials
   the router's server for it (`providers`: 127.0.0.1, the router's port + 10 + its index, through the tunnel the box's
   provider opens), its worker API and the router's own copy as its CAS and AC, never written through to BuildBuddy. Its
   route takes the actions of the platforms the entry serves, by the properties the router gives such a platform
@@ -62,7 +62,7 @@ BUILDBUDDY = "grpcs://remote.buildbuddy.io"
 DEFAULT_PORT = 50051
 #: the box providers an executor entry may name (`fsla_devtools.graph.boxes`' kinds): each served by a simple scheduler
 #: whose workers are its boxes
-PROVIDERS = ("nebius",)
+PROVIDERS = ("modal", "nebius")
 #: the executor kinds an entry may name: BuildBuddy's grpc scheduler (at most one entry, the default), then the providers
 KINDS = ("buildbuddy", *PROVIDERS)
 #: BuildBuddy's settings: the required keys, then the optional ones (a provider's are its own: `_provider_invalid`)

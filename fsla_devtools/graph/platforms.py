@@ -13,7 +13,8 @@ before it cannot serve it:
 - each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
   executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
   Bazel would run its test on this machine's device; one a router's provider serves is registered only while its box
-  is up (fsla_devtools.graph.gpu).
+  is up (fsla_devtools.graph.gpu), a provider of a lower rank's first (`fsla_devtools.graph.boxes.RANKS`: Modal's
+  before a rented box's).
 
 EVERY GPU PLATFORM'S EXEC PROPERTIES ARE ITS PASS'S KEY: the Command of an action on it carries them, and the action's
 digest (and this machine's action cache) holds the Command. So each carries its architecture and grants
@@ -59,9 +60,10 @@ MODULE = "@fsla_devtools//platforms"
 #: Bazel's own host platform (an alias of `@platforms//host`, the default every build runs its actions on), visible to
 #: every root module
 HOST = "@bazel_tools//tools:host_platform"
-#: the platform HOST resolves to, as a flag names it in every workspace that depends on this module (whose `platforms`
-#: is the registry's module, canonically `platforms+`, whether or not the root module sees it)
-HOST_RESOLVED = "@@platforms+//host:host"
+#: the platform HOST resolves to, by its canonical name, as a flag names it in every workspace whether or not the root
+#: module sees `@platforms` (Bazel 9.3.1 names the module's repository `platforms`, not `platforms+`: `bazel mod
+#: dump_repo_mapping ""` in fsla and here)
+HOST_RESOLVED = "@@platforms//host:host"
 #: THE STRATEGIES OF BAZEL'S HOST PLATFORM under a router of boxes alone (no default route): the workspace's hermetic
 #: sandbox, then local for an action tagged out of it, never the router, which serves its GPU platforms alone (checked
 #: on Bazel 9.3.1: the alias HOST names no resolved platform and keeps nothing here)
@@ -154,7 +156,7 @@ def remote() -> list[dict]:
 
     if not router.executor():
         return []
-    from fsla_devtools.graph import gpu
+    from fsla_devtools.graph import boxes, gpu
 
     routed = router.provider_platforms()
     live = gpu.up_platforms() if routed else set()
@@ -164,7 +166,10 @@ def remote() -> list[dict]:
         if p["name"] in routed and p["name"] not in live:
             continue
         out.append(p | {"exec_properties": _keyed(p, p["exec_properties"])})
-    return out
+    #: THE PROVIDERS' RANK: a platform of a provider of a lower rank first (Modal's before a rented box's), so Bazel
+    #: takes it for every need it meets; the others keep the config's order, beside the boxes'
+    last = max(boxes.RANKS.values())
+    return sorted(out, key=lambda p: boxes.rank(routed[p["name"]]) if p["name"] in routed else last)
 
 
 def need_set(needs: list[str]) -> str:

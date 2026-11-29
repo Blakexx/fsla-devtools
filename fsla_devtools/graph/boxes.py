@@ -20,6 +20,17 @@ THE INTERFACE (`Provider`):
 - `destroy(box) -> bool`: the box and its disk gone, by the two reads;
 - `save_image(box, family) -> str`: its boot disk as an image of the family (the box stopped first);
 - `cost(running_minutes, minutes) -> dollars` at the provider's cap prices, the book's unit.
+
+What a provider may add (fsla_devtools.graph.gpu reads each where it is present):
+- `rank`: its platforms register before those of a provider of a higher rank, so Bazel takes them for every need they
+  meet (`RANKS`; Blake, 2026-11-29: Modal for every GPU action it can serve, a rented box for what Modal lacks);
+- `limits() -> {"run", "month"}`: a start's own cap and the calendar month's, in dollars, besides the book's ceiling;
+- `ends_at_cap`: the provider itself ends a box at its start's minutes (Modal's sandbox timeout), so its worst case is
+  the cap and a minute, not the five a box's guest power-off and watchdog may take;
+- `setup(root) -> script`: what goes into a fresh box over ssh before its worker starts (a box with no prepared image);
+- `worker`: the commands that restart its worker, count its registrations, say whether it runs and end its session
+  (`WORKER`, systemd's, by default);
+- `volume`: a path on the box whose filesystem outlives the box, the worker's CAS tier between its disk and the router.
 """
 from __future__ import annotations
 
@@ -112,18 +123,36 @@ def filled(schema: dict[str, Setting], value: dict) -> dict:
     return {k: (str(Path(v).expanduser()) if schema[k].kind == "path" else v) for k, v in out.items()}
 
 
+#: THE WORKER'S COMMANDS on a box whose image runs it as a systemd unit (a provider's `worker` replaces them)
+WORKER = {
+    "restart": "systemctl restart fsla-box-worker.service",
+    "registered": "journalctl -u fsla-box-worker.service --since '-10min' --no-pager -o cat | "
+                  "grep -ciE 'connected to scheduler|worker registered|registered with' || true",
+    "active": "systemctl is-active fsla-box-worker.service",
+    "end": "",
+}
+#: each provider kind's rank (`rank`): Modal's platforms first; a kind not named here after them
+RANKS = {"modal": 0, "nebius": 1}
+
+
+def _modules() -> dict:
+    from fsla_devtools.graph import box_modal, box_nebius
+
+    return {"modal": (box_modal.SETTINGS, box_modal.Modal), "nebius": (box_nebius.SETTINGS, box_nebius.Nebius)}
+
+
 def schemas() -> dict[str, dict[str, Setting]]:
     """Each provider kind's settings."""
-    from fsla_devtools.graph import box_nebius
+    return {kind: settings for kind, (settings, _) in _modules().items()}
 
-    return {"nebius": box_nebius.SETTINGS}
+
+def rank(kind: str) -> int:
+    return RANKS.get(kind, max(RANKS.values()) + 1)
 
 
 def provider(kind: str, settings: dict) -> Provider:
     """The provider of `kind` on its (validated) settings."""
-    from fsla_devtools.graph import box_nebius
-
-    makers = {"nebius": box_nebius.Nebius}
+    makers = {kind: maker for kind, (_, maker) in _modules().items()}
     if kind not in makers:
         raise SystemExit(f"no box provider of kind {kind!r}; the kinds are {sorted(makers)}")
     return makers[kind](filled(schemas()[kind], settings))
@@ -157,11 +186,32 @@ class Book:
     def left(self) -> float:
         return round(self.read()["ceiling"] - self.spent(), 4)
 
-    def refuse(self, worst: float) -> None:
+    def month(self, now: dt.datetime | None = None) -> float:
+        """The calendar month's (UTC, of `now`) spend: its booked sessions, or, where the book is reconciled within the
+        month, the billed total as of then plus the month's sessions since (a billed total that spans months only
+        overstates the month, never understates it)."""
+        stamp = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m")
+        book = self.read()
+        sessions = [s for s in book["sessions"] if s["date"].startswith(stamp)]
+        billed = book.get("billed")
+        if billed and billed["as_of"].startswith(stamp):
+            return round(billed["dollars"] + sum(s["dollars"] for s in sessions if s["date"] > billed["as_of"]), 4)
+        return round(sum(s["dollars"] for s in sessions), 4)
+
+    def refuse(self, worst: float, run: float | None = None, month: float | None = None) -> None:
+        """Refuse a start whose worst case passes the ceiling, its own cap `run`, or with this month's sessions the
+        month's cap `month` (a provider's `limits`)."""
         spent, ceiling = self.spent(), self.read()["ceiling"]
         if spent + worst > ceiling:
             raise SystemExit(f"refused, nothing rented: ${spent:.2f} spent, this box up to ${worst:.2f}, the ceiling "
                              f"${ceiling:.2f} ({self.path})")
+        if run is not None and worst > run:
+            raise SystemExit(f"refused, nothing rented: this start up to ${worst:.2f}, a start's cap ${run:.2f} (fewer "
+                             "minutes, or the provider's run_usd)")
+        this_month = self.month()
+        if month is not None and this_month + worst > month:
+            raise SystemExit(f"refused, nothing rented: ${this_month:.2f} booked this month, this start up to "
+                             f"${worst:.2f}, the month's cap ${month:.2f} ({self.path})")
 
     def record(self, entry: dict) -> None:
         book = self.read()
@@ -184,5 +234,5 @@ def arm_watchdog(script: str, seconds: int, log: Path) -> int:
     return proc.pid
 
 
-__all__ = ["Book", "Box", "Provider", "Setting", "Status", "arm_watchdog", "filled", "invalid_settings", "provider",
-           "schemas"]
+__all__ = ["Book", "Box", "Provider", "RANKS", "Setting", "Status", "WORKER", "arm_watchdog", "filled",
+           "invalid_settings", "provider", "rank", "schemas"]

@@ -3,7 +3,7 @@
  "references": [
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
   {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "260e6fd0d253ebb0", "target": "README.md#bundles"},
-  {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "1abeda37c77f8677", "target": "README.md#gpu-boxes"},
+  {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "e268981bd72528b1", "target": "README.md#gpu-boxes"},
   {"doc": "README.md", "pinned_at": "2ea0c779f6f3", "reviewed": true, "sha256": "2b2c5c6fb353844b", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "1cc7313233d2", "reviewed": true, "sha256": "514722aac50ac1fa", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "2ea0c779f6f3", "reviewed": true, "sha256": "a9398a735e594c1e", "target": "README.md#remote"},
@@ -15,7 +15,7 @@
   {"doc": "README.md", "pinned_at": "8b0402e0889f", "reviewed": true, "sha256": "bcea9260e509a380", "target": "README.md#the-doc-references"},
   {"doc": "README.md", "pinned_at": "abf573a53289", "reviewed": true, "sha256": "947021c21133897b", "target": "README.md#the-hermetic-check"},
   {"doc": "README.md", "pinned_at": "e95feab4950f", "reviewed": true, "sha256": "ad690ac36fa3cd6c", "target": "README.md#the-machines-disk"},
-  {"doc": "README.md", "pinned_at": "2ea0c779f6f3", "reviewed": true, "sha256": "3f97e35ed501961f", "target": "README.md#the-router"},
+  {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "0a11a6cd880ca535", "target": "README.md#the-router"},
   {"doc": "README.md", "pinned_at": "820206858ff2", "reviewed": true, "sha256": "4fdad893259caf14", "target": "README.md#the-shell-layer"},
   {"doc": "README.md", "pinned_at": "130cb197f0f7", "reviewed": true, "sha256": "d9f799b223c13201", "target": "README.md#the-starlark-layout"},
   {"doc": "README.md", "pinned_at": "2ea0c779f6f3", "reviewed": true, "sha256": "7a7e3af5b71d3141", "target": "README.md#the-stub"},
@@ -38,6 +38,7 @@
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/docrefs.py"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "5e59f79617e87d11", "target": "fsla_devtools/docrefs.py::verdict"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/__init__.py"},
+  {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_modal.py"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/boxes.py"},
   {"doc": "README.md", "pinned_at": "6781f2a752a4", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/build_limit.py"},
@@ -77,6 +78,7 @@
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "pins/nativelink_pin.json"},
   {"doc": "README.md", "pinned_at": "c62116009f0f", "reviewed": true, "sha256": "", "target": "samples/dev-config"},
   {"doc": "README.md", "pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "samples/dev-config/box/host.json"},
+  {"doc": "README.md", "pinned_at": "1f257801f939", "reviewed": true, "sha256": "", "target": "samples/dev-config/modal/host.json"},
   {"doc": "README.md", "pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "", "target": "tests/rules"}
  ]
 }

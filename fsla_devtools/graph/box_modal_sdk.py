@@ -1,0 +1,86 @@
+"""THE MODAL PROVIDER'S CALLS (fsla_devtools.graph.box_modal), run by the interpreter of Modal's own client
+(`settings["python"]`, `python -I box_modal_sdk.py VERB JSON`): this file imports `modal`, which reads its token from
+its own config; nothing in devtools does. Each call prints one JSON object on stdout and nothing else there.
+
+- `create {app, name, image, gpu, cpu, memory_mib, timeout_s, volume, mount, pubkey}` -> `{id, app_id, host, port}`: a
+  Sandbox of the thin image (`image`: the pinned devbox_base by its digest, openssh-server added without upgrading any
+  of its packages, the pinned NativeLink under /opt/fsla-box), the Volume (v2) at `mount`, sshd on an unencrypted port
+  taking `pubkey` for root, its outbound network cut but for its loopback, ended by Modal at `timeout_s`;
+- `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
+  the app's listing of running sandboxes names it -- two independent reads;
+- `terminate {id}` -> `{terminated}`.
+"""
+from __future__ import annotations
+
+import json
+import sys
+
+#: the sandbox's ssh port, opened through Modal's TCP tunnel
+SSH_PORT = 22
+#: the box's own command: root's key, the host keys, sshd; the sandbox lives while it does (`fsla-box-end` stops it)
+BOOT = ("mkdir -p /root/.ssh /run/sshd /run/fsla-box && printf '%s\\n' \"$1\" > /root/.ssh/authorized_keys && "
+        "chmod 600 /root/.ssh/authorized_keys && ssh-keygen -A >/dev/null && "
+        "/usr/sbin/sshd -D -e -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=yes -o ClientAliveInterval=30 "
+        "& echo $! > /run/fsla-box/sshd.pid; wait")
+
+
+def image(spec: dict):
+    import modal
+
+    nl = spec["nativelink"]
+    return modal.Image.from_registry(spec["devbox_base"]).run_commands(
+        "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
+        "--no-upgrade openssh-server && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd",
+        f"mkdir -p /opt/fsla-box/nl && curl -fsSL -o /tmp/nl.tgz {nl['url']} && echo '{nl['sha256']}  /tmp/nl.tgz' | "
+        "sha256sum -c - && tar -xzf /tmp/nl.tgz -C /opt/fsla-box/nl && rm /tmp/nl.tgz && "
+        f"b=/opt/fsla-box/nl/{nl['root']}/{nl['binary']}; [ -f \"$b\" ] || b=/opt/fsla-box/nl/{nl['binary']}; "
+        "install -m 0755 \"$b\" /opt/fsla-box/nativelink && rm -rf /opt/fsla-box/nl && /opt/fsla-box/nativelink --version",
+    )
+
+
+def create(a: dict) -> dict:
+    import modal
+
+    app = modal.App.lookup(a["app"], create_if_missing=True)
+    volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
+    sb = modal.Sandbox.create(
+        "bash", "-c", BOOT, "boot", a["pubkey"], app=app, name=a["name"], image=image(a["image"]), gpu=a["gpu"] or None,
+        cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume},
+        unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=["127.0.0.1/32"])
+    tunnel = sb.tunnels()[SSH_PORT]
+    return {"id": sb.object_id, "app_id": app.app_id, "host": tunnel.unencrypted_host, "port": tunnel.unencrypted_port}
+
+
+def status(a: dict) -> dict:
+    import modal
+
+    sb = modal.Sandbox.from_id(a["id"])
+    poll = sb.poll()
+    app = modal.App.lookup(a["app"], create_if_missing=False)
+    listed = any(s.object_id == a["id"] for s in modal.Sandbox.list(app_id=app.app_id))
+    out = {"poll": poll, "listed": listed, "host": None, "port": None}
+    if poll is None:
+        try:
+            tunnel = sb.tunnels(timeout=20)[SSH_PORT]
+            out["host"], out["port"] = tunnel.unencrypted_host, tunnel.unencrypted_port
+        except Exception:  # noqa: BLE001 -- a sandbox ending as it is read has no tunnel: the address stays unknown
+            pass
+    return out
+
+
+def terminate(a: dict) -> dict:
+    import modal
+
+    modal.Sandbox.from_id(a["id"]).terminate()
+    return {"terminated": a["id"]}
+
+
+def main(argv: list[str]) -> int:
+    verb, arg = argv[0], json.loads(argv[1])
+    out = {"create": create, "status": status, "terminate": terminate}[verb](arg)
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
