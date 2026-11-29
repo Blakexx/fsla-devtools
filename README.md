@@ -1213,7 +1213,7 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 | `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices; by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
 | `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
 | `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
-| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap, its absolute end (150 min, the trial cap: 12 hours is enabled only once the next real box run proves both idle guards -- the desk gone mid-session, the box powering itself off at its hold), the CLI |
+| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
 | `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](#placement)); none: the book is not reconciled |
 
 **The box's worker** (`gpu.worker_config`) is written from the router's contract (`router.providers`,
@@ -1221,7 +1221,8 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 platforms asks, so a shared platform's `gpu_slots=1` runs four correctness actions at once and an exclusive one's
 `=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnels the front door
 opens (`gpu.tunnel_argv`: ssh `-R <port>:127.0.0.1:<worker_port>`, so the box needs no port but ssh) for the worker API
-and the router's own copy as its CAS and AC. The tunnels are `gpu.TUNNELS` ssh connections, each one TCP flow, the
+and the router's own copy as its CAS and AC. The tunnels are `gpu.TUNNELS` ssh connections, each one TCP flow (one sshd drops at once, as its MaxStartups drops
+connections that arrive together, is opened again, `gpu.TUNNEL_TRIES` times in all), the
 worker's stores dialing all of them (`gpu.tunnel_ports`): one flow carried ~10 MB/s at Modal's 77 ms whatever the
 cipher, sixteen ~18 MB/s, and the line ~50 MB/s to a near edge (2026-11-29). The CAS it executes from lives on the box -- a filesystem store over the router's copy,
 seeded by the prepared image -- so a blob it already holds never crosses the home link; what it lacks it reads from the
@@ -1362,8 +1363,11 @@ neither, so the box ends itself once no action is in flight and none began for i
 (`boxes.IDLE_MARGIN_SECS`) -- a box powers itself off (stopped, its disk kept; the next start resumes it), a sandbox
 ends its session and stops -- the hold written to the box at its start and at each change (`/etc/fsla-box/idle-hold`);
 a hold absent or not a number ends nothing, and the box's own `shutdown -h` at its start's cap is its absolute end.
-Proven so far by its tests on this machine (its logic in a directory of its own); a real box run with the desk gone
-mid-session is owed before the 12-hour cap. Modal offers
+Proven on real boxes (2026-11-29, fsla-scratch `workflows/c7074ef4/gpu-night-progress.md`): a Nebius H100 cut off from
+the desk mid-session (its minder and tunnels killed) powered itself off at its hold of 320 s and the margin after its
+last action, the guest's own power-off and the provider's STOPPING then 4 minutes more; a Modal sandbox ended itself
+at its hold of 175 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
+next boot. Modal offers
 no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants it is refused.
 
 **The lifetime** (`fsla_devtools.graph.gpu`, one box a provider entry, the router's first unless `--provider KIND`

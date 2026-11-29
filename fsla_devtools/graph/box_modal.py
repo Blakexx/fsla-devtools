@@ -154,9 +154,16 @@ case "$1" in
 key = os.environ.get(sys.argv[1], "")
 text = open(sys.argv[2]).read()
 if sys.argv[3] in text and not key:
+    # an ssh session holds none of the environment the sandbox began with: the secret is in its first process
+    try:
+        first = dict(e.split("=", 1) for e in open(sys.argv[4]).read().split("\\0") if "=" in e)
+    except OSError:
+        first = {}
+    key = first.get(sys.argv[1], "")
+if sys.argv[3] in text and not key:
     sys.exit("the config needs the key and the sandbox holds no " + sys.argv[1])
 sys.stdout.write(text.replace(json.dumps(sys.argv[3]), json.dumps(key)))' @KEY_ENV@ /etc/fsla-box/worker.json \
-      @KEY_PLACE@ > @CONFIG@) || exit 9
+      @KEY_PLACE@ /proc/1/environ > @CONFIG@) || exit 9
     # detached, no stream of the caller's held (else the caller's ssh waits on them)
     RUST_LOG=info NO_COLOR=1 setsid nohup /opt/fsla-box/nativelink @CONFIG@ >> @LOG@ 2>&1 < /dev/null &
     if ! pgrep -f '^/bin/bash /usr/local/bin/fsla-box-idle' >/dev/null; then

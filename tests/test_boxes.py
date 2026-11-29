@@ -932,6 +932,65 @@ class Lifecycle(_Box):
         self.assertEqual([c for c in self.fake.calls if c[0] == "start"], [("start", "fsla-box", 30)])
         self.assertTrue(gpu.up())
 
+    def test_a_worker_that_does_not_start_leaves_no_tunnel_so_the_box_is_never_warm(self):
+        #: 2026-11-29, live: a start whose worker failed left its tunnel open, and the router counted the box warm
+        tunnel = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(tunnel.kill)
+        self.open_tunnel.return_value = [tunnel.pid]
+        with mock.patch.object(gpu, "_worker_up", side_effect=SystemExit("the worker did not start on the box")), \
+                self.assertRaises(SystemExit):
+            gpu.start(30)
+        self.assertEqual(tunnel.wait(timeout=10), -15)
+        self.assertIsNone(gpu.read_state()["tunnel"])
+        self.assertFalse(gpu.up())
+
+
+class Tunnels(unittest.TestCase):
+    """The tunnels a start opens: one sshd closed at once is opened again (sshd's MaxStartups drops connections that
+    arrive together: 2026-11-29, 2 of 16 to a Modal sandbox)."""
+
+    def opened(self, closes: dict[int, int]) -> tuple[list[int], list[int]]:
+        """`closes`: the box ports whose ssh exits at once, and how many times. Returns the pids and each port's
+        opens."""
+        opens: list[int] = []
+
+        class Ssh:
+            count = 0
+
+            def __init__(self, argv, **kw):
+                port = int(argv[argv.index("-R") + 1].split(":")[0])
+                opens.append(port)
+                Ssh.count += 1
+                self.pid = 10_000 + Ssh.count
+                self.code = 255 if opens.count(port) <= closes.get(port, 0) else None
+
+            def poll(self):
+                return self.code
+
+            @property
+            def returncode(self):
+                return self.code
+
+            def terminate(self):
+                self.code = -15
+
+        entry = {"worker_port": 50961}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gpu, "state_path", return_value=Path(tmp) / "m.json"), \
+                mock.patch.object(gpu.subprocess, "Popen", Ssh), mock.patch.object(gpu.time, "sleep"):
+            return gpu.open_tunnel({"ssh_key": "/k"}, "203.0.113.9:2222", entry, "modal"), opens
+
+    def test_a_tunnel_closed_at_once_is_opened_again(self):
+        pids, opens = self.opened({gpu.TUNNEL_PORT_BASE + 3: 1, gpu.TUNNEL_PORT_BASE + 7: 2})
+        self.assertEqual(len(pids), gpu.TUNNELS)
+        self.assertEqual(opens.count(gpu.TUNNEL_PORT_BASE + 3), 2)
+        self.assertEqual(opens.count(gpu.TUNNEL_PORT_BASE + 7), 3)
+        self.assertEqual(opens.count(50961), 1)
+
+    def test_a_tunnel_that_keeps_closing_fails_the_start(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.opened({gpu.TUNNEL_PORT_BASE + 1: gpu.TUNNEL_TRIES})
+        self.assertIn(f"1 of the {gpu.TUNNELS} tunnels", str(raised.exception))
+
 
 #: the provider's CLI, faked: its replies read from a script directory's state, every call appended to calls.txt
 FAKE_CLI = r'''#!/usr/bin/env python3
@@ -1017,3 +1076,34 @@ class NebiusCli(_Box):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Marks(unittest.TestCase):
+    """What the minder reads on a box: one line a mark, whatever newline each file or command ends in (2026-11-29,
+    live: the first action's file ended in a newline, the lines shifted, and a box read busy for ever)."""
+
+    def test_the_marks_of_an_idle_box_read_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marks, work = Path(tmp) / "marks", Path(tmp) / "work"
+            marks.mkdir()
+            work.mkdir()
+            (marks / "first-action").write_text("1795953098 262\n")
+            (marks / "last-action").write_text("")
+            command = gpu.marks_command().replace(boxes.MARKS, str(marks)).replace(gpu.BOX_ROOT, tmp)
+            idle = gpu.read_marks(subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout)
+            self.assertFalse(idle["busy"])
+            self.assertIsNotNone(idle["last"])
+            self.assertEqual(idle["first"][1], 262.0)
+            (work / "action-1").mkdir()
+            busy = gpu.read_marks(subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout)
+            self.assertTrue(busy["busy"])
+            #: a box that ran nothing yet: no marks at all
+            for f in marks.iterdir():
+                f.unlink()
+            (work / "action-1").rmdir()
+            empty = gpu.read_marks(subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout)
+            self.assertEqual((empty["first"], empty["last"], empty["busy"]), (None, None, False))
+
+    def test_prepare_starts_the_box_s_own_guard_now(self):
+        script = gpu.prepare_script(set())
+        self.assertIn("systemctl restart fsla-box-idle.service", script)

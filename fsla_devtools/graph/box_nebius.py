@@ -45,9 +45,9 @@ SETTINGS = {
     "max_dph": Setting("float", 2.50, "the pricing policy's cap, dollars a GPU-hour, at which every running minute is "
                        "booked"),
     "disk_dph": Setting("float", 0.02, "the boot disk's dollars an hour, booked for every minute the box exists"),
-    "minutes": Setting("int", 150, "a start's maximum lifetime, its absolute end: its watchdog deletes the box at it, "
-                       "whatever runs, and the box powers itself off at it (the trial cap; 12 hours once a real run has "
-                       "proven the box's own idle guard)"),
+    "minutes": Setting("int", 720, "a start's maximum lifetime, its absolute end: its watchdog deletes the box at it, "
+                       "whatever runs, and the box powers itself off at it (12 hours: both idle guards proven on a "
+                       "real box, 2026-11-29)"),
     "cli": Setting("path", "~/.local/bin/nebius", "the provider's CLI"),
     "billing_contract": Setting("str?", None, "the billing contract (its id) whose export reconciles the book; none: the "
                                 "book is not reconciled"),

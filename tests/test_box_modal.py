@@ -295,13 +295,16 @@ class FakeModule(unittest.TestCase):
 class KeyInMemory(unittest.TestCase):
     """The sandbox's launcher fills the providers' key from Modal's secret into a copy of the worker's config."""
 
-    def fill(self, config: str, env: dict) -> subprocess.CompletedProcess:
+    def fill(self, config: str, env: dict, first_env: dict | None = None) -> subprocess.CompletedProcess:
         script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
         code = script.split("python3 -I -c '", 1)[1].split("'", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "worker.json"
             path.write_text(config)
-            return subprocess.run([sys.executable, "-I", "-c", code, box_modal.KEY_ENV, str(path), gpu.KEY_PLACE],
+            first = Path(tmp) / "environ"
+            first.write_text("".join(f"{k}={v}\0" for k, v in (first_env or {}).items()))
+            return subprocess.run([sys.executable, "-I", "-c", code, box_modal.KEY_ENV, str(path), gpu.KEY_PLACE,
+                                   str(first) if first_env is not None else str(Path(tmp) / "absent")],
                                   capture_output=True, text=True, env={**env, "PATH": os.environ["PATH"]}, timeout=60)
 
     def test_the_key_is_filled_from_the_secret_and_refused_without_it(self):
@@ -310,6 +313,13 @@ class KeyInMemory(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {"headers": {"x-buildbuddy-api-key": "dummy-providers-key-999"}})
         self.assertNotEqual(self.fill(config, {}).returncode, 0)
+        #: an ssh session holds none of the sandbox's environment: the key is its first process's (2026-11-29, live)
+        done = self.fill(config, {}, {"HOME": "/root", box_modal.KEY_ENV: "dummy-providers-key-777"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {"headers": {"x-buildbuddy-api-key": "dummy-providers-key-777"}})
+        self.assertNotEqual(self.fill(config, {}, {"HOME": "/root"}).returncode, 0)
+        self.assertIn(" /proc/1/environ > ", box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200},
+                                                                   "/var/lib/fsla-box"))
         #: a config with no place for it is copied as it is
         self.assertEqual(self.fill('{"stores": []}', {}).stdout, '{"stores": []}')
         script = box_modal.setup_script({"idle_minutes": 10, "cache_max_gb": 200}, "/var/lib/fsla-box")
@@ -543,3 +553,56 @@ class Providers(_Modal):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Boot(unittest.TestCase):
+    """The sandbox's own command writes sshd's pid where the idle end reads it."""
+
+    def test_the_set_up_runs_before_sshd_is_backgrounded(self):
+        from fsla_devtools.graph import box_modal_sdk
+
+        #: an and-list ending in `sshd ... &` backgrounds its mkdir with it, and the pid's write races the directory
+        #: (2026-11-29, live: no pid file, so the idle end's kill could not end the sandbox)
+        setup, rest = box_modal_sdk.BOOT.split("|| exit 1; ", 1)
+        self.assertIn("mkdir -p /root/.ssh /run/sshd /run/fsla-box", setup)
+        self.assertTrue(rest.startswith("/usr/sbin/sshd -D "))
+        self.assertIn("& echo $! > /run/fsla-box/sshd.pid; wait", rest)
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = box_modal_sdk.BOOT.replace("/root/.ssh", f"{tmp}/ssh").replace("/run/sshd", f"{tmp}/sshd").replace(
+                "/run/fsla-box", f"{tmp}/box").replace("ssh-keygen -A", "true").replace(
+                "/usr/sbin/sshd -D", "sleep 0.3; true")
+            done = subprocess.run(["bash", "-c", boot, "boot", "ssh-ed25519 AAAA"], capture_output=True, text=True,
+                                  timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((Path(tmp) / "box" / "sshd.pid").read_text().strip().isdigit())
+
+
+class BillingReport(unittest.TestCase):
+    """The app's hourly report, asked a week at a time: Modal refuses one spanning more than 7 days (2026-11-29)."""
+
+    def test_a_month_is_asked_in_weeks_and_only_the_app_s_rows_kept(self):
+        from fsla_devtools.graph import box_modal_sdk
+
+        spans = []
+
+        class Billing:
+            def report(self, start, end, resolution):
+                self.assertion(start, end, resolution)
+                return [types.SimpleNamespace(object_id="ap-1", description="fsla-box", interval_start=start, cost=1),
+                        types.SimpleNamespace(object_id="ap-2", description="other", interval_start=start, cost=5)]
+
+            def assertion(self, start, end, resolution):
+                spans.append((start, end))
+                if end - start > dt.timedelta(days=7) or resolution != "h":
+                    raise AssertionError("Billing report range limit exceeded")
+
+        fake = types.SimpleNamespace(
+            App=types.SimpleNamespace(lookup=lambda name, create_if_missing: types.SimpleNamespace(app_id="ap-1")),
+            Workspace=types.SimpleNamespace(from_context=lambda: types.SimpleNamespace(billing=Billing())))
+        start = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=20)).strftime("%Y-%m-%d")
+        with mock.patch.dict(sys.modules, {"modal": fake}):
+            reply = box_modal_sdk.billing({"app": "fsla-box", "start": start})
+        self.assertGreaterEqual(len(spans), 3)
+        self.assertEqual([s for s, _ in spans[1:]], [e for _, e in spans[:-1]])
+        self.assertEqual(len(reply["items"]), len(spans))
+        self.assertTrue(all(i["object_id"] == "ap-1" for i in reply["items"]))

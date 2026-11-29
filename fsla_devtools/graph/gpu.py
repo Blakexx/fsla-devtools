@@ -94,6 +94,8 @@ TUNNEL_CONNECTIONS = 16
 TUNNELS = 16
 #: the box's loopback ports of the tunnels past the first: this plus the tunnel's index
 TUNNEL_PORT_BASE = 51100
+#: the times a start opens a tunnel that sshd closed at once (`open_tunnel`)
+TUNNEL_TRIES = 4
 GIB = 1024**3
 LOCK = "gpu"
 
@@ -344,6 +346,8 @@ def prepare_script(grants: set[str]) -> str:
         + heredoc("/usr/local/bin/fsla-box-idle", boxes.idle_guard(BOX_ROOT, "systemctl poweroff"), "0755")
         + heredoc("/etc/systemd/system/fsla-box-idle.service", _IDLE_UNIT)
         + "systemctl daemon-reload; systemctl enable fsla-box-worker.service fsla-box-idle.service\n"
+        #: the guard runs from now on a box prepared while it runs, not only from its next boot
+        + "systemctl restart fsla-box-idle.service\n"
         + clock + counters
         + "step check\n"
         f"docker run --rm --gpus all --network none {image} bash -c 'nvidia-smi --query-gpu=name,driver_version "
@@ -505,12 +509,20 @@ def open_tunnel(settings: dict, address: str, entry: dict, kind: str | None = No
     """THE TUNNELS (`tunnel_ports`), each an ssh of its own; their pids, the worker API's first."""
     log = state_path(kind).with_name(f"tunnel-{_kind(kind)}.log")
     log.parent.mkdir(parents=True, exist_ok=True)
-    procs = []
+    ports = tunnel_ports(entry)
+    procs: list = [None] * len(ports)
     with open(log, "ab") as out:
-        for box_port in tunnel_ports(entry):
-            procs.append(subprocess.Popen(tunnel_argv(settings, address, entry["worker_port"], box_port),
-                                          stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True))
-    time.sleep(3)
+        #: sshd drops connections past its MaxStartups (10 unauthenticated, by default) that arrive together, so a
+        #: tunnel that closed at once is opened again, `TUNNEL_TRIES` times in all, before the start counts it failed
+        for _ in range(TUNNEL_TRIES):
+            for i, box_port in enumerate(ports):
+                if procs[i] is None or procs[i].poll() is not None:
+                    procs[i] = subprocess.Popen(tunnel_argv(settings, address, entry["worker_port"], box_port),
+                                                stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                                start_new_session=True)
+            time.sleep(3)
+            if all(p.poll() is None for p in procs):
+                break
     closed = [p for p in procs if p.poll() is not None]
     if closed:
         for p in procs:
@@ -724,8 +736,9 @@ def marks_command() -> str:
     """What the minder reads on a box: its first action's mark, its last action's time, whether an action is in its
     work directory, and the box's clock."""
     m = boxes.MARKS
-    return (f"cat {m}/first-action 2>/dev/null; echo; stat -c %Y {m}/last-action 2>/dev/null; echo; "
-            f"ls -A {BOX_ROOT}/work 2>/dev/null | head -1; echo; date +%s")
+    #: one line a mark, whatever newline each command ends in (`$(...)` drops it)
+    return (f"echo \"$(cat {m}/first-action 2>/dev/null)\"; echo \"$(stat -c %Y {m}/last-action 2>/dev/null)\"; "
+            f"echo \"$(ls -A {BOX_ROOT}/work 2>/dev/null | head -1)\"; date +%s")
 
 
 def read_marks(text: str) -> dict:
@@ -1017,7 +1030,13 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
         pids = open_tunnel(settings, box.address, entry, kind)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]
         write_state(state, kind)
-        _worker_up(settings, box.address, entry, provider)
+        try:
+            _worker_up(settings, box.address, entry, provider)
+        except SystemExit:
+            #: a box with no worker is no warm worker: its tunnel closed, so the router never places a step on it
+            close_tunnel(state)
+            write_state(state, kind)
+            raise
         if not registered(settings, box.address, provider=provider):
             print("gpu: the worker has not registered yet (`bazel --gpu status`)", file=sys.stderr)
         else:

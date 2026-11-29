@@ -32,8 +32,10 @@ import sys
 #: the sandbox's ssh port, opened through Modal's TCP tunnel
 SSH_PORT = 22
 #: the box's own command: root's key, the host keys, sshd; the sandbox lives while it does (`fsla-box-end` stops it)
+#: the set-up runs before sshd is backgrounded, so its pid file's directory exists when the pid is written (the idle
+#: end kills sshd by it)
 BOOT = ("mkdir -p /root/.ssh /run/sshd /run/fsla-box && printf '%s\\n' \"$1\" > /root/.ssh/authorized_keys && "
-        "chmod 600 /root/.ssh/authorized_keys && ssh-keygen -A >/dev/null && "
+        "chmod 600 /root/.ssh/authorized_keys && ssh-keygen -A >/dev/null || exit 1; "
         "/usr/sbin/sshd -D -e -o PermitRootLogin=prohibit-password -o AllowTcpForwarding=yes -o ClientAliveInterval=30 "
         "& echo $! > /run/fsla-box/sshd.pid; wait")
 
@@ -143,6 +145,10 @@ def rates(a: dict) -> dict:
     return {"rates": {k: str(v) for k, v in found.items()}}
 
 
+#: the longest span of one hourly billing report Modal answers
+REPORT_DAYS = 7
+
+
 def billing(a: dict) -> dict:
     import datetime as dt
 
@@ -154,7 +160,12 @@ def billing(a: dict) -> dict:
         app_id = modal.App.lookup(a["app"], create_if_missing=False).app_id
     except Exception:  # noqa: BLE001 -- an app never deployed has no id; its name still matches its rows
         app_id = None
-    items = [] if start >= end else modal.Workspace.from_context().billing.report(start=start, end=end, resolution="h")
+    #: Modal refuses an hourly report spanning more than 7 days (2026-11-29, live): a week a request
+    items, at = [], start
+    while at < end:
+        upto = min(end, at + dt.timedelta(days=REPORT_DAYS))
+        items += modal.Workspace.from_context().billing.report(start=at, end=upto, resolution="h")
+        at = upto
     mine = [{"object_id": i.object_id, "description": i.description, "interval_start": i.interval_start.isoformat(),
              "cost": str(i.cost)} for i in items if i.object_id == app_id or i.description == a["app"]]
     return {"app_id": app_id, "end": end.isoformat(), "items": mine}
