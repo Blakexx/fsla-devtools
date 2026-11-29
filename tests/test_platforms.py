@@ -56,6 +56,38 @@ class Platforms(_Config):
         with self.assertRaises(SystemExit):
             platforms.local([CARD, {**CARD, "compute_cap": "9.0"}])
 
+    def test_this_machine_s_grants_are_the_config_s_declaration_trusted_and_never_probed(self):
+        self.assertEqual(platforms.local([CARD])["grants"], ["gpu_exclusive"])
+        self.host(devices=[CARD], device_grants=["gpu_counters", "gpu_exclusive"])
+        self.assertEqual(platforms.local([CARD])["grants"], ["gpu_counters", "gpu_exclusive"])
+        self.host(devices=[CARD], device_grants=[])
+        self.assertEqual(platforms.local([CARD])["grants"], [])
+        self.host(devices=[CARD], device_grants=["gpu_clock_lock"])
+        self.assertIn('"@fsla_devtools//platforms:gpu_clock_lock"', platforms.build_file(platforms.local([CARD]), []))
+        #: a declaration with no device is refused where the platform is made, too
+        with self.assertRaises(SystemExit):
+            platforms.local([], ["gpu_exclusive"])
+
+    def test_the_config_check_refuses_a_malformed_declaration_of_grants(self):
+        for bad in (["root"], ["gpu_exclusive", "gpu_exclusive"], "gpu_exclusive", [1]):
+            with self.subTest(bad=bad):
+                self.host(devices=[CARD], device_grants=bad)
+                with self.assertRaises(SystemExit):
+                    config.machine("host.device_grants")
+        self.host(devices=[CARD], device_grants=["gpu_counters"])
+        self.assertEqual(config.machine("host.device_grants"), ["gpu_counters"])
+        self.host()
+        self.assertIsNone(config.machine("host.device_grants"))
+        #: grants with no device: refused by the config's own read, as an empty list is not
+        self.host(device_grants=["gpu_exclusive"])
+        with self.assertRaises(SystemExit):
+            config.machine("host.device_grants")
+        self.host(devices=[], device_grants=["gpu_exclusive"])
+        with self.assertRaises(SystemExit):
+            config.machine("host.device_grants")
+        self.host(devices=[], device_grants=[])
+        self.assertEqual(config.machine("host.device_grants"), [])
+
     def test_a_remote_platform_is_registered_only_while_an_executor_is_named(self):
         self.host(gpu_platforms=[H100])
         self.assertEqual(platforms.remote(), [])

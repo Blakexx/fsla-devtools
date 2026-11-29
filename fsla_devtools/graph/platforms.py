@@ -7,8 +7,9 @@ and registers its platforms in order (`--extra_execution_platforms`), each the f
 before it cannot serve it:
 - Bazel's own host platform first, as every build has it: every action that needs no GPU stays on it, so its
   execution configuration, its cache keys and the remote executor's default platform are what they were;
-- `local`, this machine's device (`host.devices`: its architecture from the compute capability; `gpu_exclusive`, since
-  the GPU lock admits one exclusive holder; never the counters or the clock lock, which here an action takes itself);
+- `local`, this machine's device (`host.devices`: its architecture from the compute capability; its grants are
+  `host.device_grants`, declared in the config and trusted, never probed -- by default `gpu_exclusive`, since the GPU
+  lock admits one exclusive holder, and not the counters or the clock lock, which here an action takes itself);
 - each entry of `host.gpu_platforms`, a remote GPU pool's platform with its `exec_properties` (the pool, the image, the
   executor's resources) -- only while Bazel has an executor (`host.remote_executor`, or the router's), since with none
   Bazel would run its test on this machine's device; a platform a router's provider serves also carries the router's
@@ -97,16 +98,36 @@ def invalid(value: object) -> str | None:
     return None
 
 
-def local(found: list[dict]) -> dict:
+def grants_invalid(value: object) -> str | None:
+    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`."""
+    if not isinstance(value, list) or not set(value) <= set(GRANTS) or len(set(value)) != len(value):
+        return f"distinct grants of {list(GRANTS)} expected, got {value!r}"
+    return None
+
+
+def grants_without_device(grants: list | None, found: list[dict]) -> str | None:
+    """Why `host.device_grants` is refused beside `host.devices`, or None: a platform with no device grants nothing."""
+    if grants and not found:
+        return f"host.device_grants {grants} grants a device's capabilities, and host.devices names no device"
+    return None
+
+
+def local(found: list[dict], grants: list[str] | None = None) -> dict:
     """This machine's platform from its devices: their one architecture (none where it names no device, or a compute
-    capability `ARCHS` lacks) and its grants."""
+    capability `ARCHS` lacks) and its grants, which are `host.device_grants` as the config declares them (`grants`
+    stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without."""
+    declared = config.machine("host.device_grants") if grants is None else grants
+    why = grants_without_device(declared, found)
+    if why:
+        raise SystemExit(why)
     caps = sorted({d["compute_cap"] for d in found})
     if len(caps) > 1:
         raise SystemExit(f"host.devices names devices of compute capabilities {caps}: one platform holds one "
                          "architecture; name the devices of one")
     cap = caps[0] if caps else None
     return {"name": LOCAL, "arch": ARCHS.get(cap) if cap else None, "cap": cap,
-            "grants": ["gpu_exclusive"] if found else [], "backend": "local", "exec_properties": {}}
+            "grants": list(declared) if declared is not None else (["gpu_exclusive"] if found else []),
+            "backend": "local", "exec_properties": {}}
 
 
 def remote() -> list[dict]:

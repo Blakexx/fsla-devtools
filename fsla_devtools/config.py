@@ -28,7 +28,8 @@ POINTER = "FSLA_DEV_CONFIG"
 @dataclass(frozen=True)
 class Key:
     kind: str  #: path, paths (a list of them), str, int, float, bool, argv, devices, properties (an object of
-    #: strings), gpu_platforms (fsla_devtools.graph.platforms.invalid) or router (fsla_devtools.graph.router.invalid);
+    #: strings), gpu_platforms (fsla_devtools.graph.platforms.invalid), grants (`grants_invalid`, the same module) or
+    #: router (fsla_devtools.graph.router.invalid);
     #: a trailing ? admits null
     default: Any
     doc: str
@@ -43,6 +44,12 @@ MACHINE: dict[str, dict[str, Key]] = {
         "devices": Key("devices?", None, "the machine's GPUs, each {\"name\", \"uuid\", \"driver\", \"compute_cap\", "
                        "\"memory_mib\"} as nvidia-smi names them (`bazel run //:check` prints the line); the identity "
                        "every device test is keyed on. Null or []: no device"),
+        #: THE GRANTS OF THE MACHINE'S OWN PLATFORM (Blake, 2026-11-29): declared here and trusted, never verified, as any
+        #: provider's are; a wrong declaration fails where a test uses it (fsla_devtools.graph.platforms.local)
+        "device_grants": Key("grants?", None, "the grants this machine's own platform (`local`) offers a device test, of "
+                             "gpu_counters, gpu_clock_lock, gpu_exclusive: declared and trusted, never probed, so a "
+                             "grant the machine lacks fails where a test uses it. Null: [\"gpu_exclusive\"] with a "
+                             "device in `devices`, [] without; a list with no device is refused"),
         #: THE BUILD'S LIMIT (fsla_devtools.graph.build_limit), chosen here and never detected
         "build_limit": Key("str", "server", "how the machine's builds are limited: \"server\", each Bazel server "
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
@@ -204,6 +211,13 @@ def _check(section: str, name: str, key: Key, value: Any) -> Any:
         if why:
             raise SystemExit(f"{where}: {why} ({key.doc})")
         return value
+    if kind == "grants":
+        from fsla_devtools.graph import platforms  # the vocabulary is the platforms' (it reads this module)
+
+        why = platforms.grants_invalid(value)
+        if why:
+            raise SystemExit(f"{where}: {why} ({key.doc})")
+        return value
     if kind == "router":
         from fsla_devtools.graph import router  # the router's schema is its own (it reads this module)
 
@@ -235,6 +249,13 @@ def read(schema: dict[str, dict[str, Key]], *, owns_directory: bool) -> dict[str
             raise SystemExit(f"{path}: undeclared key(s) {unknown}; declared: {sorted(keys)}")
         out[section] = {name: (_check(section, name, key, doc[name]), str(path)) if name in doc
                         else (_check(section, name, key, key.default), "default") for name, key in keys.items()}
+    host = out.get("host", {})
+    if "device_grants" in host and "devices" in host:
+        from fsla_devtools.graph import platforms  # the grants' rule beside the devices is the platforms'
+
+        why = platforms.grants_without_device(host["device_grants"][0], host["devices"][0] or [])
+        if why:
+            raise SystemExit(f"{root / 'host.json'}: {why}")
     return out
 
 
