@@ -66,12 +66,15 @@ tree_test(
     data = [":tree"],
 )
 
+#: the suite realizes the cells on the card (torch's CUDA runtime, through the machine's driver), which the hermetic sandbox does not
+#: mount: a test of the device runs outside it, like a tier test (hermetic.json's `kind:_tier_test`)
 tree_test(
     name = "tests",
     size = "medium",
     cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"],
     data = [":tree"],
     git = True,
+    tags = ["no-sandbox"],
 )
 
 tree_test(
@@ -102,10 +105,13 @@ starlark_layout_test(
 )
 
 #: THE HERMETIC CHECK (bazel/private/build/hermetic.bzl, fsla_devtools.hermetic): the gate's checks and the measurement rules' own
-#: targets read whole, the lockfile, the settings and the repository rules, against the default allowlist
+#: targets read whole, the lockfile, the settings and the repository rules, against the default allowlist; and the hermetic sandbox
+#: `.bazelrc` turns on: its flags, its mounts, every opt-out
 hermetic_test(
     name = "hermetic",
     size = "small",
+    allowlist = ":hermetic.json",
+    sandbox = True,
     targets = [
         ":bazelversion",
         ":declarations",
