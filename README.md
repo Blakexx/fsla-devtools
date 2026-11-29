@@ -519,7 +519,8 @@ the workspace builds in THE HERMETIC SANDBOX: its own `.bazelrc` (never the fron
 commit by its own pins) holds `fsla_devtools.hermetic.SANDBOX_FLAGS` -- the hermetic linux-sandbox, no network,
 `--spawn_strategy=linux-sandbox,local` -- every `--sandbox_add_mount_pair` is a `mounts` entry with why, and every opt-out tag (`no-sandbox`, `local`, `requires-network`,
 `no-remote-exec`, `external`, read from each target's `tags` by the aspect) is an `opt_outs` entry, by label or by
-`kind:<rule>`. A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
+`kind:<rule>`; an action's own `execution_requirements` opt-out (`no-sandbox`, `no-remote-exec`, `no-cache`, ...), which the aspect
+cannot read, is read from the `.bzl` sources and is an `opt_outs` entry `file:<the file's path>`. A build in it costs nothing measurable (fsla's gate, 2026-11-28: 316 s against the plain sandbox's 330 s);
 the checks that run on a store venv wait for the environment composed in the graph.
 
 <a id="the-shell-layer"></a>**The shell layer** (`fsla_devtools.shell_layer`). What a sandboxed action runs without

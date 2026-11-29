@@ -62,6 +62,44 @@ class Sandbox(unittest.TestCase):
         self.assertIn("//:gen (genrule): `no-sandbox`", found[0])
 
 
+class Execution(unittest.TestCase):
+    """`--sandbox`: an action's `execution_requirements`, written in Starlark, is an opt-out the check reads."""
+
+    def found(self, text: str, opt_outs: dict | None = None) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            bzl = Path(tmp) / "r.bzl"
+            bzl.write_text(text)
+            allow = {"opt_outs": {f"file:{bzl}": "why"} if opt_outs is not None else {}}
+            return [line.replace(str(bzl), "r.bzl") for line in hermetic.execution([bzl], allow)]
+
+    def test_an_opt_out_key_in_a_literal_is_refused_naming_the_file_entry(self):
+        for key in ("no-sandbox", "no-remote-exec", "local", "no-cache"):
+            with self.subTest(key):
+                found = self.found("def f(ctx):\n    ctx.actions.run_shell(\n"
+                                   f'        execution_requirements = {{"{key}": "1", "x": "{{}}"}},\n    )\n')
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"r.bzl:3: an action's `execution_requirements` opts out of the hermetic sandbox ({key})",
+                              found[0])
+                self.assertIn("`file:r.bzl`", found[0])
+
+    def test_a_file_the_allowlist_names_passes(self):
+        self.assertEqual(self.found('x = dict(execution_requirements = {"no-sandbox": "1"})\n', opt_outs={}), [])
+
+    def test_a_requirement_that_is_no_opt_out_or_only_a_comment_passes(self):
+        self.assertEqual(self.found('a = f(execution_requirements = {"supports-workers": "1", "cpu:4": ""})\n'), [])
+        self.assertEqual(self.found('# execution_requirements = {"no-sandbox": "1"}\nx = 1  # execution_requirements=y\n'), [])
+        self.assertEqual(self.found('s = "no-sandbox"\nt = ("local",)\n'), [])
+
+    def test_a_requirement_that_is_no_literal_is_refused_as_unreadable(self):
+        found = self.found("a = f(execution_requirements = REQS)\n")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("is no dict literal", found[0])
+
+    def test_a_brace_inside_a_string_does_not_end_the_literal(self):
+        found = self.found('a = f(execution_requirements = {"x": "}", "no-sandbox": "1"})\n')
+        self.assertEqual(len(found), 1, found)
+
+
 class Hermetic(unittest.TestCase):
     def test_a_machine_path_anywhere_in_an_action_is_refused(self):
         for found in (hermetic.actions([row(argv=[f"{HOME}/.cache/store/venvs/k/bin/python3", "x.py"])], ALLOW),

@@ -29,7 +29,11 @@ It reads, and refuses:
   with why; a program entry (a path, or `dpkg:<package>`) belongs to the module's allowlist alone, the one set's;
   and AN OPT-OUT -- a target's `no-sandbox`, `local`, `requires-network`, `no-remote-exec` or `external` tag, as the
   aspect reads `ctx.rule.attr.tags` -- that no `opt_outs` entry names, by the target's label or its rule's kind
-  (`kind:<rule>`). The flags live in the workspace's own rc, never the front door's: a bundle builds an old commit by
+  (`kind:<rule>`); and AN OPT-OUT WRITTEN IN STARLARK -- an `execution_requirements` of an action (`ctx.actions.run`,
+  `run_shell`), which the aspect cannot read (an action's `execution_info` is behind a legacy-API flag): the check reads
+  the `.bzl` sources for it, refusing a literal dict that holds an opt-out key (`no-sandbox`, `no-remote-exec`, `local`,
+  `no-cache`, ...) and a value it cannot read (a variable, a call), unless an `opt_outs` entry `file:<the file's path>`
+  names that file with why. The flags live in the workspace's own rc, never the front door's: a bundle builds an old commit by
   its own pins, whose undeclared inputs a hermetic sandbox would break.
 """
 from __future__ import annotations
@@ -60,6 +64,9 @@ SANDBOX_FLAGS = ("--experimental_use_hermetic_linux_sandbox",
                  "--sandbox_default_allow_network=false", "--spawn_strategy=linux-sandbox,local")
 #: the tags that take a target out of the sandbox, the cache or the remote executor's reach
 OPT_OUTS = ("no-sandbox", "local", "requires-network", "no-remote-exec", "external")
+#: the keys of an action's `execution_requirements` that take it out of the sandbox, the cache or the remote executor
+EXECUTION_OPT_OUTS = OPT_OUTS + ("no-cache", "no-remote", "no-remote-cache")
+_EXECUTION = re.compile(r"\bexecution_requirements\b\s*=\s*")
 #: an rc line's options, for any command
 _RC_LINE = re.compile(r"^\s*(?:common|build|test|run)\s+(.*)$", re.M)
 
@@ -163,6 +170,55 @@ def sandbox(bazelrc: str, rows: list[dict], allow: dict, set_key: str | None = N
     return sorted(set(found))
 
 
+def _literal(text: str, start: int) -> str | None:
+    """The dict literal `{...}` that begins at `start` (balanced, strings skipped), or None where the text there is not one."""
+    if text[start:start + 1] != "{":
+        return None
+    depth, i, quote = 0, start, ""
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+        i += 1
+    return None
+
+
+def execution(files: list[Path], allow: dict) -> list[str]:
+    """The opt-outs the Starlark sources write as an action's `execution_requirements`: a literal dict with an opt-out
+    key, or a value that is no literal (so unreadable), in a file no `opt_outs` entry `file:<path>` names."""
+    found = []
+    for f in files:
+        if f"file:{f}" in allow["opt_outs"]:
+            continue
+        text = f.read_text()
+        for m in _EXECUTION.finditer(text):
+            if "#" in text[text.rfind("\n", 0, m.start()) + 1:m.start()]:
+                continue  # a comment's mention
+            at = text.count("\n", 0, m.start()) + 1
+            literal = _literal(text, m.end())
+            if literal is None:
+                found.append(f"{f}:{at}: an action's `execution_requirements` is no dict literal, so its opt-outs cannot "
+                             f"be read: write it as a literal, or name `file:{f}` in `opt_outs` with why")
+                continue
+            keys = sorted(set(re.findall(r"[\"']([\w-]+)[\"']\s*:", literal)) & set(EXECUTION_OPT_OUTS))
+            if keys:
+                found.append(f"{f}:{at}: an action's `execution_requirements` opts out of the hermetic sandbox "
+                             f"({', '.join(keys)}); no `opt_outs` entry names `file:{f}` -- drop it, or name the file "
+                             "there with why")
+    return found
+
+
 def merged(paths: list[Path]) -> dict:
     """The allowlists, the module's default first and then the repository's own, each entry with its reason."""
     allow = {section: {} for section in SECTIONS}
@@ -204,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         found += [f"{path}: `mounts` names the shell layer's program {entry}, which only fsla-devtools' allowlist (the "
                   "one set's) names: declare the input, or add it there"
                   for path, mounts in zip(a.allowlist[1:], own[1:], strict=True) for entry in shell_layer.programs(mounts)]
-        found += sandbox(a.bazelrc.read_text(), rows, allow, set_key)
+        found += sandbox(a.bazelrc.read_text(), rows, allow, set_key) + execution(starlark, allow)
     for line in found:
         print(line)
     print(f"hermetic: {len(rows)} actions, {len(starlark)} Starlark sources, the lockfile's extensions; "
