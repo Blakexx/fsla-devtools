@@ -471,6 +471,16 @@ class Configs(_Box):
                                         f"{gpu.RECIPE_MARK}\n"))
         self.assertNotEqual(gpu.recipe_digest_of(set()), gpu.recipe_digest_of({"gpu_clock_lock", "gpu_counters"}))
 
+    def test_the_pinned_nativelink_is_installed_by_its_release_s_digest_not_its_version_line(self):
+        #: 2026-11-29, live: every fork release says `nativelink 1.9.0`, so a box holding fsla.1 kept it under fsla.5
+        from fsla_devtools import pinned
+
+        nl = pinned.read_pin("nativelink")
+        script = gpu.prepare_script(set())
+        self.assertIn(f"if [ \"$(cat {gpu.NATIVELINK_MARK} 2>/dev/null)\" != {nl['asset_sha256']} ]; then", script)
+        self.assertIn(f"  echo {nl['asset_sha256']} > {gpu.NATIVELINK_MARK}\nfi\n", script)
+        self.assertNotIn("--version 2>/dev/null | grep -qx", script)
+
     def test_the_action_container_gets_its_user_namespaces_from_two_profiles_and_no_capability(self):
         script = gpu.prepare_script(set())
         self.assertIn("cat > /etc/fsla-box/seccomp.json", script)
@@ -985,6 +995,34 @@ class Lifecycle(_Box):
         self.assertEqual(gpu.start(30), 0)
         self.assertEqual([c for c in self.fake.calls if c[0] == "start"], [("start", "fsla-box", 30)])
         self.assertTrue(gpu.up())
+
+    def test_a_start_stopped_at_an_unprepared_image_owes_its_warm_up_to_the_start_after_prepare(self):
+        from fsla_devtools.graph import warmup
+
+        folder = warmup.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ws.json").write_text(json.dumps({"workspace": "/ws", "locks": "x", "archives": [
+            {"sha256": "ab" * 32, "urls": ["https://x/a.whl"], "kind": "zip", "name": "a"}]}))
+        reply = json.dumps({"archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 5})
+        prepared = [False]
+
+        def ssh(settings, address, command, *rest, **kw):
+            if command.startswith("test \"$(cat /etc/fsla-box/recipe"):
+                return mock.Mock(returncode=0 if prepared[0] else 1, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout=reply + "\n" if command == "bash -s" else "", stderr="")
+
+        self.ssh.side_effect = ssh
+        self.assertEqual(gpu.start(30), 3)
+        self.assertNotIn("bash -s", [c.args[2] for c in self.ssh.call_args_list])
+        prepared[0] = True
+        self.assertEqual(gpu.start(30), 0)
+        commands = [c.args[2] for c in self.ssh.call_args_list]
+        #: the box is the same one (no second start), and its store is warmed before its worker
+        self.assertEqual([c for c in self.fake.calls if c[0] == "start"], [("start", "fsla-box", 30)])
+        self.assertLess(commands.index("bash -s"), next(i for i, c in enumerate(commands) if gpu.BOX_CONFIG in c))
+        start = gpu.read_state()["start"]
+        self.assertEqual((start["warm"]["fetched"], start["kind"]), (1, "fresh"))
+        self.assertNotIn("warm_owed", start)
 
     def test_a_worker_that_does_not_start_leaves_no_tunnel_so_the_box_is_never_warm(self):
         #: 2026-11-29, live: a start whose worker failed left its tunnel open, and the router counted the box warm

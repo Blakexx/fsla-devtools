@@ -1281,7 +1281,8 @@ not yet placed).
 FAMILY`): the provider's GPU image (its driver), Docker and the NVIDIA runtime, the pinned devbox_base an action runs in
 (`fsla-box-action`, the worker's entrypoint: the action's directory at its own path, its environment, the GPU's
 libraries and devices mounted read-only by the runtime, no network, the host agent's directory at its own path,
-read-only, its socket the clock lock its steps take), the pinned NativeLink, the worker's unit, the box's own idle guard
+read-only, its socket the clock lock its steps take), the pinned NativeLink (installed by its release archive's digest,
+`gpu.NATIVELINK_MARK`: every fork release prints the same `--version`), the worker's unit, the box's own idle guard
 (`fsla-box-idle.service`, below), and what its platforms
 grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`) and
 the host agent as a system service (`gpu_clock_lock`: `/usr/local/sbin/fsla-host-agent`, `fsla-host-agent.service`,
@@ -1314,7 +1315,8 @@ facts in MODULE.bazel.lock, the most specific wheel for CPython at the parse's `
 rules_python selects it) and the archives of the fsla-devtools pins the MODULE.bazel names (the CUDA toolkit's
 components by its redistributable manifest, the host toolchain's RPMs, a pinned release). A cold start (the provider
 makes or resumes the box) warms the archives of every workspace recorded within `warmup.WARM_DAYS` before the worker
-starts (`gpu.warm`): `warm_store.py` (standard library only, `rpm_root.py` beside it) runs on the provider, fetches each
+starts (`gpu.warm`; a start that stopped at an image this recipe has not prepared owes it to the start after
+`bazel --gpu prepare`): `warm_store.py` (standard library only, `rpm_root.py` beside it) runs on the provider, fetches each
 archive by its URLs, checks its digest, unpacks it and stores every file as a blob of the provider's own store that
 outlives a box, at NativeLink's layout (`d2/<sha256>-<size>-0`, which the store loads at its start) -- a box's worker
 CAS on its disk; Modal's Volume, from a sandbox of cores alone with its network open (the GPU sandbox's is cut) before

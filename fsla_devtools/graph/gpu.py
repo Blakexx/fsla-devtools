@@ -254,6 +254,8 @@ _OLD_CLOCK = ("systemctl disable --now fsla-box-clock.service 2>/dev/null || tru
               "systemctl daemon-reload\n")
 #: the recipe's digest on a prepared box: a box whose image an earlier recipe prepared is prepared again
 RECIPE_MARK = "/etc/fsla-box/recipe"
+#: the NativeLink release a box holds, its archive's digest (the pin's `asset_sha256`)
+NATIVELINK_MARK = "/etc/fsla-box/nativelink-release"
 
 
 def prepare_script(grants: set[str]) -> str:
@@ -318,7 +320,9 @@ def prepare_script(grants: set[str]) -> str:
         f"docker pull -q {image}\n"
         f"echo {image} > /etc/fsla-box/action-image\n"
         "step nativelink\n"
-        f"if ! /usr/local/bin/nativelink --version 2>/dev/null | grep -qx '{nl['version_string']}'; then\n"
+        #: the release installed is named by its archive's digest: every fork release says the same `--version` (live,
+        #: 2026-11-29: a box's image held fsla.1 under a pin of fsla.5, and a version check never replaced it)
+        f"if [ \"$(cat {NATIVELINK_MARK} 2>/dev/null)\" != {nl['asset_sha256']} ]; then\n"
         f"  curl -fsSL -o /tmp/nativelink.tar.gz {nl['release_url']}\n"
         f"  echo '{nl['asset_sha256']}  /tmp/nativelink.tar.gz' | sha256sum -c - >/dev/null\n"
         "  rm -rf /tmp/nativelink && mkdir -p /tmp/nativelink && tar -xzf /tmp/nativelink.tar.gz -C /tmp/nativelink\n"
@@ -326,6 +330,7 @@ def prepare_script(grants: set[str]) -> str:
         f"  b=/tmp/nativelink/{nl['archive_root']}/{nl['binary_path']}\n"
         f"  [ -f \"$b\" ] || b=/tmp/nativelink/{nl['binary_path']}\n"
         "  install -m 0755 \"$b\" /usr/local/bin/nativelink\n"
+        f"  echo {nl['asset_sha256']} > {NATIVELINK_MARK}\n"
         "fi\n"
         "/usr/local/bin/nativelink --version\n"
         "step profiles\n"
@@ -1008,6 +1013,8 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             if state.get("start") and state.get("cold") is None:
                 #: a box booted from an image this recipe has not prepared: its cold start, when it comes, is a fresh one
                 state["start"]["kind"] = "fresh"
+                #: and its warm-up is owed to the start that finds it prepared (it runs before the worker, never here)
+                state["start"]["warm_owed"] = cold_now or state["start"].get("warm_owed", False)
             print("gpu: the box's image is not prepared by this recipe: `bazel --gpu prepare` runs it on the box",
                   file=sys.stderr)
             write_state(state, kind)
@@ -1026,8 +1033,11 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             write_hold(settings, box.address, book.hold(provider.cold_start_secs, settings, provider.avoids,
                                                         hold_bound(provider, settings, book, state["box"], minutes),
                                                         state.get("cold_starts", [])))
-        if cold_now and not hasattr(provider, "warm"):
-            #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start)
+        owed = bool(state.get("start") and state["start"].pop("warm_owed", False))
+        if (cold_now or owed) and not hasattr(provider, "warm"):
+            #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start); a
+            #: start that stopped at an unprepared image owes it to this one (live, 2026-11-29: a fresh box from an
+            #: image of an earlier recipe was prepared by hand and its worker started on a store nothing warmed)
             warmed = warm(kind, provider, settings, book, box.address)
             if warmed:
                 state["start"]["warm"] = warmed
