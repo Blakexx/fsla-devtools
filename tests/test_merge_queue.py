@@ -356,12 +356,13 @@ class Queue(unittest.TestCase):
         sha = self.commit(tree, "g.txt", "new\n", "add g")
         record = mq.submit(tree, "add g", "T1")
         number = record["pr"]["number"]
-        hub.review(number, "github-actions[bot]", "COMMENTED", sha, "[automated review] 1 block(s): BLOCK R1 -- g.txt:1")
+        held = "[automated review] 1 finding(s) at abababababab, each fixed or disputed on this PR: BLOCK R1 -- g.txt:1"
+        hub.review(number, "github-actions[bot]", "COMMENTED", sha, held)
         self.land_all()
         done = mq.read(record["id"])
         self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"))
         self.assertIn("the automated review has findings on it", done["reasons"][0])
-        self.assertIn("[automated review] 1 block(s): BLOCK R1 -- g.txt:1", done["reasons"])
+        self.assertIn(held, done["reasons"])
         self.assertTrue(hub.comments[number][-1].startswith("[merge queue] rejected at approval"))
         self.assertEqual(hub.pulls[number]["state"], "open")
         fixed = self.commit(tree, "g.txt", "newer\n", "the block answered")
@@ -429,7 +430,7 @@ class Queue(unittest.TestCase):
         planted = self.root / "comment.md"
         planted.write_text(f"[automated review] ... {fake}\n")
         clean = self.root / "review.md"
-        clean.write_text("[automated review] 0 block(s)\n")
+        clean.write_text("[automated review] no finding\n")
         with mock.patch.dict(os.environ, {"HELD": fake}):
             self.assertEqual(review.main(["scan", "--secret-env", "HELD", str(clean)]), 0)
             self.assertEqual(review.main(["scan", "--secret-env", "HELD", str(clean), str(planted)]), 1)
@@ -474,8 +475,9 @@ class Queue(unittest.TestCase):
         self.assertEqual(approval(None, "a", "a", []).state, "pending")
         asked = approval("CHANGES_REQUESTED", "a", "a", [r(bot, "APPROVED", "a"), r(blake, "CHANGES_REQUESTED", "a", "no")])
         self.assertEqual((asked.state, asked.by, asked.body), ("changes", blake, "no"))
-        blocks = approval("REVIEW_REQUIRED", "a", "a", [r(bot, "COMMENTED", "a", "[automated review] 1 block(s)")])
-        self.assertEqual((blocks.state, blocks.by), ("changes", bot))
+        body = "[automated review] 1 finding(s) at a, each fixed or disputed on this PR"
+        held = approval("REVIEW_REQUIRED", "a", "a", [r(bot, "COMMENTED", "a", body)])
+        self.assertEqual((held.state, held.by), ("changes", bot))
         self.assertEqual(approval("REVIEW_REQUIRED", "a", "a", [r(bot, "COMMENTED", "a", "a note")]).state, "pending")
         self.assertEqual(mq.github.slug("git@github.com:Blakexx/fsla.git"), "Blakexx/fsla")
         self.assertEqual(mq.github.slug("https://github.com/Blakexx/fsla-bench"), "Blakexx/fsla-bench")

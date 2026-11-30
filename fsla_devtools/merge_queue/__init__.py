@@ -6,8 +6,9 @@ real pull requests"): `submit` pushes the HEAD to the queue's branch of its task
 supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
 (`submit --pr N`, a contributor's). The queue lands only a PR GitHub's own verdict approves at the submitted commit
 (`github.approval`: the PR's `reviewDecision` under the repository's ruleset -- the review workflow's approval as
-github-actions[bot]; Blake, whose own identity every PR is, overrides its blocks by his admin bypass); the review
-workflow's blocks (a comment review) or a request for changes reject the submission with their text, and the verdict
+github-actions[bot]; Blake, whose own identity every PR is, overrides its findings by his admin bypass); the review
+workflow's findings (a comment review: a warn as much as a block) or a request for changes reject the submission with
+their text, and the verdict
 is read again right before the push (`recheck`: a request for changes after the bot's approval stops the landing).
 Until a repository's review workflow is live (its `repos.json` entry's `review` is `"queue"`, the
 default), a PR not yet approved takes the queue's own review (2 below)
@@ -639,7 +640,7 @@ def _verdict(record: dict) -> github.Approval:
 
 
 def _why(verdict: github.Approval) -> str:
-    """What stops a PR, in words: the review workflow's blocks, a reviewer's request for changes, or a moved head."""
+    """What stops a PR, in words: the review workflow's findings, a reviewer's request for changes, or a moved head."""
     if verdict.state == "moved":
         return "its head moved"
     return "the automated review has findings on it" if verdict.by == github.BOT else f"{verdict.by} requested changes"
@@ -668,7 +669,7 @@ def recheck(record: dict) -> None:
 def ready(record: dict, settings: Settings) -> bool:
     """Whether a waiting submission may land now: one with no PR, or a PR approved at the submitted commit (recorded in
     `approval`), or -- its repository's review still the queue's -- not yet approved (the queue's review takes it).
-    The review workflow's blocks or a request for changes at the commit, or a head that moved past it, reject it with
+    The review workflow's findings or a request for changes at the commit, or a head that moved past it, reject it with
     their text, and a PR of a repository whose review is the PR's own that waits past `APPROVAL_SECS` is rejected;
     GitHub not answering leaves it waiting."""
     pr = record.get("pr")
