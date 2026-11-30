@@ -189,6 +189,13 @@ class Queue(unittest.TestCase):
         side = subprocess.run(["git", "-C", str(tree), "push", "-q", "origin", "HEAD:refs/heads/side"], env=env)
         self.assertEqual(side.returncode, 0)
 
+    def test_the_queue_s_own_python_path_never_reaches_a_command(self):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/queue/code", "GIT_INDEX_FILE": "x"}):
+            env = mq.clean_env(FSLA_TASK="T1")
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("GIT_INDEX_FILE", env)
+        self.assertEqual(env["FSLA_TASK"], "T1")
+
     def test_nothing_to_land_is_refused_at_submit(self):
         tree = self.agent("a")
         with self.assertRaises(SystemExit):

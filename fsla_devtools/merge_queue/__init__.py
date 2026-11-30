@@ -73,9 +73,13 @@ def _utc() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-#: git's own variables (a hook's GIT_INDEX_FILE, GIT_DIR) never reach a command the queue runs in another checkout
+#: what never reaches a command the queue runs in another checkout: git's own variables (a hook's GIT_INDEX_FILE,
+#: GIT_DIR) and the queue's own Python path (its devtools checkout, which a checkout's venv step would take for the pin)
+LOCAL = ("PYTHONPATH", "PYTHONHOME", PUSH_ENV)
+
+
 def clean_env(**extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != PUSH_ENV}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in LOCAL}
     env.update(extra)
     return env
 
