@@ -19,8 +19,8 @@ beside them (a repository whose gate reads another's queue worktree shares that 
 1. REBASES it onto the remote's current default branch in a worktree the queue owns (`Settings.worktree`, locked so no
    sweep takes it; never an agent's) -- a real conflict rejects it, naming the conflicted files;
 2. REVIEWS the whole rebased range against that branch once, by the queue's own reviewer against the repository's
-   own standards (`fsla_devtools.merge_queue.review`: one prompt, each repository's rules) -- a `block` finding
-   rejects it with the findings;
+   own standards (`fsla_devtools.merge_queue.review`: one prompt, each repository's rules) -- any finding, a `warn`
+   as much as a `block`, rejects it with the findings (each is fixed on the same PR);
 3. GATES it (`GATE`: `bazel test //...` less every target that needs a device, in the queue's worktree, through the
    front door and so the router) -- a failure rejects it with the gate's log;
 4. FAST-FORWARDS the remote's default branch to it (`git push <remote> HEAD:<default>` with `PUSH_ENV` set, the one
@@ -642,7 +642,7 @@ def _why(verdict: github.Approval) -> str:
     """What stops a PR, in words: the review workflow's blocks, a reviewer's request for changes, or a moved head."""
     if verdict.state == "moved":
         return "its head moved"
-    return "the automated review blocks it" if verdict.by == github.BOT else f"{verdict.by} requested changes"
+    return "the automated review has findings on it" if verdict.by == github.BOT else f"{verdict.by} requested changes"
 
 
 def recheck(record: dict) -> None:

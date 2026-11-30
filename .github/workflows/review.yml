@@ -188,7 +188,7 @@ jobs:
             for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
                 -q '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | .id'); do
               gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/$id/dismissals" -f event=DISMISS \
-                -f message="The automated review blocks at ${HEAD:0:12}: this earlier approval no longer stands." > /dev/null
+                -f message="The automated review has findings at ${HEAD:0:12}: this earlier approval no longer stands." > /dev/null
             done
           fi
           gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/verdict/comment.md"
