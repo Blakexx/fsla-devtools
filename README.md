@@ -21,7 +21,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (one a card, exclusive or shared; a holder naming no card holds every card's), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (a card's where nvidia-smi locks one card, else the machine's; counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock, which every action's worker takes as its action's needs name -- on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through and the router it starts (`router`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 
@@ -889,8 +889,8 @@ no remote cache they change nothing. The rc also writes `build --nobuild_runfile
 target's runfiles manifest and no tree of links; `bazel run` and `bazel test` create the tree for what they run. Never run
 a built program by its `bazel-bin` path (its runfiles tree is not there). `host.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
 remote cache and does not upload its results (remote execution is unaffected), for a cache whose monthly transfer is
-bounded. A key a remote takes reaches Bazel only through the credential helper ([the router](#the-router)): no
-repository, rc or command line holds one.
+bounded. No key reaches Bazel: the router holds every key a remote takes ([the router](#the-router)), so no
+repository, rc, command line or Bazel process holds one.
 
 The machine has ONE build path (Blake, 2026-11-29: one development path, the router every developer runs), `host.remote`
 `"router"`: every command through NativeLink on this machine ([below](#the-router)), every action on its workers. The
@@ -915,10 +915,13 @@ same bytes on every worker. A check of the commit and the doc references are `lo
 ## <a id="the-router"></a>The router
 
 The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `Blakexx/nativelink`
-v1.9.0-fsla.6, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
+v1.9.0-fsla.7, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
 answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
 listens and Bazel's fallback runs them here), its placed routes ([placement](#placement): each action's candidates'
-reach surveyed for the placer) and its `reach` ([the presence rule](#the-presence-rule)), and the `health` (a tier may
+reach surveyed for the placer; a step Bazel cancels told to the placer as ended, `cancelled`, so its reservation goes),
+the grpc scheduler's own `header_files` (BuildBuddy's key, read by NativeLink; a client's never forwarded), the
+worker's keepalive naming the steps still fetching their inputs (a step's `Action.timeout` counts from its command's
+start, so a cold box's fetch is no timeout) and its `reach` ([the presence rule](#the-presence-rule)), and the `health` (a tier may
 `start_down`) and `fast_slow_union` stores ([the reach table](#the-reach-table)), by its
 digest, installed
 under `host.tools_dir` by
@@ -1107,12 +1110,11 @@ the H100's key) -- and BuildBuddy down, its CPU work goes to the desk's CPU work
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
 (`nativelink /dev/fd/N`): no key is in a file, a command line, NativeLink's environment or the process list, and
-NativeLink's output is scrubbed of every key and header value before `router/nativelink.log` holds it. Bazel's keys
-come from the credential helper (`fsla_devtools.graph.credentials`): the machine rc writes
-`--credential_helper=<host>=<helper>`, a program under `host.build_cache` naming this checkout and the dev config's
-directory, which Bazel runs at a request and which answers with the key file's key for its host -- `localhost` (the
-router's BuildBuddy executor key, which NativeLink forwards on Execute: its grpc scheduler holds no header of its own)
-and no other host (the direct path is gone). The machine check (fsla's `bazel run //:check`,
+NativeLink's output is scrubbed of every key and header value before `router/nativelink.log` holds it. The BuildBuddy
+executor's key is its grpc scheduler's own (the fork's `header_files`, v1.9.0-fsla.7): the scheduler reads the entry's
+`key_file` itself and sets the header on every Execute, WaitExecution and GetCapabilities it sends, a client's header of
+that name never forwarded -- so Bazel holds no key, and the machine rc names no credential helper.
+The machine check (fsla's `bazel run //:check`,
 `router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
 existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
 machine does not declare, the release.

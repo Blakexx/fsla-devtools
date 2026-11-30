@@ -39,8 +39,8 @@ command first trims the repository cache's downloads unused for `host.downloads_
 It runs THE ROUTER (`fsla_devtools.graph.router`), the one build path: before a command that may reach a remote,
 NativeLink on this machine, started from the pinned release and configured from `host.router` where it is not running,
 is the command's `--remote_cache` and, where it forwards to an executor, its `--remote_executor`; `bazel --router
-status|start|stop` reads, starts or stops it. A key reaches Bazel only through the credential helper
-(`fsla_devtools.graph.credentials`), whose `--credential_helper` lines the machine rc writes.
+status|start|stop` reads, starts or stops it. No key reaches Bazel: the router holds every key it sends (its stores'
+and its BuildBuddy scheduler's), and Bazel speaks to it on localhost with none.
 
 It runs THE HOST AGENT on every machine that builds, CI included (`fsla_devtools.agent`; Blake, 2026-11-29: one agent
 serves every lock): started on demand where none answers, as the user where no sudoers rule offers its root copy, a
@@ -77,7 +77,7 @@ from pathlib import Path
 
 from fsla_devtools import agent, config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router, warmup
+from fsla_devtools.graph import build_limit, bundle, devices, placement, platforms, router, warmup
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
 BUILDS = ("build",)
@@ -137,9 +137,7 @@ REMOTE_STRATEGY = "--spawn_strategy=remote,local"
 def remote() -> list[str]:
     """The machine rc's remote lines: build without the bytes always; the router's endpoint as the cache
     (`fsla_devtools.graph.router`); the executor, its jobs and its platform where it serves one (its desk's workers or
-    its executors: `router.executor`, its platform `router.host_properties`); and the credential helper for each host
-    the dev config gives a key for
-    (`fsla_devtools.graph.credentials`)."""
+    its executors: `router.executor`, its platform `router.host_properties`). No key: the router holds them."""
     lines = [f"common {flag}" for flag in REMOTE_ALWAYS] + router.rc_lines()
     executor = router.executor()
     if executor:
@@ -147,7 +145,7 @@ def remote() -> list[str]:
                   f"build --jobs={config.machine('host.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
         lines += [f"build {shlex.quote(f'--remote_default_exec_properties={key}={value}')}"
                   for key, value in sorted(router.host_properties().items())]
-    return lines + credentials.rc_lines()
+    return lines
 
 
 def machine_rc() -> Path:

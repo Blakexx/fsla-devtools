@@ -9,9 +9,10 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
 - THE CONFIG is generated (`nativelink_config`): every store chain from THE REACH TABLE (fsla_devtools.graph.cache_reach:
   each entry -- the desk, BuildBuddy, each provider -- reads its tiers nearest first and writes some of them; each tier
   behind its health state); the executors, routed to by each action's platform (THE ROUTES, below). A credential is a key
-  file's path: the supervisor reads
-  it at start and hands NativeLink its config through a pipe (`/dev/fd/N`), so no key is in a file, a command line, the
-  process list or a log; NativeLink's output is scrubbed of the keys and of header values before it is logged.
+  file's path: the supervisor reads a store's at start and hands NativeLink its config through a pipe (`/dev/fd/N`),
+  and BuildBuddy's grpc scheduler reads its own (the fork's `header_files`), so no key is in a file but its own, a
+  command line, the process list or a log, and Bazel holds none; NativeLink's output is scrubbed of the keys and of
+  header values before it is logged.
 - ONE PER MACHINE: a supervisor process (`serve`) owns NativeLink; the router's file lock serializes a start, a stop and
   a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
@@ -20,8 +21,9 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
   passed since and no Bazel server on the machine is alive -- the router outlives the last server it served by a poll.
 
 The forwarding follows the router test (NativeLink v1.9.0, 2026-11-29): BuildBuddy's AC behind a completeness check (a
-bare grpc AC store cannot fill a faster tier), the Execute leg's key sent by Bazel (the credential helper,
-`fsla_devtools.graph.credentials`) and forwarded, since NativeLink's grpc scheduler holds no header of its own.
+bare grpc AC store cannot fill a faster tier); the Execute leg's key is the grpc scheduler's own (the fork's
+`header_files`, v1.9.0-fsla.7: the BuildBuddy entry's key file, read by NativeLink), never Bazel's: a client's
+`x-buildbuddy-api-key` is never forwarded.
 
 THE ROUTES (Blake, 2026-11-29: NativeLink gets a platform-routing scheduler in our own fork; `routes`): the instance's
 scheduler is the fork's `platform_router`, which sends each action, by its platform properties, to a named child:
@@ -82,7 +84,7 @@ from fsla_devtools import config, needs, pinned
 from fsla_devtools.graph import cache_reach, placement, platforms
 
 PIN = "nativelink"
-#: the header BuildBuddy reads its API key from, on every request of a store and of Bazel's Execute
+#: the header BuildBuddy reads its API key from, on every request of a store and of the grpc scheduler
 HEADER = "x-buildbuddy-api-key"
 BUILDBUDDY = "grpcs://remote.buildbuddy.io"
 DEFAULT_PORT = 50051
@@ -532,7 +534,7 @@ def settings() -> dict:
 
 
 def endpoint(router: dict) -> str:
-    """Where Bazel reaches the router: localhost, the scope its credential helper answers."""
+    """Where Bazel reaches the router: localhost, with no key (the router holds every key)."""
     return f"grpc://localhost:{router['port']}"
 
 
@@ -858,8 +860,9 @@ def nativelink_config(router: dict) -> dict:
     desk's entry's chains (`cache_reach.router_chain`), each provider's boxes' server its own entry's, and the presence
     rule's source every shared tier (`cache_reach.SOURCE`). The schedulers (THE ROUTES, the module docstring; the fork's
     proof, nativelink-fork/proof/router-gpu.json5): the instance's is `ROUTER`, the platform router, its routes the
-    providers' platforms (`routes`), its default the BuildBuddy entry's grpc scheduler, forwarding Bazel's key header
-    (`forward_headers`), where there is one, and its `reach` THE PRESENCE RULE (`cache_reach.presence`); each provider a
+    providers' platforms (`routes`), its default the BuildBuddy entry's grpc scheduler, holding its own key header
+    (`header_files`: the entry's key file, read by NativeLink; nothing of Bazel's forwarded), where there is one, and its
+    `reach` THE PRESENCE RULE (`cache_reach.presence`); each provider a
     simple scheduler (its properties exact, its resources minimum) and its boxes' server on 127.0.0.1: the worker API,
     its entry's CAS and the local AC."""
     t = cache_reach.table(router)
@@ -941,7 +944,7 @@ def nativelink_config(router: dict) -> dict:
                            "headers": list(placement.HEADERS)}} if placed else {})}}]
         if bb:
             out["schedulers"].append({"name": BUILDBUDDY_SCHEDULER, "grpc": {
-                "endpoint": _endpoint(bb.get("endpoint", BUILDBUDDY)), "forward_headers": [HEADER]}})
+                "endpoint": _endpoint(bb.get("endpoint", BUILDBUDDY)), "header_files": {HEADER: bb["key_file"]}}})
         for box in boxes:
             box_cas = served_cas(box["kind"])
             keys = {k for p in box["platforms"] for k in p["properties"]}

@@ -1,11 +1,11 @@
-"""The router (fsla_devtools.graph.router) and the credential helper (fsla_devtools.graph.credentials): the dev config's
-router is refused where its tiers or executors are malformed; NativeLink's config is the router test's (the local tiers,
-BuildBuddy's last and written through, the AC over a completeness check, the Execute key forwarded) with each key's
-place holding its file's path; its executors are routed to by platform (the fork's platform_router: BuildBuddy the
+"""The router (fsla_devtools.graph.router): the dev config's router is refused where its tiers or executors are
+malformed; NativeLink's config is the router test's (the local tiers, BuildBuddy's last and written through, the AC over
+a completeness check, the Execute key the grpc scheduler's own, read from its key file) with each key's place holding
+its file's path; its executors are routed to by platform (the fork's platform_router: BuildBuddy the
 default, each need set the providers serve a placed route among their simple schedulers, by its architecture,
 grants, box image and own properties, and the placer on its socket), and routes that would take actions of another
 platform served by other schedulers are refused; the machine rc
-points Bazel at it and hands every key to the credential helper, never to an rc; the check reads a key file's existence
+points Bazel at it and hands it no key (no rc, no helper); the check reads a key file's existence
 and mode, never its bytes; and the lifecycle -- a fake NativeLink of the pinned release's name, so no test downloads --
 starts one router, reuses it, restarts it on a changed config, fills its keys through a pipe (none on its command line,
 in its environment or its log) and stops it, by hand and under the idle rule; a start whose port another router holds
@@ -16,7 +16,6 @@ import io
 import json
 import os
 import socket
-import subprocess
 import sys
 import tempfile
 import time
@@ -29,7 +28,7 @@ import fake_agent
 from fake_reach import declared
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import cache_reach, credentials, front_door, gpu, platforms, router
+from fsla_devtools.graph import cache_reach, front_door, gpu, platforms, router
 
 KEY = "dummy-router-key-0123456789"
 #: a provider's platform (every grant, its pool and a resource) and a BuildBuddy pool's
@@ -321,7 +320,7 @@ class NativeLinkConfig(Machine):
         self.assertEqual(stores["AC_BUILDBUDDY"]["health"]["backend"]["completeness_checking"]["cas_store"],
                          {"ref_store": {"name": "TIER_BUILDBUDDY"}})
 
-    def test_the_scheduler_forwards_bazel_s_key_and_the_stores_hold_only_the_key_file_s_path(self):
+    def test_the_scheduler_holds_its_own_key_file_and_the_stores_hold_only_the_key_file_s_path(self):
         cfg = router.nativelink_config(router.expanded(self.routed()))
         text = json.dumps(cfg)
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
@@ -330,7 +329,10 @@ class NativeLinkConfig(Machine):
             #: THE PRESENCE RULE: BuildBuddy's executor reads BuildBuddy alone, so its inputs are copied there
             "reach": {"source": "REACH_SOURCE", "verified_ttl_s": 300,
                       "children": {"BUILDBUDDY": {"reads": ["TIER_BUILDBUDDY"], "copy_to": ["TIER_BUILDBUDDY"]}}}}})
-        self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
+        #: the scheduler's own key (the fork's header_files): read by NativeLink from the key file, nothing of
+        #: Bazel's forwarded
+        self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["header_files"], {router.HEADER: str(self.key)})
+        self.assertNotIn("forward_headers", schedulers["BUILDBUDDY"]["grpc"])
         self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["endpoint"]["address"], router.BUILDBUDDY)
         self.assertEqual(cfg["servers"][0]["services"]["execution"][0]["scheduler"], "ROUTER")
         self.assertEqual(cfg["servers"][0]["services"]["capabilities"][0]["remote_execution"]["scheduler"], "ROUTER")
@@ -386,7 +388,7 @@ class NativeLinkConfig(Machine):
                                                "bytestream": [{"instance_name": "", "cas_store": "CAS_NEBIUS"}],
                                                "capabilities": [{"instance_name": ""}]})
         #: the BuildBuddy pool's platform is no route's: the default takes it
-        self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["forward_headers"], [router.HEADER])
+        self.assertEqual(schedulers["BUILDBUDDY"]["grpc"]["header_files"], {router.HEADER: str(self.key)})
         self.assertNotIn("a100", json.dumps(schedulers["ROUTER"]))
 
     def test_a_box_s_worker_declares_what_its_platforms_carry(self):
@@ -485,7 +487,7 @@ class MachineRc(Machine):
     def rc(self) -> str:
         return front_door.machine_rc().read_text()
 
-    def test_the_router_is_the_cache_and_the_executor_and_its_key_goes_to_the_helper(self):
+    def test_the_router_is_the_cache_and_the_executor_and_bazel_holds_no_key(self):
         self.host(remote="router", router=self.routed(port=50123), remote_upload=True)
         text = self.rc()
         self.assertIn("common --remote_cache=grpc://localhost:50123", text)
@@ -493,7 +495,8 @@ class MachineRc(Machine):
         self.assertIn(front_door.REMOTE_STRATEGY, text)
         #: the desk writes this machine's tiers, never BuildBuddy's: a local result is uploaded there
         self.assertNotIn("build --noremote_upload_local_results", text)
-        self.assertRegex(text, r"common --credential_helper=localhost=\S+/credential-helper-[0-9a-f]{12}\n")
+        #: the router holds every key: Bazel is handed none, by no helper
+        self.assertNotIn("--credential_helper", text)
         self.assertNotIn(KEY, text)
         #: no local fallback under a router of executors, whatever they serve: the desk is one more provider, and the
         #: user rc's fallback is unset (Bazel would run any platform's action on this machine)
@@ -506,7 +509,7 @@ class MachineRc(Machine):
         text = self.rc()
         self.assertIn("--remote_cache=grpc://localhost:50051", text)
         self.assertNotIn("--remote_executor", text)
-        self.assertNotIn("--credential_helper=localhost", text)
+        self.assertNotIn("--credential_helper", text)
         self.assertNotIn(router.NO_FALLBACK, text)
 
     def test_the_default_path_is_the_local_only_router_and_names_no_helper(self):
@@ -536,7 +539,7 @@ class MachineRc(Machine):
         self.assertEqual(got["a100"], {**POOL["exec_properties"], "gpu_arch": "sm_90a"})
         text = self.rc()
         self.assertIn("--remote_executor=grpc://localhost:50051", text)
-        self.assertEqual(text.count("--credential_helper=localhost="), 1)
+        self.assertNotIn("--credential_helper", text)
         self.assertNotIn(KEY, text)
 
     def test_a_step_the_router_refuses_never_falls_back_to_this_machine(self):
@@ -549,32 +552,6 @@ class MachineRc(Machine):
 
     def test_a_platform_s_own_exec_properties_never_name_a_routing_property(self):
         self.assertIn("routing properties", platforms.invalid([{**H100, "exec_properties": {"gpu_arch": "sm_86"}}]))
-
-
-class CredentialHelper(Machine):
-    def test_a_host_in_scope_gets_its_key_and_any_other_none(self):
-        self.host(remote="router", router=self.routed())
-        self.assertEqual(credentials.answer({"uri": "grpc://localhost:50051"}), {"headers": {router.HEADER: [KEY]}})
-        #: the direct path is gone: BuildBuddy's host gets no key from this config
-        self.assertEqual(credentials.answer({"uri": "grpcs://remote.buildbuddy.io"}), {"headers": {}})
-        self.assertEqual(credentials.answer({"uri": "https://github.com/x.tar.gz"}), {"headers": {}})
-
-    def test_bazel_runs_the_wrapper_and_reads_the_header(self):
-        self.host(remote="router", router=self.routed())
-        wrapper = credentials.wrapper()
-        self.assertNotIn(KEY, wrapper.read_text())
-        run = subprocess.run([str(wrapper), "get"], input='{"uri": "grpc://localhost:50051"}', capture_output=True,
-                             text=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(json.loads(run.stdout), {"headers": {router.HEADER: [KEY]}})
-
-    def test_a_missing_key_file_is_named_and_its_key_is_never_printed(self):
-        absent = str(self.root / "keys" / "absent.key")
-        self.host(remote="router", router=self.routed(executors=[{"buildbuddy": {"key_file": absent},
-                                                                  "platforms": ["host"]}]))
-        with self.assertRaises(SystemExit) as refused:
-            credentials.answer({"uri": "grpc://localhost:50051"})
-        self.assertIn("absent.key", str(refused.exception))
 
 
 class Check(Machine):
@@ -666,7 +643,7 @@ class Samples(unittest.TestCase):
         self.assertEqual((cpu["place"], cpu["match"]["OSFamily"]), (["DESK", "BUILDBUDDY", "NEBIUS_0"], "Linux"))
         self.assertNotIn("workers", cfg)
         self.assertEqual(slots, 8)
-        self.assertIn("forward_headers", json.dumps(cfg))
+        self.assertIn("header_files", json.dumps(cfg))
 
 
 class Lifecycle(Machine):
