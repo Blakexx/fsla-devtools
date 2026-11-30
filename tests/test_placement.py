@@ -415,9 +415,9 @@ class ExpectedRun(_Placement):
         self.assertEqual(self.placer.assess("NEBIUS_1", 300, "long", 30.0).cut_at, 0.0)
 
     def test_a_warm_box_with_an_unseen_step_queued_wins_over_a_start(self):
-        """GPU session 4: the warm Nebius box had one unseen step placed (1200 s timeout) and the next step's options
-        were the box's queue behind it -- that step's whole timeout -- or a Modal start of 153 s; the start won. An unseen
-        GPU step's expected run is the GPU steps' median, so the box's queue is what such steps take."""
+        """A warm box with one unseen step placed (a 1200 s timeout) is the next step's choice over a box's start: an
+        unseen GPU step's expected run is the GPU steps' median, so the box's queue is what such steps take, never their
+        timeouts."""
         self.fakes["modal"]._credits = 0.0
         self.configure(nebius={"minutes": 150})
         self.warm("nebius", minutes=150, age=60)

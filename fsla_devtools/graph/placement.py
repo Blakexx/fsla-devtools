@@ -139,9 +139,8 @@ REFUSED_EXIT = _server.REFUSED
 QUIET = "host_quiet"
 #: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
 CPU_CLASS = "cpu:"
-#: THE GPU STEPS' RUNS, the expected run of a GPU step with none of its own (GPU session 4: a warm box with one unseen
-#: step queued looked busy for that step's whole timeout, 1200 s, and a second box was started beside it): their median,
-#: never past the step's timeout; the timeout only with no GPU run recorded
+#: THE GPU STEPS' RUNS, the expected run of a GPU step with none of its own -- so a warm box's queue is what its steps
+#: take, not their timeouts: their median, never past the step's timeout; the timeout only with no GPU run recorded
 GPU_CLASS = "gpu:"
 #: a Unix socket's path is at most this long
 SOCKET_MAX = 107
@@ -288,10 +287,11 @@ def cold_medians(samples: list[dict], avoids: dict, default: float) -> tuple[flo
 
 class History:
     """THE STEPS' DURATIONS, by the step (its command's digest), in the router's state directory: the last `HISTORY`
-    runs of each, any executor's, and the last of every CPU step's (`CPU_CLASS`). Kept in memory, read once and written
+    runs of each, any executor's, and the last of every CPU step's (`CPU_CLASS`) and every GPU step's (`GPU_CLASS`). Kept
+    in memory, read once and written
     at most every `HISTORY_WRITE_SECS` (`flush`), never once a step."""
 
-    #: the CPU steps' runs kept: the expected run of a CPU step with none of its own is their median
+    #: the CPU steps' runs kept, and the GPU steps': the expected run of a step with none of its own is its class's median
     CLASS_RUNS = 50
 
     def __init__(self, path: Path, now: Callable[[], float] = time.time):
@@ -309,7 +309,8 @@ class History:
 
     def expected(self, step: str, cpu: bool = False, scheduler: str | None = None,
                  most: float | None = None) -> float | None:
-        """A step's expected run, a median: a GPU step's own runs, any executor's; CPU work's own runs on the executor
+        """A step's expected run, a median: a GPU step's own runs, any executor's, else the recent GPU steps' (never past
+        `most`, its timeout); CPU work's own runs on the executor
         asked about (`scheduler`), else the recent CPU steps there (an executor's start of an action is its own: the
         desk's docker start is not BuildBuddy's), else its own runs anywhere, else every executor's recent CPU steps.
         A run killed at its box's end (`cut`) is no sample, only a bound: the step runs longer than it did, so its

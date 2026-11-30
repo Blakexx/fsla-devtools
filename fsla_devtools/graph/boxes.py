@@ -481,14 +481,13 @@ class Book:
         return round(self.read()["ceiling"] - self.spent(), 4)
 
     def booked(self) -> float:
-        """Every session booked, at its cap prices (what boxwatch's "booked" reads), reconciled or not."""
+        """Every session booked, at its cap prices, reconciled or not."""
         return round(sum(s["dollars"] for s in self.read()["sessions"]), 4)
 
     def summary(self) -> str:
         """The book as one line, each figure read from it: what is booked, what is spent against the ceiling (the billed
         total as of its reconciliation plus the sessions booked since), and the ceiling -- the two differ where a bill
-        came in below the cap prices the sessions were booked at (GPU session 4: "$74.72 of the ceiling spent" beside
-        a book of $96.87 booked)."""
+        came in below the cap prices the sessions were booked at."""
         book, spent = self.read(), self.spent()
         billed = book.get("billed")
         how = (f"billed ${billed['dollars']:.2f} as of {billed['as_of']} + ${spent - billed['dollars']:.2f} booked since"

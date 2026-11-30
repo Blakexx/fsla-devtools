@@ -1321,8 +1321,9 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    there; 0 where they are free), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
    **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)
    and the expected run (the step's recorded durations' median, by its command's digest, else for CPU work the recent
-   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any, else its timeout,
-   the default only with no run recorded) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
+   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any; for GPU work the
+   recent GPU steps' median, never past the step's timeout, so a warm box's queue is what its steps take; else its
+   timeout, the default only with no run recorded) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
    the run and of the copy's transfer; a desk card 0; a box already up only the time the step extends its life -- its
    idle end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
    ends, else its last step's end, plus its idle hold, never before now), each within its cap: a step inside the idle
