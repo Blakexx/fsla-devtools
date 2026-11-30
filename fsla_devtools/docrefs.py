@@ -282,6 +282,20 @@ def _text(root: Path, commit: str | None, path: str) -> str | None:
 
 
 @functools.cache
+def _words(text: str) -> frozenset[str]:
+    """The word tokens of a text (`\\w+` runs), once per text: a name of word characters is in the text as a whole word
+    (`\\bname\\b`) exactly when it is one of them."""
+    return frozenset(re.findall(r"\w+", text))
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Whether `name` occurs in `text` as a whole word."""
+    if re.fullmatch(r"\w+", name):
+        return name in _words(text)
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
+@functools.cache
 def _parsed(text: str) -> ast.Module:
     return ast.parse(text)
 
@@ -331,6 +345,8 @@ def _without_comments(text: str) -> str:
 def _cpp(text: str, name: str) -> str | None:
     """A ``//: @ref name`` region, else the first brace-matched definition of ``name``; "" when the file only names
     it."""
+    if name not in text:
+        return None
     region = re.search(rf"//:\s*@ref\s+{re.escape(name)}\s*\n(.*?)//:\s*@end\b", text, flags=re.S)
     if region:
         return region.group(1)
@@ -347,7 +363,7 @@ def _cpp(text: str, name: str) -> str | None:
             if depth == 0:
                 return text[text.rfind("\n", 0, match.start()) + 1:i + 1]
             i += 1
-    return "" if re.search(rf"\b{re.escape(name)}\b", text) else None
+    return "" if _mentions(text, name) else None
 
 
 def _slug(heading: str) -> str:
@@ -402,7 +418,7 @@ def locate(target: Target, version: Version) -> tuple[str, str] | None:
     if target.path.endswith(CPP_SUFFIXES):
         body = _cpp(text, target.name)
         return None if body is None else ("", "") if body == "" else (body, _without_comments(body))
-    return ("", "") if re.search(rf"\b{re.escape(target.name)}\b", text) else None
+    return ("", "") if _mentions(text, target.name) else None
 
 
 def read(target: Target, files: set[str]) -> str | None:
@@ -506,7 +522,7 @@ def mirror_findings(files: set[str]) -> list[str]:
         body = (REPO.root / page).read_text()
         absent = {name for line in MIRROR_ABSENT.findall(body) for name in line.split()}
         for name in sorted(absent):
-            if re.search(rf"\b{re.escape(name)}\b", blob):
+            if _mentions(blob, name):
                 findings.append(f"{page}: declares `{name}` ABSENT, and the tree carries it. The passage tells a reader "
                                 "the opposite of the truth: drop the name from the declaration, or say what it is now.")
         seen: set[str] = set()
@@ -518,7 +534,7 @@ def mirror_findings(files: set[str]) -> list[str]:
                 name = match.group(1) if match else ""
                 if (not match or name in MIRROR_NOT_OURS or name in seen or len(name) < 3 or name in absent
                         or MIRROR_FOREIGN.match(span) or MIRROR_FOREIGN.match(name)
-                        or re.search(rf"\b{re.escape(name)}\b", text) or re.search(rf"\b{re.escape(name)}\b", blob)):
+                        or _mentions(text, name) or _mentions(blob, name)):
                     continue
                 seen.add(name)
                 findings.append(f"{page}:{lineno}: names `{span}` in code font, and {', '.join(sources)} contains no "

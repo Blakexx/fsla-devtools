@@ -26,13 +26,14 @@
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "f6f88dc267589f8d", "target": "README.md#the-one-worker"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "0f98f4446119aa6a", "target": "README.md#the-presence-rule"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "f2236cda01357a37", "target": "README.md#the-reach-table"}
+{"pinned_at": "ec4ab4000c6d", "reviewed": true, "sha256": "d0d61c1e4291f5b7", "target": "README.md#the-results-store"}
 {"pinned_at": "ddf2dc93f6ee", "reviewed": true, "sha256": "cd28c670c9196aed", "target": "README.md#the-router"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "8a5997684006516c", "target": "README.md#the-routers-owner"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "51ae7bf6045d72f5", "target": "README.md#the-starlark-layout"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "596929e5572090c4", "target": "README.md#the-store-step"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "528f4013bbe58ac5", "target": "README.md#the-stub"}
 {"pinned_at": "03b0f5536c41", "reviewed": true, "sha256": "aa8cc2cec3f4dc9f", "target": "README.md#the-warm-up"}
-{"pinned_at": "c69fbd43ed2f", "reviewed": true, "sha256": "0e44e6a76d2af27a", "target": "README.md#timing"}
+{"pinned_at": "ec4ab4000c6d", "reviewed": true, "sha256": "6a3a2fa66f70aa48", "target": "README.md#timing"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "bazel"}
 {"pinned_at": "eb83074961e5", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json"}
 {"pinned_at": "820206858ff2", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json::mounts"}

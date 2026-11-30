@@ -24,7 +24,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (one a card, exclusive or shared; a holder naming no card holds every card's), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (a card's where nvidia-smi locks one card, else the machine's; counted by its holders) and the named file locks of the machine's own tools |
 | `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock, which every action's worker takes as its action's needs name -- on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
-| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through and the router it starts (`router`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
+| `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through and the router it starts (`router`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite whose discovery found no test and runs one shard of it under Bazel's sharding (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
 | `fsla_devtools.services` | the machine's services' one pin: the router, the merge queue and the host agent start from the machine config's pinned fsla-devtools commit (`host.router.devtools`), its checkout under the build cache, never a worktree; the merge queue takes a moved pin between landings, the router at the next command's start check (the pin is part of its restart digest), the host agent at its next start |
@@ -163,18 +163,16 @@ target's store step stores that sample, and a second build stores nothing (the s
 call captured once and replayed) is another executor over the same bundle and cells, declared as its own target, so its
 label is never its eager twin's.
 
-PROCESSES PER BUNDLE (Blake, 2026-11-30): `device_session(processes_per_bundle = N)`, default 1, starts N workers of
-each bundle, each a process of its own, sets every member up in each, and SPREADS its timed calls over them (round r's
-rep k on process (r x reps + k) mod N, an equal share each) and POOLS them: each member's record holds `pooled` -- its
-median over every timed call, each process's median and their SPREAD, the largest less the smallest (none at N = 1) --
-and each sample its `process`. The verdict (`fsla_devtools.results.verdict`) refuses a difference between two bundles'
-members no larger than the larger of their spreads (`within_spread`): that difference is one the processes of one
-bundle show between themselves. The bench compares at 2 and more; a lab session at the default 1. THE RECORD SPLITS ITS
-TIME (`split`, seconds on the host's monotonic clock): `start` (the workers' starts), `cell` (the members' set-ups: the
-cell drawn, the entry built), `warmup`, `timed` (the timed calls), `reset` (the resets) and `other`, summing to `wall`;
-each member holds its own `cell_s` and `reset_s`. A RESET RESTORES ONLY WHAT A CALL CHANGED (`fsla_devtools.timing
-.Timed`): it runs, untimed, between two calls of its entry and never before the first, and restores the bytes the call
-wrote, never a fresh draw, build or allocation of the rest. THE MEMORY PASS is `device_session(memory = True, calls =
+PROCESSES PER BUNDLE (Blake, 2026-11-30): a process of a bundle can run its entries slower or faster than another
+process of the same bundle (where its allocations landed, its context's state), and a comparison of two bundles reads
+that as a difference between their codes. `device_session(processes_per_bundle = N)`, default 1, spreads each entry's
+calls over N processes of its bundle and pools them, so the record holds each member's pooled time and its spread
+across the processes (`fsla_devtools.timing.session` states the form), and the verdict refuses a difference between
+two bundles' members no larger than that spread ([the verdict](#the-results-store)). It replaces the null gate's
+separate session of copies: the spread is measured in the very session it guards. The bench compares at 2 and more; a
+session whose rows are one bundle's (a lab experiment's) at the default 1. The record also splits its own wall time
+(`split`: the workers' starts, the set-ups, the warm-up, the timed calls, the resets), so a session's cost is read
+from the record, and a reset restores only what a call changed (`fsla_devtools.timing.Timed`). THE MEMORY PASS is `device_session(memory = True, calls =
 N)`: each member alone, the caching allocator's peak over its calls (each after the reset of the call before), what
 stayed allocated and what it holds outside the allocator, stored at its own label.
 
@@ -427,8 +425,11 @@ test over its per-round differences (alpha 0.01, at least 8 non-zero differences
 round is dropped, so fewer is `insufficient_data`, never `same`) says the candidate is slower; and the violation
 persists, a trailing run of at least two sessions over their own limits. Where neither arm shows the stopwatch's
 resolution (each arm's calls on one value), the gap between the arms is the only floor and the pair is `cannot_resolve`.
-Anything less is reported as what it is: `flagged_not_confirmed`, `suspicious`, `insufficient_data`, `cannot_resolve` or
-`no_regression`. `verdicts(root, reference=LABEL)` pairs, in every stored session, each other label's member with the
+A pair whose medians differ by no more than the larger of its two members' spreads across the processes of their bundles
+(the record's `spread_ms`, a session at two processes a bundle or more) is `within_spread` and never judged -- that
+difference is one a bundle's own processes show -- and a session within its spread is no violation in the persistence
+rule. Anything less is reported as what it is: `flagged_not_confirmed`, `suspicious`, `insufficient_data`,
+`cannot_resolve`, `within_spread` or `no_regression`. `verdicts(root, reference=LABEL)` pairs, in every stored session, each other label's member with the
 reference label's member of the same arm on the same cell; a unit is the arm, the cell, the two labels, the device and
 the code each ran (commit and diff). A member that names no commit is not read; a pair whose members price different
 LEVELS is refused, alone, as a row of its own, and the rest are judged.

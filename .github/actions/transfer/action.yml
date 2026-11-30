@@ -1,8 +1,9 @@
 # THIS RUN'S TRANSFER: the bytes the build's machine sent and received, from Bazel's build event stream
 # (the gate config's `--build_event_json_file`): the remote cache's and executor's uploads and downloads and the
-# repositories' own fetches together. The proof bar of the CI gate records it.
+# repositories' own fetches together. The proof bar of the CI gate records it. It then prints where the time went: the
+# build's phases and critical path, read from the gate config's profile.
 name: this run's transfer
-description: the bytes the build sent and received, read from Bazel's build event stream
+description: the bytes the build sent and received, and where its time went, from its build event stream and profile
 runs:
   using: composite
   steps:
@@ -22,4 +23,33 @@ runs:
                 if stats:
                     sent, recv = int(stats.get("bytesSent", 0)), int(stats.get("bytesRecv", 0))
         print(f"transfer: sent {sent} bytes, received {recv} bytes")
+        PY
+    # WHERE THE TIME WENT: the profile's phases (loading, analysis, execution) and its critical path, by action (Bazel's
+    # trace-event profile: the build phase markers, and the events of the `critical path component` category)
+    - name: the build's phases and critical path
+      if: always()
+      shell: bash
+      run: |
+        python3 -I - <<'PY'
+        import gzip, json, os
+        path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".bazel", "gate-profile.gz")
+        if not os.path.exists(path):
+            print("no profile: the build wrote none")
+            raise SystemExit(0)
+        with gzip.open(path, "rt") as handle:
+            events = json.load(handle)
+        events = events["traceEvents"] if isinstance(events, dict) else events
+        phases = sorted((e["ts"], e["name"]) for e in events if e.get("cat") == "build phase marker")
+        print("phases (seconds from the first marker):")
+        for (ts, name), nxt in zip(phases, phases[1:] + [(phases[-1][0], "")] if phases else []):
+            print(f"  {(ts - phases[0][0]) / 1e6:8.1f}  {name}  ({(nxt[0] - ts) / 1e6:.1f} s)")
+        path_events = [e for e in events if e.get("cat") == "critical path component" and e.get("ph") == "X"]
+        total = sum(e["dur"] for e in path_events) / 1e6
+        print(f"critical path: {len(path_events)} components, {total:.1f} s")
+        for event in sorted(path_events, key=lambda e: -e["dur"])[:15]:
+            print(f"  {event['dur'] / 1e6:8.1f} s  {event['name']}")
+        slow = sorted((e for e in events if e.get("ph") == "X" and str(e.get("cat", "")).startswith(("action processing", "remote action execution", "local action execution"))), key=lambda e: -e["dur"])[:10]
+        print("longest actions:")
+        for event in slow:
+            print(f"  {event['dur'] / 1e6:8.1f} s  {event.get('cat')}: {event['name'][:110]}")
         PY

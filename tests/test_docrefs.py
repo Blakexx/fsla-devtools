@@ -305,5 +305,16 @@ class Gate(Tree):
             self.run_tool()
 
 
+class Mentions(unittest.TestCase):
+    """A name of word characters is in a text when it is one of the text's whole-word tokens; any other name is searched for as
+    a whole word by pattern."""
+
+    def test_whole_words_only(self):
+        text = "alpha beta_2 gamma::delta x.y"
+        for name, expected in (("alpha", True), ("alph", False), ("beta_2", True), ("beta", False), ("gamma", True),
+                               ("delta", True), ("gamma::delta", True), ("y", True), ("x.y", True), ("lpha", False)):
+            self.assertEqual(docrefs._mentions(text, name), expected, name)
+
+
 if __name__ == "__main__":
     unittest.main()
