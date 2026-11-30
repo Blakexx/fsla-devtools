@@ -85,6 +85,20 @@ PUSH_ENV = "FSLA_MERGE_QUEUE"
 STARTUP = ["--max_idle_secs=300"]
 GATE = ["bazel", *STARTUP, "test", "--nokeep_state_after_build", "--noshow_progress", "--test_output=errors",
         "--lockfile_mode=error", "--keep_going", "--@fsla_devtools//platforms:served=", "--", "//..."]
+
+
+def gate_command(extra: list[str] = (), startup: list[str] = (), verb: str = "test") -> list[str]:
+    """`GATE` with the bazel options `extra` before its `--` and the startup options `startup` first: the one entry of
+    the landing gate, which the queue's repositories and each repository's CI (`.github/actions/gate`, `merge_queue
+    gate`) run. `verb="build"` is the same target set built and not tested (the nightly reproducibility build)."""
+    command = [*GATE[:-2], *extra, *GATE[-2:]]
+    if verb == "build":
+        command.remove("--test_output=errors")
+    command[len(STARTUP) + 1:len(STARTUP) + 2] = [verb]
+    command[1:1] = startup
+    return command
+
+
 #: the checkout's venv where the repository has one (fsla's): remade when the module's pins change
 DEV_ENV = ["bazel", *STARTUP, "run", "--noshow_progress", "//:dev_env"]
 #: how long the queue waits with nothing waiting before it exits, and how often it looks
@@ -838,6 +852,10 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--follow-pin", action="store_true",
                     help="restart from the machine's pinned fsla-devtools between landings where this code is other")
     sub.add_parser("start", help="start the queue where none runs")
+    g = sub.add_parser("gate", help="run the landing gate here, as the queue runs it (CI's entry)")
+    g.add_argument("--bazel-arg", action="append", default=[], help="a bazel option added before the target patterns")
+    g.add_argument("--startup-arg", action="append", default=[], help="a bazel startup option")
+    g.add_argument("--verb", choices=("test", "build"), default="test", help="build: the same targets built, not tested")
     args = ap.parse_args(argv)
 
     if args.verb == "serve":
@@ -845,6 +863,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "start":
         ensure_serving()
         return 0
+    if args.verb == "gate":
+        return subprocess.run(gate_command(args.bazel_arg, args.startup_arg, args.verb), check=False).returncode
     if args.verb == "submit":
         if not args.task and args.pr is None:
             raise SystemExit("merge queue: name the task (--task, or FSLA_TASK)")

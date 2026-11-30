@@ -1,0 +1,31 @@
+# THE ONE GATE: the landing gate's command (`fsla_devtools.merge_queue.GATE`, the same entry the local queue runs: the whole
+# graph less what needs a device) at this action's own commit. A repository's CI runs it on a pull request, in the merge group
+# and on a push to its default branch; `verb: build` is the same target set built and not tested (fsla's nightly
+# reproducibility build). The options a repository adds (its arch, its candidate) are `bazel_args`, one a line.
+name: the gate
+description: the landing gate's command, from this commit of fsla-devtools
+inputs:
+  bazel_args:
+    description: bazel options added before the target patterns, one a line
+    default: ''
+  startup_args:
+    description: bazel startup options, one a line
+    default: ''
+  verb:
+    description: test (the gate) or build (the same targets, built)
+    default: test
+runs:
+  using: composite
+  steps:
+    - name: the gate
+      shell: bash
+      env:
+        BAZEL_ARGS: ${{ inputs.bazel_args }}
+        STARTUP_ARGS: ${{ inputs.startup_args }}
+        VERB: ${{ inputs.verb }}
+        PYTHONPATH: ${{ github.action_path }}/../../..
+      run: |
+        flags=()
+        while IFS= read -r a; do [ -n "$a" ] && flags+=(--bazel-arg "$a"); done <<< "$BAZEL_ARGS"
+        while IFS= read -r a; do [ -n "$a" ] && flags+=(--startup-arg "$a"); done <<< "$STARTUP_ARGS"
+        exec python3 -m fsla_devtools.merge_queue gate --verb "$VERB" "${flags[@]}"
