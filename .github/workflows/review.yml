@@ -9,7 +9,7 @@ name: review
 # comment review carrying the findings (it never requests changes): FINDINGS ARE FIXED ON THE SAME PR (Blake,
 # 2026-11-30), a warn as much as a block, each fixed or disputed before the PR lands. The merge queue lands a PR once GitHub's verdict is APPROVED at
 # its head under the ruleset (one approval, a stale one dismissed on push): this review's, for every PR, `.github/` and
-# the review's prompt included. Blake overrides its blocks by his admin bypass.
+# the review's prompt included. Blake overrides its findings by his admin bypass.
 # THE CALLER (each repository's `.github/workflows/review.yml`; fsla-devtools' own is ci-review.yml): on
 # `pull_request_target` [opened, synchronize, reopened], `permissions: {contents: read, pull-requests: write}`, one run a
 # PR (`concurrency: review-<PR number>`, cancel in progress), `secrets: inherit` (this workflow reads the repository
@@ -106,7 +106,7 @@ jobs:
           echo "model=$model" >> "$GITHUB_OUTPUT"
 
       # THE AUTHOR'S DISPUTES (Blake, 2026-11-30): the PR author's "[dispute]" replies to this review's earlier findings
-      # (each names the finding and says why it is wrong) are given to the reviewer with its last blocks; for each, it
+      # (each names the finding and says why it is wrong) are given to the reviewer with its last findings; for each, it
       # withdraws the finding or keeps it and says in the finding why the dispute does not hold
       - name: the disputes
         env:
@@ -123,14 +123,14 @@ jobs:
           disputes = [c for c in rows(sys.argv[1]) if c["user"]["login"] == author and c["body"].lstrip().startswith("[dispute]")]
           if not disputes:
               sys.exit(0)
-          blocks = [r for r in rows(sys.argv[2]) if r["user"]["login"] == "github-actions[bot]" and r["state"] == "COMMENTED" and r["body"]]
+          findings = [r for r in rows(sys.argv[2]) if r["user"]["login"] == "github-actions[bot]" and r["state"] == "COMMENTED" and r["body"]]
           with open(sys.argv[3], "a") as f:
               f.write("\n\n## The author's disputes of your earlier findings\n\nThe PR's author disputes findings of an earlier"
                       " review of this PR. For each dispute below: if it is right, withdraw the finding (do not report it"
                       " again); if it is not, keep the finding and say in its claim why the dispute does not hold. Judge each"
                       " against the standards and the code.\n")
-              if blocks:
-                  f.write(f"\n### Your last blocks (at {blocks[-1]['commit_id'][:12]})\n\n{blocks[-1]['body']}\n")
+              if findings:
+                  f.write(f"\n### Your last findings (at {findings[-1]['commit_id'][:12]})\n\n{findings[-1]['body']}\n")
               for d in disputes:
                   f.write(f"\n### Dispute ({d['created_at']})\n\n{d['body']}\n")
           print(f"{len(disputes)} dispute(s) given to the reviewer")
