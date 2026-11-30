@@ -1,9 +1,11 @@
-"""The merge queue (fsla_devtools.merge_queue), on throwaway repositories: a bare remote, its main checkout with a fake
-reviewer (`tools/review_gate.py`, a block on a diff that says BLOCKME) and the pre-push guard every repository's hook
-carries, and agents' worktrees of it; the gate is a stand-in that fails a tree holding FAILGATE. A clean submission
-lands rebased onto a moved default branch; a conflict, a review block and a gate failure each reject with their reasons
-and leave the remote alone; two submissions land in order, the second on the first; a waiting submission is superseded
-by its task's next; a direct push to the default branch is refused, and the queue's own goes through."""
+"""The merge queue (fsla_devtools.merge_queue), on throwaway repositories: a bare remote, its main checkout with a
+standard (`CLAUDE.md`) and the pre-push guard every repository's hook carries, and agents' worktrees of it; the
+reviewer is a stand-in `claude` (a block on a diff that adds BLOCKME), the gate a stand-in that fails a tree holding
+FAILGATE. A clean submission lands rebased onto a moved default branch, reviewed against the repository's standard;
+a conflict, a review block and a gate failure each reject with their reasons and leave the remote alone; two
+submissions land in order, the second on the first; a waiting submission is superseded by its task's next; a push entry
+is the queue's own remote; another repository's standards are read from its default branch; a direct push to the
+default branch is refused, and the queue's own goes through."""
 from __future__ import annotations
 
 import json
@@ -31,17 +33,16 @@ while read -r _ local_sha remote_ref _; do
 done
 """
 
-REVIEWER = """import json, subprocess, sys
-from pathlib import Path
-a, b = sys.argv[2].split("..")
-diff = subprocess.run(["git", "diff", a, b], capture_output=True, text=True, check=True).stdout
-common = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True,
-                             text=True, check=True).stdout.strip())
+#: the reviewer's stand-in, `claude` on the PATH: a block where the prompt's diff adds BLOCKME, the standards it was
+#: given named in its summary
+CLAUDE = """#!/usr/bin/env python3
+import json, sys
+text = sys.stdin.read()
 findings = [{"rule": "R1", "file": "f.txt", "line": 1, "severity": "block", "claim": "it says BLOCKME",
-             "evidence": "BLOCKME"}] if "+BLOCKME" in diff else []
-(common / "fsla-review").mkdir(exist_ok=True)
-(common / "fsla-review" / f"range-{a[:12]}-{b[:12]}.json").write_text(json.dumps(
-    {"ok": True, "summary": "reviewed", "findings": findings}))
+             "evidence": "BLOCKME"}] if "+BLOCKME" in text else []
+named = [line[6:-6] for line in text.splitlines() if line.startswith("===== ") and line.endswith(" =====")]
+print(json.dumps({"is_error": False, "total_cost_usd": 0, "structured_output": {
+    "summary": "reviewed with " + ", ".join(named), "findings": findings}}))
 """
 
 GATE = ["sh", "-c", "! grep -rq FAILGATE --include=*.txt ."]
@@ -71,8 +72,14 @@ class Queue(unittest.TestCase):
         (hooks / "pre-push").write_text(GUARD)
         (hooks / "pre-push").chmod(0o755)
         git(self.repo, "config", "core.hooksPath", str(hooks))
-        (self.repo / "tools").mkdir()
-        (self.repo / "tools" / "review_gate.py").write_text(REVIEWER)
+        (self.repo / "CLAUDE.md").write_text("R1: no BLOCKME\n")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text(CLAUDE)
+        (bin_dir / "claude").chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
         (self.repo / "f.txt").write_text("one\ntwo\nthree\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-q", "-m", "init")
@@ -112,7 +119,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.remote_head(), done["landed"]["head"])
         self.assertEqual(git(self.origin, "log", "--format=%s", "-3", "master").splitlines(), ["add g", "add h", "init"])
         self.assertEqual(git(self.repo, "rev-parse", "refs/dev/T1"), record["sha"])
-        self.assertIn("review: reviewed", done["reasons"])
+        self.assertIn("review: reviewed with CLAUDE.md, THE CHANGE'S MESSAGES, THE DIFF", done["reasons"])
         state = json.loads((self.root / "state" / "status.json").read_text())
         self.assertEqual([r["id"] for r in state["recent"]], [record["id"]])
         self.assertEqual(state["waiting"], [])
@@ -205,6 +212,14 @@ class Queue(unittest.TestCase):
         self.assertEqual(done["state"], "landed", done["reasons"])
         self.assertEqual(git(own, "rev-parse", "master"), done["landed"]["head"])
         self.assertEqual(self.remote_head(), before)
+
+    def test_standards_come_from_the_tree_or_another_repository_s_default_branch(self):
+        from fsla_devtools.merge_queue import review
+
+        tree = self.agent("a")
+        self.assertEqual([name for name, _ in review.standards(tree, None)], ["CLAUDE.md"])
+        named = review.standards(tree, ["CLAUDE.md", {"from": str(self.repo), "path": "f.txt"}])
+        self.assertEqual(named, [("CLAUDE.md", "R1: no BLOCKME\n"), ("repo:f.txt", "one\ntwo\nthree\n")])
 
     def test_the_queue_s_own_python_path_never_reaches_a_command(self):
         with mock.patch.dict(os.environ, {"PYTHONPATH": "/queue/code", "GIT_INDEX_FILE": "x"}):

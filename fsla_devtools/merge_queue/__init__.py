@@ -4,18 +4,19 @@ only the queue pushes there. An agent commits freely on its own worktree and sub
 
 1. REBASES it onto the remote's current default branch in a worktree the queue owns (`Settings.worktree`, locked so no
    sweep takes it; never an agent's) -- a real conflict rejects it, naming the conflicted files;
-2. REVIEWS the whole rebased range against that branch once, where the repository holds a reviewer
-   (`tools/review_gate.py --range BASE..HEAD`, its report read from the git common dir's `fsla-review/`) -- a `block`
-   finding rejects it with the findings;
+2. REVIEWS the whole rebased range against that branch once, by the queue's own reviewer against the repository's
+   own standards (`fsla_devtools.merge_queue.review`: one prompt, each repository's rules) -- a `block` finding
+   rejects it with the findings;
 3. GATES it (`bazel test //:gate` in the queue's worktree, through the front door and so the router) -- a failure
    rejects it with the gate's log;
-4. FAST-FORWARDS the remote's default branch to it (`git push origin HEAD:<default>` with `PUSH_ENV` set, the one push
-   a repository's pre-push hook lets through to its default branch); a remote that moved meanwhile takes it from 1.
+4. FAST-FORWARDS the remote's default branch to it (`git push <remote> HEAD:<default>` with `PUSH_ENV` set, the one
+   push a repository's pre-push hook lets through to its default branch, by the queue's own deploy key where its
+   `repos.json` entry names one); a remote that moved meanwhile takes it from 1.
 
 Each verdict -- landed with its range, or rejected with its reasons and the log -- is the submission's record in the
 queue's directory (`state_dir`), one line of the queue's log (`log.jsonl`), and the queue's state as JSON
 (`status.json`: the current submission, the waiting ones, the recent verdicts), which the agent reads (`status`,
-`reasons`, `submit --wait`) and the ledger console's queue tab shows.
+`reasons`, `submit --wait`) and a console reads.
 
 The queue is a process started on demand (`serve`, by the first `submit` that finds none), one a machine (its
 `daemon.lock`), that exits after `IDLE_SECS` with nothing waiting. Standard library only.
@@ -39,6 +40,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fsla_devtools.merge_queue import review as reviewer
+
 #: the queue's directory: its submissions, its log, its state, its lock
 STATE_ENV = "FSLA_MERGE_QUEUE_DIR"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "fsla-merge-queue"
@@ -48,7 +51,6 @@ PUSH_ENV = "FSLA_MERGE_QUEUE"
 GATE = ["bazel", "test", "--noshow_progress", "--test_output=errors", "--lockfile_mode=error", "//:gate"]
 #: the checkout's venv where the repository has one (fsla's): remade when the module's pins change
 DEV_ENV = ["bazel", "run", "--noshow_progress", "//:dev_env"]
-REVIEWER = "tools/review_gate.py"
 #: how long the queue waits with nothing waiting before it exits, and how often it looks
 IDLE_SECS = 1800
 POLL_SECS = 3
@@ -121,6 +123,8 @@ class Settings:
     prepare: list[str] | None = None
     push_url: str | None = None
     push_key: str | None = None
+    standards: list | None = None
+    model: str = reviewer.MODEL
 
     @classmethod
     def of(cls, repo: Path) -> Settings:
@@ -130,7 +134,8 @@ class Settings:
         worktree = Path(named.get("worktree") or base / f"queue-{repo.name}").expanduser()
         pushed = named.get("push") or {}
         return cls(worktree=worktree, gate=named.get("gate", list(GATE)), prepare=named.get("prepare", "default"),
-                   push_url=pushed.get("url"), push_key=pushed.get("key"))
+                   push_url=pushed.get("url"), push_key=pushed.get("key"), standards=named.get("standards"),
+                   model=named.get("model", reviewer.MODEL))
 
 
 # -- the records ------------------------------------------------------------------------------------------------------
@@ -305,21 +310,19 @@ def prepare(tree: Path, settings: Settings, log: Path) -> None:
     stamp.write_text(key)
 
 
-def review(tree: Path, base: str, head: str, log: Path) -> list[str]:
-    """The range `base..head` reviewed once by the repository's reviewer (`REVIEWER`); a block rejects with the findings,
-    the warnings returned. A repository with no reviewer is not reviewed (said in the verdict)."""
-    if not (tree / REVIEWER).is_file():
-        return [f"not reviewed: the repository holds no {REVIEWER}"]
-    run = _run(["python3", REVIEWER, "--range", f"{base}..{head}"], tree, log)
-    common = Path(out(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    report_path = common / "fsla-review" / f"range-{base[:12]}-{head[:12]}.json"
-    if "nothing to review" in run.stdout:
+def review_range(tree: Path, repo: Path, base: str, head: str, log: Path, settings: Settings) -> list[str]:
+    """The range `base..head` reviewed once by the queue's reviewer (`fsla_devtools.merge_queue.review`) against the
+    repository's own standards; a block rejects with the findings, the summary and the warnings returned."""
+    report = reviewer.review(tree, repo.name, base, head, state_dir() / "reviews", settings.standards,
+                             settings.model, clean_env())
+    if report is None:
         return ["not reviewed: the range's diff is empty"]
-    if run.returncode or not report_path.is_file():
-        raise Rejected("review", "the review did not run", _quoted(run.stdout + run.stderr))
-    report = json.loads(report_path.read_text())
+    with open(log, "a") as sink:
+        sink.write(f"\n$ review {base[:12]}..{head[:12]} ({report['model']}, {report['seconds']} s, "
+                   f"${report.get('cost_usd') or 0:.2f}, standards {report.get('standards')})\n"
+                   f"{json.dumps(report, indent=1)}\n")
     if not report.get("ok"):
-        raise Rejected("review", f"the review failed: {report.get('error') or report.get('summary')}")
+        raise Rejected("review", f"the review did not run: {report.get('error') or report.get('summary')}")
     findings = [f"{f['severity'].upper()} {f['rule']} -- {f['file']}:{f['line']}: {f['claim']}\n"
                 f"    evidence: {f['evidence']}" for f in report.get("findings", [])]
     blocks = [line for line in findings if line.startswith("BLOCK")]
@@ -375,7 +378,7 @@ def land(record: dict) -> dict:
             head = rebase(tree, record["sha"], base, log)
             prepare(tree, settings, log)
             stage("review")
-            notes = review(tree, base, head, log)
+            notes = review_range(tree, repo, base, head, log, settings)
             stage("gate")
             gate(tree, settings, log, task)
             stage("push")
