@@ -33,7 +33,7 @@ environment extension, generic rules and measurement rules ([below](#the-starlar
 
 Every FSLA repository is developed in public, with its whole history. `.github/declarations.json` in a repository
 declares every tracked path (`ships` lists path prefixes; a path is declared when it is an entry or falls under one),
-and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, at commit time. Its other fields are
+and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, in the landing gate (`//:declarations`). Its other fields are
 the tripwire's own: `allow` names shapes the repository's files may carry, each with its reason, `emails` the addresses
 a file may carry (the author's), and `agent_files` whether `.claude/` and `CLAUDE.md` are refused at any depth (default
 true; a code repository whose agent configuration is public declares `"agent_files": false`).
@@ -1626,8 +1626,9 @@ The gate is ruff, its blank-line family, the tests, the declaration check, the B
 references, on the graph's own environment. `bazel test //...` also builds the measurement rules' own targets
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, its null gate and a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
-The merge queue (`fsla_devtools.merge_queue`) runs `//:gate` on each landing, rebased onto master; the commit hook
-(`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
+The merge queue (`fsla_devtools.merge_queue`) runs the whole graph on each landing, rebased onto master -- `bazel test
+//...` less every target that needs a device, `//:gate`'s checks among them; the commit hook (`.githooks/pre-commit`)
+runs only the content tripwire over the staged diff.
 
 ## Publishing
 
