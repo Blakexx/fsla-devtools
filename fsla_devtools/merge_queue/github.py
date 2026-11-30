@@ -9,7 +9,7 @@ THE APPROVAL (`approval`) is GitHub's own verdict, the PR's `reviewDecision` at 
 ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`; a PR is
 Blake's own, so he never approves it) -- and dismisses a stale one on push; the bot's approval is the approval of
 every PR, `.github/` and the review's prompt included (the review workflow runs the base branch's definition, so a PR
-never rewrites its own reviewer). Blake overrides the bot's blocks by his admin bypass (he merges by hand), never
+never rewrites its own reviewer). Blake overrides the bot's findings by his admin bypass (he merges by hand), never
 through the queue.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from fsla_devtools.merge_queue.review import COMMENT_MARK
 
 #: the automated reviewer's login: the review workflow's `gh pr review` under the workflow's token
 BOT = "github-actions[bot]"
-#: what opens every comment the queue posts; the review workflow's review that carries its blocks opens with review.py's
+#: what opens every comment the queue posts; the review workflow's review that carries its findings opens with review.py's
 #: own mark, the one its verdict writes
 MARK = "[merge queue]"
 REVIEW_MARK = COMMENT_MARK
@@ -56,7 +56,7 @@ def gh(*args: str, env: dict | None = None, data: dict | None = None) -> object:
 
 @dataclass
 class Approval:
-    """A PR's verdict at one commit: `approved` (by `by`), `changes` (by `by`: the bot's blocks, or a reviewer's request
+    """A PR's verdict at one commit: `approved` (by `by`), `changes` (by `by`: the bot's findings, or a reviewer's request
     for changes, its text in `body`), `moved` (the head is another commit) or `pending`."""
 
     state: str
@@ -70,8 +70,8 @@ def approval(decision: str | None, head_now: str, head: str, reviews: list[dict]
     which must be the submitted commit `head` (GitHub dismisses asynchronously, so the commit is compared too).
     APPROVED there is `approved` (`by`: who approved that commit, from `reviews`); CHANGES_REQUESTED is
     `changes` (the request's author and text); a head that moved past the submission is `moved`. Else, the bot's
-    latest review of `head` a "[automated review]" comment carrying blocks (it never requests
-    changes) is `changes` with those blocks; else `pending`."""
+    latest review of `head` a "[automated review]" comment carrying findings (it never requests
+    changes) is `changes` with those findings; else `pending`."""
     if head_now != head:
         return Approval("moved", body=f"the PR's head is {head_now[:12]}, not the submitted {head[:12]}")
     latest: dict[str, dict] = {}
