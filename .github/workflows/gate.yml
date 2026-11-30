@@ -1,7 +1,7 @@
 # THE CI GATE, written once for every fsla-org repository (Blake, 2026-11-30: one reusable workflow, each repository a
 # short caller): one command -- `bazel test --config=gate //...`, the gate config fsla-devtools' front door reads for every
 # repository (bazel/gate.bazelrc: the whole graph less what needs a device; a repository's own needs are `build:gate` lines
-# in its .bazelrc), the same command as the gate before each landing and the nightly build's -- through the router:
+# in its .bazelrc), the same command as the nightly build's -- through the router:
 # BuildBuddy's remote cache and executor (the repository secrets REMOTE_EXECUTOR, REMOTE_KEY; without them it builds on
 # the runner's own worker).
 # THE CALLER (each repository's `.github/workflows/gate.yml`; fsla-devtools' own is ci-gate.yml): its job `gate` on

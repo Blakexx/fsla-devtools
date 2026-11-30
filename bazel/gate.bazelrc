@@ -1,6 +1,6 @@
 # THE GATE (Blake, 2026-11-30): `bazel test --config=gate //...`, one command in every repository -- its CI
 # (fsla-devtools' reusable .github/workflows/gate.yml, which each repository's caller pins: on a push to the default
-# branch), its nightly reproducibility build (`bazel build --config=gate //...`) and the gate before each landing. The
+# branch) and its nightly reproducibility build (`bazel build --config=gate //...`). The
 # front door reads this file for every
 # repository (fsla_devtools.graph.front_door), so the config is written once here; a repository's own needs (fsla's
 # architecture) are `build:gate` lines in its tracked .bazelrc, and the bench's candidate is the reusable gate's

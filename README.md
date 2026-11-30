@@ -5,8 +5,8 @@ carry it. It is a development dependency: nothing a user installs imports it.
 
 | Module | What it is |
 |---|---|
-| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's landing gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
-| `bazel/gate.bazelrc` | the gate config: `bazel test --config=gate //...` is every repository's CI gate, nightly reproducibility build (`build`) and the gate before each landing; the front door reads this file for every repository, and a repository's own needs are `build:gate` lines in its tracked `.bazelrc` |
+| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
+| `bazel/gate.bazelrc` | the gate config: `bazel test --config=gate //...` is every repository's gate: its CI gate and its nightly reproducibility build (`build`); the front door reads this file for every repository, and a repository's own needs are `build:gate` lines in its tracked `.bazelrc` |
 | `.github/workflows/gate.yml` | the CI gate, one reusable workflow (`workflow_call`) every other repository calls from a short caller pinned to an exact commit of this repository, and this one calls through `./` (its own caller `ci-gate.yml`), on a push to the default branch: the check after each landing; it runs the command above (input `fsla_candidate`: fsla at the pinned commit as the candidate, the bench's), and GitHub names its check `gate / gate` |
 | `fsla_devtools.siblings` | the pinned siblings: every fsla-org repository a `MODULE.bazel` pins, checked out read-only at its pinned commit (the composite action `.github/actions/pinned-siblings` runs it, so the CI gate builds from them) |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
@@ -36,7 +36,7 @@ environment extension, generic rules and measurement rules ([below](#the-starlar
 
 Every FSLA repository is developed in public, with its whole history. `.github/declarations.json` in a repository
 declares every tracked path (`ships` lists path prefixes; a path is declared when it is an entry or falls under one),
-and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, in the landing gate (`//:declarations`). Its other fields are
+and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, in the gate (`//:declarations`). Its other fields are
 the tripwire's own: `allow` names shapes the repository's files may carry, each with its reason, `emails` the addresses
 a file may carry (the author's), and `agent_files` whether `.claude/` and `CLAUDE.md` are refused at any depth (default
 true; a code repository whose agent configuration is public declares `"agent_files": false`).
@@ -681,7 +681,7 @@ THE CHECK NEVER INHERITS ITS TARGETS' DEVICE NEEDS (Blake, 2026-11-30): it only 
 `targets` edge serves every need set for analysis (a transition: `platforms:served` every set, and the analysis-only
 platforms `//platforms:analysis_<arch>` -- each architecture with every grant, a backend that runs nothing -- appended
 after the machine's), so a device target among them is compatible and read on a CPU worker too; without it Bazel would
-make the check incompatible with that target wherever no device is served (every landing gate) and skip it.
+make the check incompatible with that target wherever no device is served (every run of the gate) and skip it.
 An aspect reads every action under the targets -- its command line, environment, a written file's text and the
 repositories its inputs come from -- and the test refuses a machine path in any of them (`fsla_devtools.results.store`'s
 pattern), a machine tool (an absolute path under `/bin`, `/usr`, `/opt`, `/etc`, `/lib`) the allowlist's `machine`
@@ -1693,7 +1693,7 @@ references, on the graph's own environment. `bazel test //...` also builds the m
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, one at two processes a bundle and
 a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
-The whole graph runs before each landing and in CI after it -- `bazel test --config=gate //...` (the config is
+The whole graph is the gate, run by CI on each push to master -- `bazel test --config=gate //...` (the config is
 `bazel/gate.bazelrc`, which the front door reads for every repository: the whole graph less every target that needs a
 device, keeping no analysis state after it; CI's gate and nightly build run the same config); the commit hook (`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
 
