@@ -117,13 +117,8 @@ ALLOWLIST = Path(__file__).resolve().parents[2] / "bazel" / "hermetic.json"
 LOCAL_RESOLVED = f"@@+local_repository+{REPO}//:{LOCAL}"
 #: ITS STRATEGIES: the workspace's hermetic sandbox alone -- never the remote executor, never outside the sandbox
 LOCAL_STRATEGIES = "linux-sandbox"
-#: THE STORE STEP'S MNEMONIC (bazel/private/build/store.bzl's `store_action`), the one action routed to this machine's
-#: platform, and ITS STRATEGY (`STORE_STRATEGY`): Bazel 9.3.1 filters a spawn's strategies -- its mnemonic's
-#: `--strategy`, else `--spawn_strategy` -- by its platform's `--allowed_strategies_by_exec_platform`, and under the router
-#: the spawn strategies are `remote,local` (fsla_devtools.graph.front_door.REMOTE_STRATEGY; the workspace rc's
-#: `hermetic.SANDBOX_FLAGS`), no plain sandbox among them, so the platform's `LOCAL_STRATEGIES` left the store step none
-#: ("ResultsStore spawn cannot be executed with any of the available strategies: []", GPU session 4, 2026-11-30): its
-#: mnemonic names linux-sandbox, which the platform keeps, and no other action's strategies move
+#: THE STORE STEP'S MNEMONIC (store.bzl's `store_action`) and ITS STRATEGY: the spawn strategies (`remote,local`) hold no
+#: sandbox, and Bazel keeps of them only what this platform allows, so the store step names linux-sandbox by its mnemonic
 STORE_MNEMONIC = "ResultsStore"
 STORE_STRATEGY = f"build --strategy={STORE_MNEMONIC}={LOCAL_STRATEGIES}"
 #: the backend toolchain of this machine's platform, written into `@host_platforms` beside it

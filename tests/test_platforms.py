@@ -426,10 +426,9 @@ class Platforms(_Config):
         self.assertIn(platforms.RESULTS_CONSTRAINT, values)
 
     def test_the_store_step_resolves_the_sandbox_under_the_router_s_spawn_strategies(self):
-        """GPU session 4 (2026-11-30): every store step failed, "ResultsStore spawn cannot be executed with any of the
-        available strategies: []" -- the router's `remote,local` filtered by this machine's platform's linux-sandbox.
-        Bazel 9.3.1's choice, modelled: the mnemonic's last `--strategy`, else the last `--spawn_strategy`, kept where
-        the spawn's platform's `--allowed_strategies_by_exec_platform` names it, in order."""
+        """The store step, on this machine's platform, resolves to linux-sandbox under the router's spawn strategies, and
+        no other action's strategies move. Bazel 9.3.1's choice, modelled: the mnemonic's last `--strategy`, else the
+        last `--spawn_strategy`, kept where the spawn's platform's `--allowed_strategies_by_exec_platform` names it."""
         def option(lines: list[str], flag: str) -> str | None:
             found = [line.split(flag, 1)[1] for line in lines if flag in line]
             return found[-1] if found else None
@@ -453,7 +452,7 @@ class Platforms(_Config):
         self.assertIn(f"common --{platforms.MODULE}:{platforms.RESULTS_FLAG}", lines)
         #: the store step, on this machine's platform, has the sandbox, and nothing else
         self.assertEqual(strategies(lines, platforms.STORE_MNEMONIC, platforms.LOCAL_RESOLVED), ["linux-sandbox"])
-        #: without its own strategy it had none: the failure GPU session 4 met
+        #: its own strategy is what gives it one: the platform keeps nothing of `remote,local`
         self.assertEqual(strategies([x for x in lines if x != platforms.STORE_STRATEGY], platforms.STORE_MNEMONIC,
                                     platforms.LOCAL_RESOLVED), [])
         #: no other action's strategies move: the router's, the one mnemonic line the store step's
