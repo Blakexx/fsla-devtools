@@ -3,7 +3,8 @@
 # group and on a push to the default branch), its nightly
 # reproducibility build (`bazel build --config=gate //...`) and the local merge queue. The front door reads this file for every
 # repository (fsla_devtools.graph.front_door), so the config is written once here; a repository's own needs (fsla's
-# architecture, the bench's candidate) are `build:gate` lines in its tracked .bazelrc. No target list: `//...` is the set.
+# architecture) are `build:gate` lines in its tracked .bazelrc, and the bench's candidate is the reusable gate's
+# `fsla_candidate` input. No target list: `//...` is the set.
 
 # every failure of the graph is reported, not the first
 build:gate --keep_going
