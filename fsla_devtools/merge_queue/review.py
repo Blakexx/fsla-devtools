@@ -3,10 +3,12 @@ for every repository, reading that repository's own rules. Each submission's reb
 once by an LLM (`claude -p`, Opus by default, its tools read-only: Read, Grep, Glob, in the queue's worktree of the
 repository) against the repository's standards (`standards`: the documents its `repos.json` entry names, else the
 ones it holds of `DISCOVERED`) and the `review` rows of its rules table where it has one (`docs/rules.json`), every
-finding citing the rule it breaks and the changed line it breaks it at. A `block` finding rejects the submission; a
-`warn` rides in the landing's verdict. The prompt is fsla's review gate's (tools/review_gate.py), the repository's
-name and standards in place of fsla's. A report is kept by everything it read (the prompt's version, the model, the
-prompt), so a resubmission whose range, messages and standards are unchanged is not reviewed twice.
+finding citing the rule it breaks and the changed line it breaks it at. FINDINGS ARE FIXED ON THE SAME PR (Blake,
+2026-11-30): any finding, a `block` or a `warn`, withholds the approval, so nothing lands with an open finding; each
+is fixed, or disputed with a "[dispute]" reply that the next review weighs. The prompt is fsla's review gate's
+(tools/review_gate.py), the repository's name and standards in place of fsla's. A report is kept by everything it
+read (the prompt's version, the model, the prompt), so a resubmission whose range, messages and standards are
+unchanged is not reviewed twice.
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ DIFF_LIMIT = 200_000
 #: the most one standards document carries inline; past it the reviewer reads the rest from the file
 STANDARD_LIMIT = 150_000
 #: bump when the instructions change, so no kept report outlives them
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 MODEL = "opus"
 TIMEOUT_SECS = 1800
 SCHEMA = {
@@ -62,7 +64,9 @@ Report ONLY a violation of a specific rule you can cite (its document and sectio
 section X", "CLAUDE.md: <the rule>") at a specific changed line, with the evidence quoted from the diff or the file.
 Read the touched files, their docs and anything else in the checkout you need (Read, Grep, Glob) before asserting; a
 claim you did not check is not a finding. Severity "block": a clear violation of a rule as written. "warn": a likely
-one, or a rule's letter met and its stated purpose missed. No style preferences, no suggestions the standards do not
+one, or a rule's letter met and its stated purpose missed. Every finding, a warn as much as a block, is fixed or disputed
+on the same change before it lands: the change is approved only when you report no finding, so report a warn only where
+you would have it fixed. No style preferences, no suggestions the standards do not
 require, no restating what the change does. A change that breaks nothing returns an empty list. The summary is one or
 two sentences: what was reviewed and the verdict.
 
@@ -178,7 +182,8 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
 # -- the review workflow's steps ---------------------------------------------------------------------------------------
 #
 # THE AUTOMATED REVIEW OF A PR (Blake, 2026-11-30: "review is decoupled from the merge queue, through real pull
-# requests"): each repository's `.github/workflows/review.yml` fetches this file from fsla-devtools at a pinned commit
+# requests"): fsla-devtools' reusable review workflow (`.github/workflows/review.yml`, which each repository's caller
+# pins by commit) fetches this file at a pinned commit
 # and runs it on the standard library alone -- `prompt` writes the review's prompt for the PR's range (these
 # instructions, the repository's standards, its rules table's review rows, the messages and the diff), the reviewer
 # (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints it), and `verdict` turns the answer
@@ -205,18 +210,19 @@ def ran_model(execution: str | None) -> str | None:
 
 
 def verdict(answer: dict, model: str, head: str) -> tuple[str, str, str]:
-    """The reviewer's answer as (decision, comment, review body): `approve` with no block, else `comment` -- a review
-    that carries the blocks and never requests changes (Blake, 2026-11-30: the bot never requests changes; Blake's
-    approval overrides its blocks); the comment opens with `COMMENT_MARK` and names the model and the commit reviewed."""
+    """The reviewer's answer as (decision, comment, review body): `approve` with no finding, else `comment` -- a review
+    that carries every finding, warns as much as blocks (Blake, 2026-11-30: findings are fixed on the same PR), and never
+    requests changes (the bot never requests changes; Blake's approval overrides it); the comment opens with
+    `COMMENT_MARK` and names the model and the commit reviewed."""
     findings = answer.get("findings") or []
     lines = [f"- **{f['severity'].upper()}** {f['rule']} -- `{f['file']}:{f['line']}`: {f['claim']}\n"
              f"  evidence: {f['evidence']}" for f in findings]
-    blocks = [line for line, f in zip(lines, findings, strict=True) if f["severity"] == "block"]
-    decision = "comment" if blocks else "approve"
+    decision = "comment" if lines else "approve"
     comment = (f"{COMMENT_MARK} by {model} (fsla-devtools `merge_queue/review.py`, prompt v{PROMPT_VERSION}) at "
-               f"{head[:12]}: {f'{len(blocks)} block(s)' if blocks else 'approved'}\n\n{answer.get('summary', '').strip()}"
-               + ("\n\n" + "\n".join(lines) if lines else "\n\nNo findings."))
-    body = (f"{COMMENT_MARK} {len(blocks)} block(s) at {head[:12]}:\n\n" + "\n".join(blocks)) if blocks else ""
+               f"{head[:12]}: {f'{len(lines)} finding(s) to fix or dispute' if lines else 'approved'}\n\n"
+               f"{answer.get('summary', '').strip()}" + ("\n\n" + "\n".join(lines) if lines else "\n\nNo findings."))
+    body = (f"{COMMENT_MARK} {len(lines)} finding(s) at {head[:12]}, each fixed or disputed on this PR:\n\n"
+            + "\n".join(lines)) if lines else ""
     return decision, comment, body
 
 
