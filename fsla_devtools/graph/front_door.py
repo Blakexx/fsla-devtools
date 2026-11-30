@@ -389,7 +389,7 @@ def main(argv: list[str], workspace: Path) -> int:
         #: by its own workspace's front door before this command starts its server
         bundle.first(workspace, rest, bundles(), config.machine("host.bundles_max_gb"))
     if command not in ROUTERLESS:
-        #: THE ROUTER before the server: NativeLink running on this config, this use touched (its idle rule)
+        #: THE ROUTER before the server: NativeLink running on this config (started on a first need, then it stays up)
         router.ensure()
         #: THE WORKSPACE'S PINNED ARCHIVES for a provider's warm-up (fsla_devtools.graph.warmup): recorded when its locks
         #: change, touched otherwise; a record that fails fails no command (a start then warms what was recorded)

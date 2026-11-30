@@ -2,7 +2,7 @@
 on this machine as the one endpoint every Bazel command speaks to (README.md#the-router); the default machine config
 is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front door starts it when a command needs it
 (`ensure`), configures it from the dev config's `host.router`, points Bazel at it (`--remote_cache`, and
-`--remote_executor` where it serves an executor) and stops it under the idle rule.
+`--remote_executor` where it serves an executor); once started it stays up (THE ROUTER STAYS UP, below).
 
 - THE RELEASE is pinned (`pins/nativelink_pin.json`): our fork's (Blake, 2026-11-29), upstream v1.9.0 plus the
   `platform_router` scheduler, installed by `fsla_devtools.pinned` under `host.tools_dir`.
@@ -17,8 +17,9 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
   a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
   that holds the port (`listener`) -- and refuses naming the port's holder. A config that changed restarts it.
-- THE IDLE RULE: every command through it touches `used`; the supervisor stops NativeLink once `host.server_idle_secs`
-  passed since and no Bazel server on the machine is alive -- the router outlives the last server it served by a poll.
+- THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed (a
+  moved pin) restarts it, and otherwise only `bazel --router stop` or NativeLink's own exit ends it, so no build waits
+  on a start's metadata scan but the first.
 
 The forwarding follows the router test (NativeLink v1.9.0, 2026-11-29): BuildBuddy's AC behind a completeness check (a
 bare grpc AC store cannot fill a faster tier); the Execute leg's key is the grpc scheduler's own (the fork's
@@ -158,8 +159,6 @@ BUILDBUDDY_SCHEDULER = "BUILDBUDDY"
 #: the AC's local tier, on the slowest filesystem tier, in GiB (an action result is a few hundred bytes)
 AC_GB = 1
 GIB = 1024**3
-#: how often the supervisor reads the idle rule
-POLL_SECS = 30
 #: A START WAITS AS LONG AS NATIVELINK WORKS (no fixed window): its filesystem stores read every file's metadata before
 #: it listens, which is seconds with the metadata cached and a minute or more where the machine's memory pressure has
 #: evicted it (the start's own syscalls and reads, `StartWatch`); a start whose NativeLink does no work for
@@ -215,8 +214,6 @@ class StartWatch:
                 f"{self.last[0] - self.first[0]} read syscalls, {(self.last[2] - self.first[2]) / 1e6:.1f} MB read")
 
 
-#: Bazel's own idle default, the rule's when `host.server_idle_secs` is null
-BAZEL_IDLE_SECS = 3 * 3600
 LOCK = "router"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -1390,26 +1387,6 @@ def healthy(port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def touch() -> None:
-    """A use of the router, the idle rule's clock."""
-    used = state_dir() / "used"
-    used.parent.mkdir(parents=True, exist_ok=True)
-    used.touch()
-
-
-def idle(now: float | None = None) -> bool:
-    """THE IDLE RULE: `host.server_idle_secs` (Bazel's three hours when null) since the last use, and no Bazel server
-    on the machine alive."""
-    from fsla_devtools.disk import contents, worktrees
-
-    secs = config.machine("host.server_idle_secs") or BAZEL_IDLE_SECS
-    try:
-        used = (state_dir() / "used").stat().st_mtime
-    except OSError:
-        used = 0.0
-    return (now or time.time()) - used > secs and not contents.live_bases(worktrees.output_roots())
-
-
 def _stop(state: dict) -> None:
     """Stop a router by its supervisor (which stops NativeLink), then NativeLink itself if it outlived it."""
     for pid in (state.get("supervisor"), state.get("nativelink")):
@@ -1454,10 +1431,10 @@ def _stub():
 
 
 def ensure(router: dict | None = None) -> None:
-    """The router running on this config, started where it is not (or restarted where its config changed), and this
-    use touched; refused, before anything starts, where a tier's directory or a key file is missing. Where the config
-    names the router's owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout
-    does all of it (`bazel --router start` there, on this machine config)."""
+    """The router running on this config, started where it is not (or restarted where its config changed); refused,
+    before anything starts, where a tier's directory or a key file is missing. Where the config names the router's
+    owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout does all of it
+    (`bazel --router start` there, on this machine config)."""
     from fsla_devtools.locks import host
 
     if router is None:
@@ -1498,7 +1475,6 @@ def ensure(router: dict | None = None) -> None:
         if image else ""
     digest = hashlib.sha256(f"{pinned.installed(PIN)}\n{text}\n{image}\n{desk}".encode()).hexdigest()
     with host.file_lock(LOCK, label="router"):
-        touch()
         state = _state()
         if state and state.get("digest") == digest and healthy(state["port"]):
             return
@@ -1516,7 +1492,7 @@ def _start(text: str, digest: str, port: int, image: str = "") -> None:
     folder.mkdir(parents=True, exist_ok=True)
     unfilled = folder / "nativelink.json"
     unfilled.write_text(text)
-    #: the child takes the router's lock itself at an idle stop: the held lock's marker is not inherited
+    #: the held lock's marker is not the child's: it takes no lock of its own under this one
     env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
     env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
     #: THE ROUTER'S PROTECTION: under "machine" the supervisor, and every process it starts, in a scope of the
@@ -1644,10 +1620,8 @@ class DeskWorkers:
 def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
     """THE SUPERVISOR (`python -m fsla_devtools.graph.router serve CONFIG DIGEST PORT [IMAGE]`, started by `ensure`):
     NativeLink on its config through a pipe, its output scrubbed into the log, the state written once it is healthy,
-    then the desk's workers in the worker image `IMAGE` (`DeskWorkers`); it stops NativeLink and the workers under the
-    idle rule, on SIGTERM, and exits when NativeLink does."""
-    from fsla_devtools.locks import host
-
+    then the desk's workers in the worker image `IMAGE` (`DeskWorkers`); it stops NativeLink and the workers on SIGTERM,
+    and exits when NativeLink does -- never for idleness (THE ROUTER STAYS UP)."""
     folder = unfilled.parent
     (folder / "refused").unlink(missing_ok=True)
     routing = settings()
@@ -1732,19 +1706,13 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
     tmp = folder / f".state.{os.getpid()}"
     tmp.write_text(json.dumps(state))
     os.replace(tmp, folder / "state.json")
-    #: the rule is read at least four times over its span, never more often than five times a second
-    poll = min(POLL_SECS, max((config.machine("host.server_idle_secs") or BAZEL_IDLE_SECS) / 4, 0.2))
-    while True:
-        time.sleep(poll)
-        if proc.poll() is not None:
-            stop()
-            return 1
-        if idle():
-            with host.file_lock(LOCK, label="router idle stop"):
-                if idle():
-                    print(f"router: idle; stopping NativeLink (pid {proc.pid})", flush=True)
-                    stop()
-                    return 0
+    #: polled, never a blocking wait: SIGTERM's handler waits on NativeLink itself, which a wait it interrupted would
+    #: hold the lock of
+    while proc.poll() is None:
+        time.sleep(1)
+    print(f"router: NativeLink (pid {proc.pid}) exited {proc.returncode}", flush=True)
+    stop()
+    return 1
 
 
 def main(argv: list[str]) -> int:

@@ -67,7 +67,7 @@ def _docrefs_test_impl(ctx):
         if len(found) != 1:
             fail("%s: python names %d files, not one interpreter" % (ctx.label, len(found)))
         python = found[0]
-    flags = ["--lock", ctx.attr.lock, "--label", "//%s:%s" % (ctx.label.package, ctx.label.name)]
+    flags = ["--label", "//%s:%s" % (ctx.label.package, ctx.label.name)]
     for name, directory in ctx.attr.packages.items():
         flags += ["--package", "%s=%s" % (name, directory)]
     for docs, sources in ctx.attr.mirrors.items():
@@ -93,7 +93,6 @@ _docrefs_test = rule(
     implementation = _docrefs_test_impl,
     test = True,
     attrs = {
-        "lock": attr.string(mandatory = True, doc = "the lock's path in the checkout"),
         "packages": attr.string_dict(doc = "the package roots a dotted name in code font resolves under: each name -> " +
                                            "the directory it imports from (\"\" for the root)"),
         "mirrors": attr.string_dict(doc = "the mirror rules, in order: a doc under the key's prefix mirrors the source " +
@@ -113,7 +112,7 @@ _docrefs_test = rule(
 
 def docrefs_test(name, **kwargs):
     """THE DOC REFERENCES of a repository (`fsla_devtools.docrefs`): every citation its docs make of its tree pinned to
-    the content it was read against, in the lock it names. A check of the checkout -- its tracked files and their
+    the content it was read against, in each doc's lock beside it (`<doc>.refs`). A check of the checkout -- its tracked files and their
     history -- so it runs there, outside the sandbox, never cached; `bazel run` of it takes the tool's commands."""
     _docrefs_test(name = name, tags = ["external", "local"], **kwargs)
 

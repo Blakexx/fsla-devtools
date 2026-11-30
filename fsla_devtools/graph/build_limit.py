@@ -2,7 +2,8 @@
 
 **THE BUDGET** (`budget`) is sized from the machine: every CPU but `HEADROOM_CPUS`, and memory up to the machine's RAM
 less THE RESERVE (`host.build_reserve_gb`, null a quarter of it) before the kernel throttles (MemoryHigh) and
-`MAX_ABOVE_MB` more before it kills (MemoryMax), so what runs beside the builds -- the router, the host agent, the desk
+`MAX_ABOVE_MB` more before it kills (MemoryMax), and swap up to THE SWAP CAP (`host.build_swap_gb`, null a third of
+the machine's swap: MemorySwapMax), so what runs beside the builds -- the router, the host agent, the desk
 workers and the shells and agents driving the builds -- keeps the reserve (the 2026-11-30 OOM: a cargo build
 beside a dozen Bazel servers filled the machine and its swap, the router's start hung in its stores' metadata scan and
 every build failed for ~5 minutes). A cicc of a unit that parses torch's extension header peaks near 2.9 GB, and each
@@ -27,9 +28,10 @@ action hook names for a bare `cargo build`/`cargo test` for the NativeLink fork,
 THE ROUTER IS PROTECTED (`ROUTER_SLICE`, `in_router_slice`): under "machine" its supervisor -- and so NativeLink, the
 placer and the desk workers' relays -- runs in a scope of `fsla-router.slice`, whose MemoryLow (`ROUTER_LOW_MB`, on the
 slice, its scope and `fsla.slice` above them: the kernel here protects no level whose ancestors do not) keeps
-NativeLink's memory and its stores' metadata from a reclaim while other memory can go, so a start after an idle stop
-reads its files' metadata from memory, not the disk. The system's levels above the user manager (`ANCESTORS`) take
-the same MemoryLow by the owner's one-time step, without which a reclaim across the whole machine protects nothing.
+NativeLink's memory and its stores' metadata from a reclaim while other memory can go, so a start -- after a moved
+pin or a crash -- reads its files' metadata from memory, not the disk. The system's levels above the user manager
+(`ANCESTORS`) take the same MemoryLow by the owner's one-time step, without which a reclaim across the whole machine
+protects nothing.
 
 A server joins the slice when its workspace's front door starts it (`hold`): the client that starts it runs in a
 transient scope of the slice (`systemd-run --user --scope`, `SCOPE` a workspace), because a process in a login
@@ -71,6 +73,11 @@ HEADROOM_CPUS = 2
 HIGH = 0.75
 #: MemoryMax this far above MemoryHigh: the backstop, never reached by a load the throttle keeps up with
 MAX_ABOVE_MB = 1024
+#: THE SWAP CAP's share of the machine's swap where it names none (`host.build_swap_gb`): the router's MemoryLow holds
+#: only while a reclaim has swap to put the builds' pages in (the kernel breaks it rather than kill once swap is full,
+#: measured), so the builds never take all of it -- they are throttled at MemoryHigh, and only a build is killed, at
+#: MemoryMax with its swap full
+SWAP = 1 / 3
 #: THE ROUTER'S MemoryLow, measured (fsla_devtools.graph.limit_trial `start`, 2026-11-30): NativeLink on a store
 #: of 128,000 files (the desk's tiers hold ~132,000) holds 300 MB after its start -- its scan's dentries and inodes
 #: 175 MB, the directories' pages 47 MB, its own 70 MB -- and the live router's NativeLink is 261 MB resident, with the
@@ -93,16 +100,18 @@ class Budget:
     memory_mb: int  #: MemoryHigh and each server's `--local_resources=memory`
     max_mb: int  #: MemoryMax
     reserve_mb: int  #: what the builds leave (`host.build_reserve_gb`)
+    swap_mb: int  #: MemorySwapMax (`host.build_swap_gb`)
 
 
-def _total_mb(meminfo: Path) -> int:
+def _total_mb(meminfo: Path, key: str = "MemTotal") -> int:
     with meminfo.open() as f:
-        return int(next(line for line in f if line.startswith("MemTotal:")).split()[1]) // 1024
+        return next((int(line.split()[1]) // 1024 for line in f if line.startswith(f"{key}:")), 0)
 
 
 def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo")) -> Budget:
     """The machine's build budget: its CPUs less `HEADROOM_CPUS`; its memory less the reserve as MemoryHigh (`HIGH` of
-    it where the machine names no reserve), `MAX_ABOVE_MB` more as MemoryMax."""
+    it where the machine names no reserve), `MAX_ABOVE_MB` more as MemoryMax; the swap cap as MemorySwapMax (`SWAP` of
+    the machine's swap where it names none, never more than it has)."""
     total = _total_mb(meminfo)
     reserve = config.machine("host.build_reserve_gb")
     high = int(total * HIGH) if reserve is None else total - int(reserve * 1024)
@@ -110,7 +119,14 @@ def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo")) ->
         raise SystemExit(f"{config.directory() / 'host.json'}: build_reserve_gb {reserve} leaves the builds {high} MB "
                          f"of this machine's {total} MB")
     return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=high,
-                  max_mb=min(total, high + MAX_ABOVE_MB), reserve_mb=total - high)
+                  max_mb=min(total, high + MAX_ABOVE_MB), reserve_mb=total - high, swap_mb=swap_cap(meminfo))
+
+
+def swap_cap(meminfo: Path = Path("/proc/meminfo")) -> int:
+    """The builds' swap in MB: `host.build_swap_gb`, or `SWAP` of the machine's swap; never more than it has."""
+    have = _total_mb(meminfo, "SwapTotal")
+    stated = config.machine("host.build_swap_gb")
+    return min(have, int(have * SWAP) if stated is None else int(stated * 1024))
 
 
 def mode() -> str:
@@ -133,6 +149,7 @@ def slice_unit(b: Budget) -> str:
     return (f"# written by fsla_devtools.graph.build_limit (bazel run //:dev_slice), sized from this machine; rewritten "
             f"when it changes\n[Unit]\nDescription=The FSLA builds: every Bazel server of the machine's checkouts\n\n"
             f"[Slice]\nMemoryAccounting=yes\nCPUAccounting=yes\nMemoryHigh={b.memory_mb}M\nMemoryMax={b.max_mb}M\n"
+            f"MemorySwapMax={b.swap_mb}M\n"
             f"CPUQuota={b.cpus * 100}%\n")
 
 
@@ -278,6 +295,11 @@ def manager_up() -> bool:
         return False
 
 
+def checks_text() -> str:
+    """The machine check's rows as a refusal shows them, one a line, each red one with its fix."""
+    return "\n".join(f"  {'ok ' if ok else 'RED'}  {what}" + ("" if ok else f"  -- {fix}") for ok, what, fix in checks())
+
+
 def hold(workspace: Path, head: list[str], command: str | None) -> None:
     """The workspace's server in its place before a command runs: under "server", no other server busy; under
     "machine", the server running in its scope of the slice -- started there through `systemd-run`, or restarted into
@@ -295,8 +317,7 @@ def hold(workspace: Path, head: list[str], command: str | None) -> None:
         if mine and all(s.cgroup == want for s in mine):
             return
         if not manager_up():
-            rows = "\n".join(f"  {'ok ' if ok else 'RED'}  {what}" + ("" if ok else f"  -- {fix}")
-                             for ok, what, fix in checks())
+            rows = checks_text()
             raise SystemExit(f"front door: refused -- host.build_limit is \"machine\" and systemd's user manager does "
                              f"not answer, so no server can start in {SLICE}:\n{rows}")
         for s in mine:
@@ -327,8 +348,7 @@ def in_router_slice(cmd: list[str]) -> list[str]:
     if mode() != "machine":
         return cmd
     if not manager_up():
-        rows = "\n".join(f"  {'ok ' if ok else 'RED'}  {what}" + ("" if ok else f"  -- {fix}")
-                         for ok, what, fix in checks())
+        rows = checks_text()
         raise SystemExit(f"router: refused -- host.build_limit is \"machine\" and systemd's user manager does not "
                          f"answer, so the router cannot start in {ROUTER_SLICE}:\n{rows}")
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={ROUTER_SLICE}",
@@ -365,7 +385,8 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
     b = b or budget()
     which = mode()
     rows = [(True, f"build limit \"{which}\": each server --local_resources cpu={b.cpus} memory={b.memory_mb}M"
-             + (f", every server in {SLICE} (MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, CPUQuota "
+             + (f", every server in {SLICE} (MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, MemorySwapMax "
+                f"{b.swap_mb}M, CPUQuota "
                 f"{b.cpus * 100}%)" if which == "machine" else ", one server building at a time")
              + f"; the reserve beside the builds {b.reserve_mb}M (host.build_reserve_gb)", "")]
     if which == "server":
@@ -397,6 +418,7 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
                      "bazel run //:dev_slice"))
     group = sys_cgroup / slice_cgroup().lstrip("/")
     limits = {"memory.high": str(b.memory_mb * 1024 * 1024), "memory.max": str(b.max_mb * 1024 * 1024),
+              "memory.swap.max": str(b.swap_mb * 1024 * 1024),
               "cpu.max": f"{b.cpus * 100000} 100000"}
     held = {name: _read(group / name) for name in limits}
     rows.append((held == limits, f"{SLICE} holds its limits ({group}: "
@@ -424,7 +446,7 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
         if group_of is not None:
             inside = group_of.startswith(slice_cgroup(name=ROUTER_SLICE) + "/")
             rows.append((inside, f"the router's supervisor (pid {pid}) runs in {ROUTER_SLICE}: {group_of or 'no cgroup'}",
-                         "its next start runs it there (`bazel --router stop`, then any command; or its idle stop)"))
+                         "its next start runs it there (`bazel --router stop`, then any command; or a moved pin)"))
     for s in servers(proc):
         inside = s.cgroup == server_cgroup(s.workspace)
         rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs "
@@ -446,7 +468,8 @@ def install(b: Budget | None = None) -> int:
         if not path.is_file() or path.read_text() != text:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-            print(f"wrote {path}: " + (f"MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, CPUQuota {b.cpus * 100}%"
+            print(f"wrote {path}: " + (f"MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, MemorySwapMax {b.swap_mb}M, "
+                                       f"CPUQuota {b.cpus * 100}%"
                                        if name == SLICE else f"MemoryLow {ROUTER_LOW_MB}M"))
     if not manager_up():
         print(f"systemd's user manager does not answer: {SLICE} starts when this runs again after systemd does "

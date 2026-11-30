@@ -73,7 +73,11 @@ file or directory, checked only to exist. A target is hashed normalized -- Pytho
 docstrings dropped, the rest with comments dropped and whitespace collapsed -- so a reformat or a comment edit moves
 no pin.
 
-The lock holds one pin per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read it.
+Each doc's lock is the file beside it, `<doc>.refs` (the doc's name and `.refs`): a header line naming the interpreter, then
+one pin per line, sorted, one per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read
+it. The digest is of the target found by its anchor (a name or a heading), never by line numbers. A lock per doc and a pin
+per line mean two branches that accept different docs, or different references of one doc, merge without a conflict; a
+changed target still fails until its doc is re-accepted.
 The gate fails on any reference not clean: one the lock does not hold, one whose target changed or vanished (PENDING),
 one never read, one that resolves to nothing, and a pin no doc makes any more. Each line names the citing doc:line and
 the target, and the run ends with the one command that re-pins once the sentence has been read against the target. The
@@ -98,7 +102,6 @@ A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attribu
 
 | Attribute | What it is |
 |---|---|
-| `lock` | the lock's path in the checkout |
 | `packages` | the package roots a dotted name resolves under, each to the directory it imports from (`""` for the root) |
 | `mirrors` | MIRROR RULES, in order: a doc under the key's prefix describes the source at the value's prefix and the doc's stem (`docs/internals/` -> `csrc/src/`: `docs/internals/a/b.md` mirrors `csrc/src/a/b.cu`), and on it a bare name in code font cites that source's primitive |
 | `complete` | the mirror rules (their doc prefixes) that are exhaustive: every C++ source under their sources has a page, and their pages name only identifiers the tree carries |
@@ -109,7 +112,7 @@ A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attribu
 | `anchor` | the workspace's `MODULE.bazel` |
 
 The test runs in the checkout, outside the sandbox and never cached: its input is the tracked tree and its history.
-This repository's own (`//:docrefs`, in the gate) pins this README's citations in `references.lock.json`.
+This repository's own (`//:docrefs`, in the gate) pins this README's citations in `README.md.refs`.
 
 ## <a id="timing"></a>The timing system
 
@@ -758,7 +761,9 @@ detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at
 (`host.build_reserve_gb`: what runs beside the builds -- the router, the host agent, the desk workers and the actions
 they run, the shells and agents driving the builds; null a quarter of the memory) and MemoryMax a GiB above it, the
 backstop (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel servers filled the desk's memory
-and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes).
+and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes). Their swap is capped too
+(`host.build_swap_gb`, MemorySwapMax; null a third of the machine's swap), so the builds never fill it: past
+MemoryHigh they are throttled, and only a build is killed, past MemoryMax with its swap full -- never the router.
 
 - **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
   told the budget (`--local_resources` cpu, memory, and `gpu` = `host.gpu_shared_slots`), and nothing is set up. A
@@ -782,12 +787,13 @@ and swap, the router's start hung in its stores' metadata scan and every build f
   **The router is protected**: its supervisor -- NativeLink, the placer and the desk workers' relays with it -- starts
   in a scope of `fsla-router.slice`, which with its scope and `fsla.slice` above holds the router's MemoryLow
   (`ROUTER_LOW_MB`, 1 GiB: NativeLink's resident set and its scan's dentries and inodes, measured), so a reclaim takes
-  the builds' memory first and a start after an idle stop reads its files' metadata from memory. Measured on a spare
+  the builds' memory first and a start (after a moved pin or a crash) reads its files' metadata from memory. Measured on a spare
   port (`python3 -m fsla_devtools.graph.limit_trial start`): under a load that filled a 2.5 GB parent standing for the
   machine, the router's scan metadata (175 MB at 128,000 files) went to 7-43 MB unprotected; with MemoryLow alone it
   stayed while the load could swap and went once the swap was full (the start 17.3 s against 1.6 s warm: the kernel
   breaks a MemoryLow rather than kill); with the builds held below the reserve it stayed in both (the start 1.65-1.9
-  s). The cap is the protection, MemoryLow the second line.
+  s). The cap is the protection, MemoryLow the second line, and the builds' swap cap keeps the swap MemoryLow
+  needs.
 
 Every compile declares what it takes (a repository's `resource_set`), and a device test takes the server's `gpu`
 resource (`resources:gpu:1`, `pytest_tier` and `device_lane`); the GPU lock holds the machine's device.
@@ -908,7 +914,7 @@ Null `host.downloads_max_age_days` trims nothing.
 `host.disk_cache_max_gb` (15 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
 idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
-28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (1200, `startup --max_idle_secs`; null leaves Bazel's three hours).
+28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (600, `startup --max_idle_secs`; null leaves Bazel's three hours).
 
 **The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
 (`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's
@@ -981,9 +987,10 @@ under `host.tools_dir` by
   `host.remote_upload` says only where the desk writes BuildBuddy's cache ([the reach table](#the-reach-table)): a
   local result otherwise lands on this machine's tiers alone; the GPU platforms (`host.gpu_platforms`) are registered
   under its executor;
-- **stops it** under the idle rule: once `host.server_idle_secs` (Bazel's three hours when null) passed since a
-  command last used it and no Bazel server on the machine is alive, so it outlives the last server it served by a
-  poll. `bazel --router status|start|stop` reads (the machine check's rows), starts or stops it by hand.
+- **keeps it up** (Blake, 2026-11-30: the router stays up): no idle stop -- a command's first need starts it, a config
+  that changed (a moved pin) restarts it, and otherwise it runs until `bazel --router stop` or NativeLink's own exit,
+  so no build waits on a start's metadata scan but the first. `bazel --router status|start|stop` reads (the machine
+  check's rows), starts or stops it by hand.
 
 `host.router` is `{"cache": [...], "desk": {...}, "executors": [...], "port": 50051, "copy_mb_s": {...}}`
 (`router.invalid` refuses any other shape):

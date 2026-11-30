@@ -8,8 +8,8 @@ platform served by other schedulers are refused; the machine rc
 points Bazel at it and hands it no key (no rc, no helper); the check reads a key file's existence
 and mode, never its bytes; and the lifecycle -- a fake NativeLink of the pinned release's name, so no test downloads --
 starts one router, reuses it, restarts it on a changed config, fills its keys through a pipe (none on its command line,
-in its environment or its log) and stops it, by hand and under the idle rule; a start whose port another router holds
-fails naming the holder, never reports that one up. Every key here is a dummy."""
+in its environment or its log), stays up with no use and no Bazel server, and stops by hand; a start whose port
+another router holds fails naming the holder, never reports that one up. Every key here is a dummy."""
 from __future__ import annotations
 
 import io
@@ -665,8 +665,8 @@ class Lifecycle(Machine):
         with redirect_stderr(io.StringIO()):
             router.ensure()
 
-    def configure(self, idle: int = 1200, **over):
-        self.host(remote="router", router=self.routed(port=self.port, **over), server_idle_secs=idle)
+    def configure(self, **over):
+        self.host(remote="router", router=self.routed(port=self.port, **over), server_idle_secs=1)
 
     def test_a_start_whose_port_another_router_holds_fails_naming_its_holder(self):
         #: another router answers /status on the port: this start's NativeLink cannot bind it, and the start must not
@@ -752,29 +752,15 @@ class Lifecycle(Machine):
         self.assertFalse(router._alive(pid))
         self.assertFalse(router.healthy(self.port))
 
-    def test_the_router_stops_itself_once_idle_with_no_bazel_server(self):
-        self.configure(idle=1)
+    def test_the_router_stays_up_with_no_use_and_no_bazel_server(self):
+        #: no idle stop (Blake, 2026-11-30): the servers' own idle span is a second here, and the router outlives it
+        self.configure()
         self.start()
         pid = router._state()["nativelink"]
-        for _ in range(100):
-            if not router._alive(pid):
-                break
-            time.sleep(0.1)
-        self.assertFalse(router._alive(pid))
-        self.assertIsNone(router._state())
-
-    def test_a_live_bazel_server_keeps_it_running(self):
-        base = self.root / "outputs" / "base" / "server"
-        base.mkdir(parents=True)
-        (base / "server.pid.txt").write_text(str(os.getpid()))
-        self.configure(idle=1)
-        router.touch()
-        os.utime(router.state_dir() / "used", (0, 0))
-        self.assertFalse(router.idle())
-        (base / "server.pid.txt").unlink()
-        router.touch()
-        self.assertFalse(router.idle())
-        self.assertTrue(router.idle(time.time() + 5))
+        time.sleep(3)
+        self.assertTrue(router._alive(pid))
+        self.assertEqual(router._state()["nativelink"], pid)
+        self.assertFalse(hasattr(router, "idle"))
 
     def test_a_router_with_a_provider_starts_on_its_generated_config(self):
         #: the provider's credentials (/n) are absent: a start needs none of them
