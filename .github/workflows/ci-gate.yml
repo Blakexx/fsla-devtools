@@ -1,12 +1,9 @@
-# fsla-devtools' own CI gate: the caller of its reusable gate (gate.yml in this checkout, so a pull request's gate
-# workflow is its own tree's; the actions it runs are the ones gate.yml pins by commit, so a PR that changes an action
-# raises those pins to have it gated), on a pull request, in the merge group and on a push to master. GitHub names the
-# check `gate / gate`.
+# fsla-devtools' own CI gate: the caller of its reusable gate (gate.yml in this checkout, at the pushed commit; the
+# actions it runs are the ones gate.yml pins by commit), on each push to master: the check after each landing. GitHub
+# names the check `gate / gate`.
 name: ci-gate
 
 on:
-  pull_request:
-  merge_group:
   push:
     branches: [master]
   workflow_dispatch:
@@ -14,10 +11,10 @@ on:
 permissions:
   contents: read
 
-# ONE RUN A PULL REQUEST: a burst of pushes costs one run, the newest; a default branch's runs each finish
+# a default branch's runs each finish
 concurrency:
   group: ci-gate-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   gate:

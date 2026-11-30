@@ -1,12 +1,11 @@
 """THE MACHINE'S SERVICES START FROM ONE PIN (Blake, 2026-11-30: "machine services are started on demand"; one devtools
-pin a machine): the router, the merge queue and the host agent each start on demand by what needs them, and each from
+pin a machine): the router and the host agent each start on demand by what needs them, and each from
 the machine config's pinned fsla-devtools commit, `host.router.devtools` -- its checkout under the build cache
 (`devtools/<commit>`, fetched once and read-only by the front door stub's own `checkout`), never a worktree and never
 the code of whichever checkout asked. `checkout` is the one resolver of it (the router's owner, `router.owner_checkout`,
 is this checkout). Moving the machine's services to newer code is one machine config edit, which each takes up as
 follows: the router at the next command (a front door's `ensure`: the pin is part of its restart digest, so it
-restarts); the merge queue between landings (`stale`: a queue on other code exits once no lane is busy, never mid-push,
-and starts the pin's); the host agent at its next start -- one already running from other code serves until its idle exit
+restarts); the host agent at its next start -- one already running from other code serves until its idle exit
 (`host.agent_idle_secs`) or its retirement (`bazel --agent stop`), since an agent is replaced only where it lacks what a
 client needs. Unset (a test's or a
 scratch dev config), a service runs the code that starts it.
@@ -31,12 +30,6 @@ def cached(commit: str) -> Path:
     from fsla_devtools import config
 
     return Path(config.machine("host.build_cache")) / "devtools" / commit
-
-
-def stale() -> bool:
-    """Whether a pin is set and this process's code is not its checkout."""
-    commit = pinned()
-    return bool(commit) and cached(commit).resolve() != ROOT
 
 
 def checkout(commit: str | None = None) -> Path | None:

@@ -1,7 +1,6 @@
 {"python": "3.11"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"}
 {"pinned_at": "2aecf0db7f63", "reviewed": true, "sha256": "", "target": ".github/workflows/gate.yml"}
-{"pinned_at": "2aecf0db7f63", "reviewed": true, "sha256": "", "target": ".github/workflows/review.yml"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "d4db01dad4a4c161", "target": "README.md#bazel-run"}
 {"pinned_at": "cbd3771d1a9d", "reviewed": true, "sha256": "99d78c70737e2137", "target": "README.md#bundles"}
 {"pinned_at": "02189ab5ac5f", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "README.md#device-actions"}
@@ -10,7 +9,7 @@
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "c0b065a0309ab7e5", "target": "README.md#instruments"}
 {"pinned_at": "18d2ee76433e", "reviewed": true, "sha256": "6d563ab8d8e91156", "target": "README.md#placement"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "d1afde4e6e138555", "target": "README.md#remote"}
-{"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "2d5690313ffc6138", "target": "README.md#tests-and-the-gate"}
+{"pinned_at": "235da428555c", "reviewed": true, "sha256": "e31448aee4adc996", "target": "README.md#tests-and-the-gate"}
 {"pinned_at": "6038cdea3b40", "reviewed": true, "sha256": "a07a654fa53f6b67", "target": "README.md#the-bootstrap"}
 {"pinned_at": "5999ebdc6d22", "reviewed": true, "sha256": "efc63687ee295973", "target": "README.md#the-builds-limit"}
 {"pinned_at": "860c07485a84", "reviewed": true, "sha256": "0bf48f5ba69df4a9", "target": "README.md#the-declarations-and-the-tripwire"}
@@ -20,7 +19,7 @@
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "acd0148edd6f1ede", "target": "README.md#the-diff"}
 {"pinned_at": "b409e346f710", "reviewed": true, "sha256": "e63b4e30a6a93386", "target": "README.md#the-doc-references"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "d2e80f7299651935", "target": "README.md#the-hermetic-check"}
-{"pinned_at": "142e0f0b085f", "reviewed": true, "sha256": "d6792a01ae7f0701", "target": "README.md#the-host-agent"}
+{"pinned_at": "235da428555c", "reviewed": true, "sha256": "cafa5971afed06f6", "target": "README.md#the-host-agent"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "d9c6eaed681ca3bd", "target": "README.md#the-local-sandbox"}
 {"pinned_at": "b409e346f710", "reviewed": true, "sha256": "09c5639065aa6433", "target": "README.md#the-machines-disk"}
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "f6f88dc267589f8d", "target": "README.md#the-one-worker"}
@@ -85,9 +84,6 @@
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/locks/__init__.py"}
 {"pinned_at": "7eee47af8ad6", "reviewed": true, "sha256": "", "target": "fsla_devtools/locks/clock.py"}
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "6db6c0e5b7d614c8", "target": "fsla_devtools/locks/clock.py::locked"}
-{"pinned_at": "5853aa72ffe9", "reviewed": true, "sha256": "", "target": "fsla_devtools/merge_queue/__init__.py"}
-{"pinned_at": "e910c66b2afc", "reviewed": true, "sha256": "", "target": "fsla_devtools/merge_queue/github.py"}
-{"pinned_at": "36fca9396443", "reviewed": true, "sha256": "", "target": "fsla_devtools/merge_queue/review.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/mirror.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "ffd48e0a6883867e", "target": "fsla_devtools/mirror.py::scan"}
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "c010d544372a251f", "target": "fsla_devtools/needs.py::unmet"}

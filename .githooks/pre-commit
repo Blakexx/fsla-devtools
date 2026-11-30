@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fsla-devtools' commit check, in the tree: `core.hooksPath` points a checkout here (per worktree). It runs the content
 # tripwire over the staged diff (fsla_devtools.tripwire) and nothing more: commits are free, and the gate -- the whole
-# graph less what needs a device -- is the merge queue's, on each landing's rebased range (fsla_devtools.merge_queue).
+# graph less what needs a device, `bazel test --config=gate //...` -- runs before each landing and in CI after it.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 #: a refusal names the line and the check

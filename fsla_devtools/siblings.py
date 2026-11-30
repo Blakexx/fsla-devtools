@@ -1,7 +1,6 @@
 """THE PINNED SIBLINGS: every fsla-org repository a MODULE.bazel pins, at exactly the pinned commit, read-only, in one
 known directory (`<dir>/<repo>@<commit>`, and `<dir>/pins.json`, {repo: [commit, ...]}). The composite action
-`.github/actions/pinned-siblings` runs this file by path on a fresh runner, so the CI gate builds from the pinned commits
-and the automated review's Read/Grep/Glob reach the code a pull request depends on.
+`.github/actions/pinned-siblings` runs this file by path on a fresh runner, so the CI gate builds from the pinned commits.
 
 A pin is a `git_override` or `environment.bundle` that names a `remote` and a `commit`, or an archive URL of a
 repository's commit (`.../archive/<commit>.tar.gz`). A pin's owner is `fsla-org` or `Blakexx` (both

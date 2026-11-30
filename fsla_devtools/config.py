@@ -113,8 +113,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                                 "downloads (`--repository_cache`, its `content_addressable/`); null: `build_cache`'s "
                                 "`bazel/repository`. The extracted repositories (`contents/`) stay in "
                                 "`build_cache`'s `bazel/repository/contents` either way"),
-        #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30): ten minutes for every checkout's server (the merge queue's lanes
-        #: name 300 s of their own)
+        #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30): ten minutes for every checkout's server (a command may name its
+        #: own)
         "server_idle_secs": Key("int?", 600, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
                                 "machine's rc (Bazel's own default is three hours, each idle server holding gigabytes); "
                                 "null: Bazel's default"),
