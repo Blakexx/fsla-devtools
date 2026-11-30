@@ -150,7 +150,7 @@ git_override(
         git(hooked, "init", "-q")
         env = {"GIT_DIR": str(hooked / ".git"), "GIT_INDEX_FILE": str(hooked / ".git" / "index"),
                "GIT_WORK_TREE": str(hooked)}
-        self.assertEqual(self.ran(self.run_stub("--commit-gate", env=env))[0], "A")
+        self.assertEqual(self.ran(self.run_stub("build", env=env))[0], "A")
         self.assertEqual(subprocess.run(["git", "-C", str(hooked), "rev-parse", "-q", "--verify", "HEAD"],
                                         capture_output=True).returncode, 1)
 

@@ -5,7 +5,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 
 | Module | What it is |
 |---|---|
-| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`), their check and the private-shaped content the tripwire refuses, run by each repository's commit gate |
+| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`), their check and the private-shaped content the tripwire refuses, run by each repository's commit and push hooks |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |
 | `fsla_devtools.cells` | the central cell registry: every input an FSLA measurement or test runs on (carry, layer, producer, QKV), its draw, its seed and the regime it proves, named once; bases and the cells derived from them; each cell's DESCRIPTION (its record and the digest of the code that draws it), a Bazel target (`@<cells>//:<cell>`), and its fields (`@<cells>//:cells.bzl`) |
@@ -212,7 +212,7 @@ commit, or swept), so today's one-command run stays and a reference is built on 
 now (its HEAD and diff: a stale pointer is never silent), and when the cache lost the manifest it names or a file of it,
 and copies the bundle in; for a checkout it watches the checkout's tracked files, index and HEAD, so an edit reads
 again -- each listed by the read's git, run without the variables that name a repository (`git rev-parse
---local-env-vars`), so a commit gate inside another repository's hook reads the checkout as itself. It starts no Bazel. The repository holds `:tree`, `:packages` and `requirements.lock`, and its exported entries
+--local-env-vars`), so a build inside another repository's hook reads the checkout as itself. It starts no Bazel. The repository holds `:tree`, `:packages` and `requirements.lock`, and its exported entries
 run on the environment the tag's `environment` names, composed in this workspace from the bundle's lock (a `pip.parse`
 hub over `@<bundle>//:requirements.lock`, at the bundle's own torch index) and packages (`packages =
 ["@<bundle>//:packages"]`, `devtools = False`): the same wheels, stored once in the shared repository cache, with the
@@ -626,8 +626,8 @@ build, test or run is refused under the free-space floor, `bazel --worktree ...`
 first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
 and every command that reads repositories builds the bundles it needs first ([above](#bundles)). On a machine with a
 device it starts the host agent where none answers and holds a connection to it for the command
-([the host agent](#the-host-agent)); `bazel --agent status|start|stop|rule` is the agent's tool. `bazel --commit-gate`
-is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([below](#the-bootstrap)).
+([the host agent](#the-host-agent)); `bazel --agent status|start|stop|rule` is the agent's tool. `python3 bazel/bazel
+--bootstrap` is the bootstrap ([below](#the-bootstrap)).
 
 **The environment extension** (`bazel/extensions.bzl`). Its tags make the repositories a graph runs on:
 
@@ -637,7 +637,7 @@ is the commit gate below, and `python3 bazel/bazel --bootstrap` the bootstrap ([
 | `pinned` | a release pinned by URL and digest (uv, mold, clang-tidy, Nsight Compute, Nsight Systems), an archive a .tar.gz or a .tar.xz |
 | `cuda_toolkit` | a CUDA toolkit from NVIDIA's redistributables, pinned by their manifest's digest (which carries each component's) |
 | `host_gpu` | the machine's devices' identity (a device test, a device session, a device instrument and a device diff are keyed on their platform instead: [GPU routing](#gpu-routing)), written from the dev config's `host.devices` (`fsla_devtools.graph.devices`; the front door's `--repo_env=FSLA_HOST_DEVICES`), never detected -- the machine check holds the config to what nvidia-smi names |
-| `tree` | the checkout's tracked files (`git ls-files`; the commit's index under the commit gate) |
+| `tree` | the checkout's tracked files (`git ls-files`; the commit's index under a commit hook) |
 | `data` | the data repository at one commit (`remote`, `commit`, the `sha256` of the commit's archive): its `records/`, as `:records`, each file by its path, and `:root` (its BUILD file, which names the root) (`bazel/data.BUILD`), nothing of its own graph -- what a workspace's citations and readers take, fixed content at the pin |
 | `cells` | every central cell's description as a target (`@<name>//:<cell>`, a `cell`) and every cell's fields (`@<name>//:cells.bzl`'s `CELLS`), generated from this module's registry on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`) |
 | `bundle` | another workspace's timing entries, clock readers and diff sides, built there by its own pins through the front door (`bazel --bundle`) and read from the bundle cache by the workspace's pointer (`@<name>//:<target>`, `exported_entry`; `@<name>//:exports.bzl`'s `ENTRIES`; `:packages` and `requirements.lock`, which `environment` composes): a commit (`commit`, `remote`) or a local checkout (`worktree_env`), read on `python`, a standard-library interpreter (rules_python's `@python_3_14_host//:python`), [above](#bundles) |
@@ -1626,8 +1626,8 @@ The gate is ruff, its blank-line family, the tests, the declaration check, the B
 references, on the graph's own environment. `bazel test //...` also builds the measurement rules' own targets
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, its null gate and a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
-The commit gate (`.githooks/pre-commit` -> `bazel/bazel --commit-gate`, every FSLA repository's hook) runs `//:gate` on
-the commit as git will write it: the changes not staged set aside, the tree the commit's index.
+The merge queue (`fsla_devtools.merge_queue`) runs `//:gate` on each landing, rebased onto master; the commit hook
+(`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
 
 ## Publishing
 

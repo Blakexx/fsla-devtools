@@ -70,7 +70,7 @@ def command(name: str, worktree: bool) -> str:
 # ---- the source's state ---------------------------------------------------------------------------------------------
 
 def _git(checkout: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
-    """git in `checkout` and never in the repository a git hook's environment names: a commit gate runs the bundles'
+    """git in `checkout` and never in the repository a git hook's environment names: a commit hook's build runs the bundles'
     reads inside another repository's hook, whose GIT_DIR and GIT_INDEX_FILE would make every command here that
     repository's (the variables git itself lists as a repository's, `git rev-parse --local-env-vars`)."""
     local = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
@@ -110,7 +110,7 @@ def check_out(root: Path, commit: str, remote: str) -> Path:
 # ---- the build ------------------------------------------------------------------------------------------------------
 
 #: THE OUTER REPOSITORY'S GIT ENVIRONMENT (`git rev-parse --local-env-vars`): what a git command run by the outer one -- a
-#: commit hook -- carries naming ITS repository; a build in another checkout drops it. The commit gate's GIT_INDEX_FILE,
+#: commit hook -- carries naming ITS repository; a build in another checkout drops it. A commit hook's GIT_INDEX_FILE,
 #: inherited by a bundle's build, had the tree's listing read the outer workspace's index in the bundle's checkout
 #: (T155, 2026-11-29: a reference bundle of fsla listed the bench's bazel/private files as //bazel's, every label invalid)
 GIT_LOCAL = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",

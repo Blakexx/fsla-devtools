@@ -1,7 +1,7 @@
 """fsla_devtools: the development tools every FSLA repository shares, standard library only.
 
 - `fsla_devtools.mirror`: the declarations (every tracked path declared ships or private) and the private-shaped content
-  the tripwire refuses, run by each repository's commit gate; `fsla_devtools.tripwire` runs the checks at commit and push.
+  the tripwire refuses, run by each repository's hooks; `fsla_devtools.tripwire` runs the checks at commit and push.
 - `fsla_devtools.cells`: the central cell registry -- every input (carry, layer, producer, QKV) in one form, with its
   draw, seed and regime proof, named once for every package by its own fields -- with bases, derived cells, and each
   cell's description and fields, which a Bazel target takes a cell as.

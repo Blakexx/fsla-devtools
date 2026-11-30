@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# fsla-devtools' commit gate, in the tree: `core.hooksPath` points a checkout here (per worktree). It runs
-# `bazel test //:gate` on the commit as git will write it (`fsla_devtools.graph.front_door`'s `commit_gate`, every FSLA
-# repository's), through this workspace's front door.
+# fsla-devtools' commit check, in the tree: `core.hooksPath` points a checkout here (per worktree). It runs the content
+# tripwire over the staged diff (fsla_devtools.tripwire) and nothing more: commits are free, and `bazel test //:gate` is
+# the merge queue's, on each landing's rebased range (fsla_devtools.merge_queue).
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
-#: the content checks over the staged diff first (fsla_devtools.tripwire): a refusal names the line and the check
-PYTHONPATH="$root" python3 -m fsla_devtools.tripwire --staged
-exec "$root/bazel/bazel" --commit-gate
+#: a refusal names the line and the check
+PYTHONPATH="$root" exec python3 -m fsla_devtools.tripwire --staged
