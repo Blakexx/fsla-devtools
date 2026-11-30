@@ -32,11 +32,14 @@ the PR.
 Each verdict -- landed with its range, or rejected with its reasons and the log -- is a "[merge queue]" comment on its PR
 (closed, and the queue's branch deleted, on landing; left open for the fix on a rejection), the submission's record in the
 queue's directory (`state_dir`), one line of the queue's log (`log.jsonl`), and the queue's state as JSON
-(`status.json`: the current submission, the waiting ones, the recent verdicts), which the agent reads (`status`,
-`reasons`, `submit --wait`) and a console reads.
+(`status.json`: the submission each lane is on, the waiting ones, the recent verdicts, the red CI), which the agent
+reads (`status`, `reasons`, `submit --wait`) and a console reads.
 
 The queue is a process started on demand (`serve`, by the first `submit` that finds none), one a machine (its
-`daemon.lock`), that exits after `IDLE_SECS` with nothing waiting. Standard library only.
+`daemon.lock`), that exits after `IDLE_SECS` with nothing waiting. It runs the machine's pinned fsla-devtools
+(`fsla_devtools.services`: the machine config's one pin, a cached checkout, never a worktree): it starts from the pin's
+checkout, and a queue running other code than the pin's restarts into it between landings (no lane busy, so never
+mid-push). Standard library only.
 
     python3 -m fsla_devtools.merge_queue submit "the one-line summary" --task T173 [--wait]
     python3 -m fsla_devtools.merge_queue submit "the one-line summary" --pr 12 [--task T173] [--wait]
@@ -238,8 +241,8 @@ def records() -> list[dict]:
 
 
 def status() -> dict:
-    """The queue's state: whether it runs, the submission it is on (with its stage), the waiting ones in order, the
-    recent verdicts newest first."""
+    """The queue's state: whether it runs, the submissions its lanes are on (each with its stage), the waiting ones in
+    order, the recent verdicts newest first and the landings whose CI is red."""
     rows = records()
     done = sorted((r for r in rows if r["state"] in TERMINAL), key=lambda r: r.get("finished") or "", reverse=True)
     with _locked("daemon.lock", block=False) as free:
@@ -247,7 +250,7 @@ def status() -> dict:
     current = [r for r in rows if r["state"] == "running"]
     red = [{"id": r["id"], "repo": r["repo"], "task": r["task"], "pr": r.get("pr"), "landed": r["landed"], **r["ci"]}
            for r in done if (r.get("ci") or {}).get("state") == "red"]
-    return {"utc": _utc(), "serving": running, "current": current[0] if current else None, "running": current,
+    return {"utc": _utc(), "serving": running, "running": current,
             "waiting": [r for r in rows if r["state"] == "waiting"], "recent": done[:RECENT], "ci_red": red[:RECENT]}
 
 
@@ -647,14 +650,18 @@ def _epoch(utc: str) -> float:
     return calendar.timegm(time.strptime(utc, "%Y-%m-%dT%H:%M:%SZ"))
 
 
-def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) -> int:
+def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False, follow_pin: bool = False) -> int:
     """The queue: one a machine (`daemon.lock`), its lanes side by side -- each lane (`Settings.lane`) a thread landing
     its waiting submissions oldest first, one at a time, each once it is `ready` (a PR's reviews read every
     `APPROVAL_POLL_SECS`). A submission a dead queue left running is taken again from its start. It exits after `idle`
-    seconds with none waiting and no lane busy (or, `once`, when no lane is busy and none is ready)."""
+    seconds with none waiting and no lane busy (or, `once`, when no lane is busy and none is ready); `follow_pin`, it
+    exits once no lane is busy while its code is not the machine's pinned commit's, and starts the pin's queue."""
+    from fsla_devtools import services
+
     with _locked("daemon.lock", block=False) as mine:
         if not mine:
             return 0
+        restart = False
         for record in records():
             if record["state"] == "running":
                 record.update(state="waiting", stage=None)
@@ -669,6 +676,11 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                 for record in watching:
                     watch_ci(record)
             busy = {lane for lane, thread in lanes.items() if thread.is_alive()}
+            if follow_pin and not busy and services.stale():
+                print(f"merge queue: the machine's pinned fsla-devtools is {services.pinned()}, this queue's code is "
+                      f"{services.running() or services.ROOT}: restarting from the pin", file=sys.stderr, flush=True)
+                restart = True
+                break
             waiting = [r for r in records() if r["state"] == "waiting"]
             started = False
             for record in waiting:
@@ -694,17 +706,24 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                 publish()
                 return 0
             time.sleep(poll if not once else 0.05)
+        publish()
+    if restart:
+        ensure_serving()
+    return 0
 
 
 def ensure_serving() -> None:
-    """The queue started, detached, where none runs."""
+    """The queue started, detached, where none runs: from the machine's pinned fsla-devtools checkout
+    (`fsla_devtools.services.checkout`), else -- no pin -- from this code."""
+    from fsla_devtools import services
+
     with _locked("daemon.lock", block=False) as free:
         if not free:
             return
-    root = str(Path(__file__).resolve().parents[2])
+    root = str(services.checkout() or Path(__file__).resolve().parents[2])
     env = clean_env(PYTHONPATH=root, **{STATE_ENV: str(state_dir())})
     with open(state_dir() / "daemon.log", "a") as sink:
-        subprocess.Popen([sys.executable, "-m", "fsla_devtools.merge_queue", "serve"], cwd=root, env=env,
+        subprocess.Popen([sys.executable, "-m", "fsla_devtools.merge_queue", "serve", "--follow-pin"], cwd=root, env=env,
                          stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, start_new_session=True)
 
 
@@ -755,11 +774,13 @@ def main(argv: list[str] | None = None) -> int:
     sv = sub.add_parser("serve", help="the queue itself (started on demand by submit)")
     sv.add_argument("--idle", type=float, default=IDLE_SECS)
     sv.add_argument("--once", action="store_true")
+    sv.add_argument("--follow-pin", action="store_true",
+                    help="restart from the machine's pinned fsla-devtools between landings where this code is other")
     sub.add_parser("start", help="start the queue where none runs")
     args = ap.parse_args(argv)
 
     if args.verb == "serve":
-        return serve(idle=args.idle, once=args.once)
+        return serve(idle=args.idle, once=args.once, follow_pin=args.follow_pin)
     if args.verb == "start":
         ensure_serving()
         return 0

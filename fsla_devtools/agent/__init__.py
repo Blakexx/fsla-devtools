@@ -151,11 +151,20 @@ def serve_args() -> list[str]:
             *(f"--level={card}={mhz}" for card, mhz in sorted(levels.items()))]
 
 
+def server_file() -> Path:
+    """The agent's code a start runs: the machine's pinned fsla-devtools checkout's (`fsla_devtools.services`, one pin
+    for every machine service), else -- no pin -- this checkout's."""
+    from fsla_devtools import services
+
+    pinned = services.checkout()
+    return pinned / "fsla_devtools" / "agent" / "server.py" if pinned else SERVER
+
+
 def installed_current() -> bool | None:
-    """Whether the installed copy is this checkout's agent (None: none is installed)."""
+    """Whether the installed copy is the pinned agent (`server_file`; None: none is installed)."""
     if not INSTALLED.is_file():
         return None
-    return hashlib.sha256(INSTALLED.read_bytes()).digest() == hashlib.sha256(SERVER.read_bytes()).digest()
+    return hashlib.sha256(INSTALLED.read_bytes()).digest() == hashlib.sha256(server_file().read_bytes()).digest()
 
 
 def _log():
@@ -179,7 +188,7 @@ def _detached(argv: list[str]) -> None:
 
 def start() -> str:
     """The agent started: as root through the sudoers rule where it is installed and the config's directory is root's
-    (`server.DEFAULT_DIR`), else as the user from this checkout; how, returned."""
+    (`server.DEFAULT_DIR`), else as the user from the pinned code (`server_file`); how, returned."""
     where = directory()
     if INSTALLED.is_file() and str(where) == server.DEFAULT_DIR:
         if where.is_dir() and not where.is_symlink() and where.stat().st_uid == os.getuid() != 0:
@@ -195,7 +204,7 @@ def start() -> str:
         how = f"as the user: sudo refused {INSTALLED} ({done.stderr.strip()[-200:]})"
     else:
         how = "as the user" + ("" if INSTALLED.is_file() else f" (no {INSTALLED}: `bazel --agent rule`)")
-    _detached([sys.executable, "-I", str(SERVER), *serve_args(), "--dir", str(where)])
+    _detached([sys.executable, "-I", str(server_file()), *serve_args(), "--dir", str(where)])
     return how
 
 
@@ -297,9 +306,9 @@ def rule(user: str | None = None) -> str:
 
 def install_text(user: str | None = None) -> str:
     """What Blake runs once, as root: the agent's root-owned copy and the one sudoers rule naming it."""
-    return (f"# the host agent as root (README.md#the-host-agent): a root-owned copy of this checkout's agent, and one\n"
-            f"# sudoers rule naming that copy alone; run again after an agent change (`bazel --agent status` says so)\n"
-            f"sudo install -o root -g root -m 0755 {SERVER} {INSTALLED}\n"
+    return (f"# the host agent as root (README.md#the-host-agent): a root-owned copy of the machine's pinned agent, and\n"
+            f"# one sudoers rule naming that copy alone; run again after an agent change (`bazel --agent status` says so)\n"
+            f"sudo install -o root -g root -m 0755 {server_file()} {INSTALLED}\n"
             f"echo '{rule(user)}' | sudo tee {SUDOERS}.new >/dev/null\n"
             f"sudo chmod 0440 {SUDOERS}.new && sudo visudo -cf {SUDOERS}.new && sudo mv {SUDOERS}.new {SUDOERS}\n"
             f"bazel --agent stop   # the running agent, if unprivileged, retires; the next command starts it as root\n")

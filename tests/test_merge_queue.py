@@ -518,6 +518,23 @@ class Queue(unittest.TestCase):
         state = json.loads((self.root / "state" / "status.json").read_text())
         self.assertEqual([r["id"] for r in state["ci_red"]], [record["id"]])
 
+    def test_a_queue_on_other_code_than_the_pin_s_restarts_into_it_between_landings(self):
+        from fsla_devtools import services
+
+        self.assertIsNone(services.running(Path("/x/worktrees/t1")))
+        self.assertEqual(services.running(Path("/c/devtools/" + "a" * 40)), "a" * 40)
+        tree = self.agent("a")
+        self.commit(tree, "g.txt", "a\n", "waits for the new queue")
+        record = mq.submit(tree, "waits for the new queue", "T1")
+        started = []
+        with mock.patch.object(services, "pinned", lambda: "b" * 40), \
+                mock.patch.object(mq, "ensure_serving", lambda: started.append(1)):
+            self.assertEqual(mq.serve(poll=0.01, follow_pin=True), 0)
+        self.assertEqual(started, [1], "it started the pin's queue as it left")
+        self.assertEqual(mq.read(record["id"])["state"], "waiting", "nothing landed on the stale code")
+        with mock.patch.object(services, "pinned", lambda: None):
+            self.assertFalse(services.stale())
+
     def test_nothing_to_land_is_refused_at_submit(self):
         tree = self.agent("a")
         with self.assertRaises(SystemExit):

@@ -601,7 +601,7 @@ class RuleAndCheck(AgentCase):
     def test_the_sudoers_rule_names_the_installed_copy_alone_and_its_install_is_checked_by_visudo(self):
         self.assertEqual(agent.rule("blake"), f"blake ALL=(root) NOPASSWD: {agent.INSTALLED}")
         text = agent.install_text("blake")
-        self.assertIn(f"sudo install -o root -g root -m 0755 {agent.SERVER} {agent.INSTALLED}\n", text)
+        self.assertIn(f"sudo install -o root -g root -m 0755 {agent.server_file()} {agent.INSTALLED}\n", text)
         self.assertIn(f"sudo visudo -cf {agent.SUDOERS}.new", text)
         self.assertNotIn("nvidia-smi", text)
 
