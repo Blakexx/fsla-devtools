@@ -3,7 +3,7 @@ name: review
 # decoupled from the merge queue, through real pull requests"; "pull requests are Blake's own identity"; one reusable
 # workflow, each repository a short caller): each PR Blake's account opens from a branch of the calling repository (the
 # agents submit as him) is reviewed against that repository's standards by claude-code-action; the prompt is
-# fsla-devtools' `fsla_devtools/merge_queue/review.py` at a pinned commit, with the PR author's [dispute] replies appended by
+# fsla-devtools' `fsla_devtools/merge_queue/review.py` by its pinned git blob, with the PR author's [dispute] replies appended by
 # this workflow's disputes step (here once, for every repository). It posts ONE comment opening "[automated
 # review]" that names the model, then approves the PR as github-actions[bot] only where it has no finding, else posts a
 # comment review carrying the findings (it never requests changes): FINDINGS ARE FIXED ON THE SAME PR (Blake,
@@ -36,9 +36,10 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # the prompt's code: fsla-devtools at this commit (raised when the prompt changes: to the commit that changes it, which
-  # lands with the raise; the base branch's review, not this one, reviews that PR)
-  PROMPT_URL: https://raw.githubusercontent.com/Blakexx/fsla-devtools/ad222980cd24c7b4671231e5a3eab050922b35a2/fsla_devtools/merge_queue/review.py
+  # the prompt's code: fsla_devtools/merge_queue/review.py by its git blob, the exact bytes whatever commit carries them (a
+  # rebase keeps a blob, never a commit's sha); raised when the prompt changes, to the new blob (`git rev-parse
+  # HEAD:fsla_devtools/merge_queue/review.py`), in the same change; the base branch's review, not this one, reviews that PR
+  PROMPT_BLOB: d8c39aa5ddcacd375e999969081962c2bb82223d
 
 jobs:
   review:
@@ -71,11 +72,13 @@ jobs:
       - name: the prompt
         id: prompt
         env:
+          GH_TOKEN: ${{ github.token }}
           STANDARDS: ${{ inputs.standards }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          curl -fsSL "$PROMPT_URL" -o "$RUNNER_TEMP/review.py"
+          gh api -H "Accept: application/vnd.github.raw+json" "repos/fsla-org/fsla-devtools/git/blobs/$PROMPT_BLOB" > "$RUNNER_TEMP/review.py"
+          [ "$(git hash-object "$RUNNER_TEMP/review.py")" = "$PROMPT_BLOB" ]
           mkdir -p .review
           standards=()
           while IFS= read -r line; do [ -n "$line" ] && standards+=(--standard "$line"); done <<< "$STANDARDS"
