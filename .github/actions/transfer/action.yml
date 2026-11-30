@@ -12,7 +12,10 @@ runs:
         python3 -I - <<'PY'
         import json, os
         sent = recv = None
-        with open(os.path.join(os.environ["GITHUB_WORKSPACE"], ".bazel", "gate-bep.json")) as events:
+        path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".bazel", "gate-bep.json")
+        if not os.path.exists(path):
+            raise SystemExit("transfer: the build wrote no event stream (it failed before building)")
+        with open(path) as events:
             for line in events:
                 stats = json.loads(line).get("buildMetrics", {}).get("networkMetrics", {}).get("systemNetworkStats")
                 if stats:
