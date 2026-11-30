@@ -183,13 +183,12 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
 #
 # THE AUTOMATED REVIEW OF A PR (Blake, 2026-11-30: "review is decoupled from the merge queue, through real pull
 # requests"): fsla-devtools' reusable review workflow (`.github/workflows/review.yml`, which each repository's caller
-# pins by commit) fetches this file at a pinned commit
-# and runs it on the standard library alone -- `prompt` writes the review's prompt for the PR's range (these
-# instructions, the repository's standards, its rules table's review rows, the messages and the diff), the reviewer
-# (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints it), and `verdict` turns the answer
-# into the one "[automated review]" comment and the review's decision: approve where no finding blocks, else a comment
-# review carrying the blocks (never a request for changes) -- the approval GitHub's verdict counts, which the merge
-# queue lands on (fsla_devtools.merge_queue.github.approval).
+# pins by commit) fetches this file at a pinned commit and runs it on the standard library alone -- `prompt` writes the
+# review's prompt for the PR's range (these instructions, the repository's standards, its rules table's review rows, the
+# messages and the diff), the reviewer (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints
+# it), and `verdict` turns the answer into the one "[automated review]" comment and the review's decision: approve only
+# with no finding, else a comment review carrying every finding, warns as much as blocks (never a request for changes)
+# -- the approval GitHub's verdict counts, which the merge queue lands on (fsla_devtools.merge_queue.github.approval).
 
 #: what opens the review's comment on a PR: it is the workflow's bot's, never worded as Blake's own
 COMMENT_MARK = "[automated review]"

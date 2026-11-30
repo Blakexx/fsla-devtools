@@ -360,7 +360,7 @@ class Queue(unittest.TestCase):
         self.land_all()
         done = mq.read(record["id"])
         self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"))
-        self.assertIn("the automated review blocks it", done["reasons"][0])
+        self.assertIn("the automated review has findings on it", done["reasons"][0])
         self.assertIn("[automated review] 1 block(s): BLOCK R1 -- g.txt:1", done["reasons"])
         self.assertTrue(hub.comments[number][-1].startswith("[merge queue] rejected at approval"))
         self.assertEqual(hub.pulls[number]["state"], "open")
