@@ -3,9 +3,9 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.build_cache` and their bounds `host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the
-bytes, and the router's endpoint as the remote cache and executor with its jobs and platform (`remote`), as an rc file
-read after the workspace's), and, where
+`host.build_cache` (the repository cache's archives where `host.repository_cache` puts them) and their bounds
+`host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the bytes, and the router's endpoint as the
+remote cache and executor with its jobs and platform (`remote`), as an rc file read after the workspace's), and, where
 the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this front door runs from as that
 module's override (a second rc file, the workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
 from its checkout under the build cache, so the graph runs the module its lock was written against and nothing names a
@@ -160,9 +160,12 @@ def machine_rc() -> Path:
     text = (
         "# written by fsla_devtools.graph.front_door from the dev config's host.build_cache; regenerated every run\n"
         f"common --disk_cache={cache / 'disk'}\n"
-        f"common --repository_cache={cache / 'repository'}\n"
+        f"common --repository_cache={config.repository_cache()}\n"
+        #: the extracted repositories stay beside the build's other caches when the archives live elsewhere
+        + (f"common --repo_contents_cache={cache / 'repository' / 'contents'}\n"
+           if config.machine('host.repository_cache') else "")
         #: the bundle cache the `bundle` tag's repositories read (fsla_devtools.graph.bundle)
-        f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
+        + f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
         #: read by no graph since the environment is composed in the graph; an older commit a bundle builds by its own
         #: pins still builds its store venv there, under this front door
         f"common --repo_env=FSLA_GRAPH_STORE={cache / 'store'}\n"

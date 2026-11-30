@@ -20,7 +20,7 @@
 {"pinned_at": "e51d567e942a", "reviewed": true, "sha256": "45d59f3c55e34fb4", "target": "README.md#the-hermetic-check"}
 {"pinned_at": "142e0f0b085f", "reviewed": true, "sha256": "d6792a01ae7f0701", "target": "README.md#the-host-agent"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "d9c6eaed681ca3bd", "target": "README.md#the-local-sandbox"}
-{"pinned_at": "ed4c1ee08586", "reviewed": true, "sha256": "230a7f531aacf801", "target": "README.md#the-machines-disk"}
+{"pinned_at": "b409e346f710", "reviewed": true, "sha256": "09c5639065aa6433", "target": "README.md#the-machines-disk"}
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "f6f88dc267589f8d", "target": "README.md#the-one-worker"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "0f98f4446119aa6a", "target": "README.md#the-presence-rule"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "f2236cda01357a37", "target": "README.md#the-reach-table"}
@@ -45,7 +45,7 @@
 {"pinned_at": "15df016afc41", "reviewed": true, "sha256": "155f72ada283d7eb", "target": "fsla_devtools/cells/form.py::Cell"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/cells/regimes.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/config.py"}
-{"pinned_at": "5999ebdc6d22", "reviewed": true, "sha256": "183a8f0a00c47049", "target": "fsla_devtools/config.py::MACHINE"}
+{"pinned_at": "b409e346f710", "reviewed": true, "sha256": "ec379bcf5f496d2d", "target": "fsla_devtools/config.py::MACHINE"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/__init__.py"}
 {"pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/side.py"}
 {"pinned_at": "5fbc02109e5f", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/verdict.py"}

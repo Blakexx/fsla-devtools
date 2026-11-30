@@ -1,6 +1,6 @@
-"""THE DOWNLOAD TRIM: the front door deletes the downloads in Bazel's repository cache (`host.build_cache`'s
-`bazel/repository/content_addressable`, the machine's one `--repository_cache`) unused for `host.downloads_max_age_days`
-(30), the only thing it deletes from a cache.
+"""THE DOWNLOAD TRIM: the front door deletes the downloads in Bazel's repository cache (`host.repository_cache`'s
+`content_addressable/`, the machine's one `--repository_cache`) unused for `host.downloads_max_age_days` (30), the only
+thing it deletes from a cache.
 
 Bazel keeps every archive a repository rule downloads there, by the sha256 the rule pins it to, and deletes none; the
 repo contents cache beside it (`contents/`) is Bazel's own to collect (`--repo_contents_cache_gc_max_age`). A download
@@ -60,7 +60,7 @@ def trim_if_due(now: float | None = None) -> None:
     """The front door's trim: at most once an `EVERY`, under a lock nobody waits for, one line when it deleted any."""
     age = config.machine("host.downloads_max_age_days")
     bazel = _bazel()
-    repository = bazel / "repository"
+    repository = config.repository_cache()
     stamp = bazel / "downloads-trimmed.stamp"
     now = time.time() if now is None else now
     if age is None or not repository.is_dir():
