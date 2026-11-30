@@ -5,7 +5,7 @@
 # BuildBuddy's remote cache and executor (the repository secrets REMOTE_EXECUTOR, REMOTE_KEY; without them it builds on
 # the runner's own worker).
 # THE CALLER (each repository's `.github/workflows/gate.yml`; fsla-devtools' own is ci-gate.yml): its job `gate` on
-# a push to the default branch (the check after each landing), `permissions: {contents: read}`, each run finishing
+# a push to the default branch, `permissions: {contents: read}`, each run finishing
 # (`concurrency: ci-gate-<ref>`, never cancelled), `secrets: inherit` (this workflow reads REMOTE_EXECUTOR and
 # REMOTE_KEY), and `uses:` this file at an exact fsla-devtools commit. GitHub names the check `gate / gate` (the caller's
 # job, then this one's).
