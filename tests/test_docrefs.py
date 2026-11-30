@@ -306,8 +306,8 @@ class Gate(Tree):
 
 
 class Mentions(unittest.TestCase):
-    """A name of word characters is in a text as a whole word when it is one of the text's word tokens, and any other name is
-    searched for as `\\bname\\b` always was."""
+    """A name of word characters is in a text when it is one of the text's whole-word tokens; any other name is searched for as
+    a whole word by pattern."""
 
     def test_whole_words_only(self):
         text = "alpha beta_2 gamma::delta x.y"
