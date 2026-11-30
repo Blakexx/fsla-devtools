@@ -6,7 +6,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | Module | What it is |
 |---|---|
 | `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's landing gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
-| `fsla_devtools.gate` | the landing gate's one command (the whole graph less what needs a device), run by the local merge queue and, through the composite action `.github/actions/gate`, by each repository's CI gate and nightly reproducibility build |
+| `bazel/gate.bazelrc` | the gate config: `bazel test --config=gate //...` is every repository's CI gate, nightly reproducibility build (`build`) and the local merge queue's gate; the front door reads this file for every repository, and a repository's own needs are `build:gate` lines in its tracked `.bazelrc` |
 | `fsla_devtools.siblings` | the pinned siblings: every fsla-org repository a `MODULE.bazel` pins, checked out read-only at its pinned commit (the composite action `.github/actions/pinned-siblings` runs it, so the CI gate builds from them and the automated review reads them under `pinned/`) |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |

@@ -202,7 +202,7 @@ class Queue(unittest.TestCase):
         self.assertIn("review: reviewed with CLAUDE.md, THE CHANGE'S MESSAGES, THE DIFF", done["reasons"])
         self.assertEqual(sorted(done["seconds"]), ["gate", "push", "rebase", "review"])
         self.assertIn("  seconds: rebase ", mq.render(done))
-        self.assertEqual(mq.GATE[:4], ["bazel", "--max_idle_secs=300", "test", "--nokeep_state_after_build"])
+        self.assertEqual(mq.GATE, ["bazel", "--max_idle_secs=300", "test", "--config=gate", "--", "//..."])
         state = json.loads((self.root / "state" / "status.json").read_text())
         self.assertEqual([r["id"] for r in state["recent"]], [record["id"]])
         self.assertEqual(state["waiting"], [])

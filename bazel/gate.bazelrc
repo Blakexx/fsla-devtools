@@ -1,0 +1,21 @@
+# THE GATE (Blake, 2026-11-30): `bazel test --config=gate //...`, one command in every repository -- its CI
+# (.github/workflows/gate.yml, on a pull request, in the merge group and on a push to the default branch), its nightly
+# reproducibility build (`bazel build --config=gate //...`) and the local merge queue. The front door reads this file for every
+# repository (fsla_devtools.graph.front_door), so the config is written once here; a repository's own needs (fsla's
+# architecture, the bench's candidate) are `build:gate` lines in its tracked .bazelrc. No target list: `//...` is the set.
+
+# every failure of the graph is reported, not the first
+build:gate --keep_going
+# THE CPU-SERVED SET: no need set is served, so a target that declares a device need is incompatible and skipped (it runs in
+# a GPU session)
+build:gate --@fsla_devtools//platforms:served=
+# the lock is the graph's: a lock that would change refuses the build
+build:gate --lockfile_mode=error
+# no analysis state after the build: the next gate analyses again, its actions still cache hits
+build:gate --nokeep_state_after_build
+build:gate --noshow_progress
+test:gate --test_output=errors
+# build without the bytes (the router's cache is the state): only the test results and logs come down
+build:gate --remote_download_minimal
+# the build event stream, which CI's transfer step reads
+build:gate --build_event_json_file=.bazel/gate-bep.json

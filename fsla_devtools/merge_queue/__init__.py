@@ -66,7 +66,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fsla_devtools.gate import GATE, STARTUP
 from fsla_devtools.merge_queue import github
 from fsla_devtools.merge_queue import review as reviewer
 
@@ -75,7 +74,17 @@ STATE_ENV = "FSLA_MERGE_QUEUE_DIR"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "fsla-merge-queue"
 #: set on the queue's own push: each repository's pre-push hook refuses a push to its default branch without it
 PUSH_ENV = "FSLA_MERGE_QUEUE"
-#: THE LANDING GATE is `fsla_devtools.gate`'s (`GATE`, `STARTUP`): the one command the queue and each repository's CI run
+#: THE LANDING GATE (Blake, 2026-11-30): `bazel test --config=gate //...`, the one command of every repository's CI
+#: (`.github/workflows/gate.yml`) and of this queue. The `gate` config is `bazel/gate.bazelrc`, which the front door
+#: reads: the whole graph less what needs a device (no need set is served, so a target that declares a device need is
+#: incompatible and skipped: it runs in a GPU session), every failure reported, no analysis state kept after it (a
+#: lane's next gate analyses again, its actions still cache hits); a repository's own needs are `build:gate` lines in
+#: its tracked .bazelrc
+#: THE QUEUE'S BAZEL SERVERS KEEP LESS (Blake, 2026-11-30): a queue worktree's server exits after 5 idle minutes (an
+#: agent's keeps the machine's `host.server_idle_secs`), every command the queue runs there naming it, so none restarts
+#: the server for another startup option
+STARTUP = ["--max_idle_secs=300"]
+GATE = ["bazel", *STARTUP, "test", "--config=gate", "--", "//..."]
 
 
 #: the checkout's venv where the repository has one (fsla's): remade when the module's pins change

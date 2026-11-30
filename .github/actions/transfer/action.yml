@@ -1,5 +1,5 @@
 # THIS RUN'S TRANSFER: the bytes the build's machine sent and received, from Bazel's build event stream
-# (`--build_event_json_file="$RUNNER_TEMP/bep.json"`): the remote cache's and executor's uploads and downloads and the
+# (the gate config's `--build_event_json_file`): the remote cache's and executor's uploads and downloads and the
 # repositories' own fetches together. The proof bar of the CI gate records it.
 name: this run's transfer
 description: the bytes the build sent and received, read from Bazel's build event stream
@@ -12,7 +12,7 @@ runs:
         python3 -I - <<'PY'
         import json, os
         sent = recv = None
-        with open(os.path.join(os.environ["RUNNER_TEMP"], "bep.json")) as events:
+        with open(os.path.join(os.environ["GITHUB_WORKSPACE"], ".bazel", "gate-bep.json")) as events:
             for line in events:
                 stats = json.loads(line).get("buildMetrics", {}).get("networkMetrics", {}).get("systemNetworkStats")
                 if stats:
