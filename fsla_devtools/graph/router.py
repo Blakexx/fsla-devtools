@@ -213,6 +213,8 @@ class StartWatch:
             return f"{self.now() - self.began:.1f} s"
         return (f"{self.now() - self.began:.1f} s, {self.last[6] - self.first[6]} context switches, "
                 f"{self.last[0] - self.first[0]} read syscalls, {(self.last[2] - self.first[2]) / 1e6:.1f} MB read")
+
+
 #: Bazel's own idle default, the rule's when `host.server_idle_secs` is null
 BAZEL_IDLE_SECS = 3 * 3600
 LOCK = "router"
