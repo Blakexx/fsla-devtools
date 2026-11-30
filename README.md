@@ -165,15 +165,15 @@ label is never its eager twin's.
 PROCESSES PER BUNDLE (Blake, 2026-11-30): a process of a bundle can run its entries slower or faster than another
 process of the same bundle (where its allocations landed, its context's state), and a comparison of two bundles reads
 that as a difference between their codes. `device_session(processes_per_bundle = N)`, default 1, spreads each entry's
-calls over N processes of its bundle and pools them, so the record holds each member's pooled time and its spread
-across the processes (`fsla_devtools.timing.session` states the form), and the verdict refuses a difference between
-two bundles' members no larger than that spread ([the verdict](#the-results-store)). It replaces the null gate's
-separate session of copies: the spread is measured in the very session it guards. The bench compares at 2 and more; a
-session whose rows are one bundle's (a lab experiment's) at the default 1. The record also splits its own wall time
-(`split`: the workers' starts, the set-ups, the warm-up, the timed calls, the resets), so a session's cost is read
-from the record, and a reset restores only what a call changed (`fsla_devtools.timing.Timed`). THE MEMORY PASS is `device_session(memory = True, calls =
-N)`: each member alone, the caching allocator's peak over its calls (each after the reset of the call before), what
-stayed allocated and what it holds outside the allocator, stored at its own label.
+calls over N processes of its bundle and pools them, so the record holds each member's pooled time and its spread across
+the processes (`fsla_devtools.timing.session` states the form), and the verdict refuses a difference between two
+bundles' members no larger than that spread ([the verdict](#the-results-store)). The spread is measured in the very
+session it guards. The bench compares at 2 and more; a session whose rows are one bundle's (a lab experiment's) at the
+default 1. The record also splits its own wall time (`split`: the workers' starts, the set-ups, the warm-up, the timed
+calls, the resets), so a session's cost is read from the record, and a reset restores only what a call changed
+(`fsla_devtools.timing.Timed`). THE MEMORY PASS is `device_session(memory = True, calls = N)`: each member alone, the
+caching allocator's peak over its calls (each after the reset of the call before), what stayed allocated and what it
+holds outside the allocator, stored at its own label.
 
 <a id="device-sessions"></a>(The device session is the one form: the `bazel run` session forms are gone, and no
 allowlist's `runs` names a session's program -- [bazel run](#bazel-run).)

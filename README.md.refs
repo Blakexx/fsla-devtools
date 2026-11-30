@@ -31,7 +31,7 @@
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "596929e5572090c4", "target": "README.md#the-store-step"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "528f4013bbe58ac5", "target": "README.md#the-stub"}
 {"pinned_at": "03b0f5536c41", "reviewed": true, "sha256": "aa8cc2cec3f4dc9f", "target": "README.md#the-warm-up"}
-{"pinned_at": "ec4ab4000c6d", "reviewed": true, "sha256": "6a3a2fa66f70aa48", "target": "README.md#timing"}
+{"pinned_at": "12c27ccb664e", "reviewed": true, "sha256": "b5269cc75439bc1f", "target": "README.md#timing"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "bazel"}
 {"pinned_at": "eb83074961e5", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json"}
 {"pinned_at": "820206858ff2", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json::mounts"}
