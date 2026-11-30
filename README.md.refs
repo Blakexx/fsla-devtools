@@ -1,7 +1,7 @@
 {"python": "3.11"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"}
-{"pinned_at": "d1df6b690a5a", "reviewed": true, "sha256": "", "target": ".github/workflows/gate.yml"}
-{"pinned_at": "d1df6b690a5a", "reviewed": true, "sha256": "", "target": ".github/workflows/review.yml"}
+{"pinned_at": "f2681cda29e9", "reviewed": true, "sha256": "", "target": ".github/workflows/gate.yml"}
+{"pinned_at": "f2681cda29e9", "reviewed": true, "sha256": "", "target": ".github/workflows/review.yml"}
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "d4db01dad4a4c161", "target": "README.md#bazel-run"}
 {"pinned_at": "cbd3771d1a9d", "reviewed": true, "sha256": "99d78c70737e2137", "target": "README.md#bundles"}
 {"pinned_at": "02189ab5ac5f", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "README.md#device-actions"}
