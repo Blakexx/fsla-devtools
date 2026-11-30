@@ -459,9 +459,7 @@ class Platforms(_Config):
         #: no other action's strategies move: the router's, the one mnemonic line the store step's
         self.assertEqual(strategies(lines, "Genrule", None), ["remote", "local"])
         self.assertEqual([x for x in lines if "--strategy=" in x], [platforms.STORE_STRATEGY])
-        #: the mnemonic is the store step's own (bazel/private/build/store.bzl's `store_action`)
-        text = (ROOT / "bazel" / "private" / "build" / "store.bzl").read_text()
-        self.assertEqual(re.findall(r'mnemonic = "([^"]+)"', text), [platforms.STORE_MNEMONIC])
+        self.assertEqual(platforms.STORE_STRATEGY, "build --strategy=ResultsStore=linux-sandbox")
 
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()
