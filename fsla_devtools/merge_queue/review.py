@@ -5,10 +5,10 @@ repository) against the repository's standards (`standards`: the documents its `
 ones it holds of `DISCOVERED`) and the `review` rows of its rules table where it has one (`docs/rules.json`), every
 finding citing the rule it breaks and the changed line it breaks it at. FINDINGS ARE FIXED ON THE SAME PR (Blake,
 2026-11-30): any finding, a `block` or a `warn`, withholds the approval, so nothing lands with an open finding; each
-is fixed, or disputed with a "[dispute]" reply that the next review weighs. The prompt is fsla's review gate's
-(tools/review_gate.py), the repository's name and standards in place of fsla's. A report is kept by everything it
-read (the prompt's version, the model, the prompt), so a resubmission whose range, messages and standards are
-unchanged is not reviewed twice.
+is fixed, or answered in the range's messages, which the next review reads (this review reads no "[dispute]" reply:
+the reusable review workflow, `.github/workflows/review.yml`, gives a PR's disputes to its reviewer). A report is kept
+by everything it read (the prompt's version, the model, the prompt), so a resubmission whose range, messages and
+standards are unchanged is not reviewed twice.
 """
 from __future__ import annotations
 
