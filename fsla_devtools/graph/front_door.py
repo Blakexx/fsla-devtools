@@ -47,6 +47,10 @@ serves every lock): started on demand where none answers, as the user where no s
 connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
 commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
+It runs HEAVY WORK THAT IS NO BAZEL ACTION (`heavy`, T178): `bazel --heavy [-C DIR] -- <command...>` runs a command
+-- a cargo build of the NativeLink fork until it builds through Bazel -- as an action runs: the quiet lock shared,
+niced, and under "machine" inside the build's slice, so its memory is the builds' budget's.
+
 It records THE WORKSPACE'S PINNED ARCHIVES (`fsla_devtools.graph.warmup.record`): the
 archives its locks and pins name, by URL and digest, in the build cache's `warm/` when its locks change, which a
 provider's start fetches and unpacks on the provider itself (its warm-up).
@@ -307,11 +311,32 @@ def building(head: list[str], command: str, rest: list[str]) -> int:
     return _wait([*head, command, *rest])
 
 
+def heavy(argv: list[str]) -> int:
+    """`bazel --heavy [-C DIR] -- <command...>`: HEAVY WORK THAT IS NO BAZEL ACTION (T178: a cargo build of the
+    NativeLink fork beside the machine's Bazel servers filled its memory, 2026-11-30) run as an action runs, in `DIR`
+    (the caller's directory by default: an FSLA checkout, where `bazel` reaches this front door) -- under the quiet lock
+    shared, niced, and under "machine" in a scope of the build's slice, whose MemoryHigh throttles it with the builds
+    (`fsla_devtools.locks.host`'s runner, `fsla_devtools.graph.build_limit.in_slice`)."""
+    from fsla_devtools.locks import host
+
+    where = None
+    if argv[:1] == ["-C"] and len(argv) > 1:
+        where, argv = Path(argv[1]).expanduser(), argv[2:]
+    if argv[:1] != ["--"] or len(argv) < 2:
+        raise SystemExit("usage: bazel --heavy [-C DIR] -- <command...>")
+    if where is not None:
+        if not where.is_dir():
+            raise SystemExit(f"bazel --heavy: -C {where}: no such directory")
+        os.chdir(where)
+    return host._main(["--label", "heavy", *argv])
+
+
 def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--worktree ...`, the worktree tool
     (`fsla_devtools.disk.worktrees`); `--router ...`, the router's status, start and stop
     (`fsla_devtools.graph.router`); `--gpu ...`, the GPU box's (`fsla_devtools.graph.gpu`); `--agent ...`, the host
-    agent's (`fsla_devtools.agent`); `--tripwire ...`, the hooks' content checks (`fsla_devtools.tripwire`) in the
+    agent's (`fsla_devtools.agent`); `--heavy ...`, a heavy command that is no Bazel action, in the build's slice
+    (`heavy`); `--tripwire ...`, the hooks' content checks (`fsla_devtools.tripwire`) in the
     current repository; `--bootstrap ...`, the machine's one step before `bazel` exists (`fsla_devtools.pinned`), run by
     the machine's `python3`."""
     if argv[:1] == ["--bootstrap"]:
@@ -330,6 +355,8 @@ def main(argv: list[str], workspace: Path) -> int:
         return gpu.main(argv[1:])
     if argv[:1] == ["--agent"]:
         return agent.main(argv[1:])
+    if argv[:1] == ["--heavy"]:
+        return heavy(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))

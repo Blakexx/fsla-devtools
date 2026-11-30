@@ -1,8 +1,11 @@
 """The build's limit (`fsla_devtools.graph.build_limit`) where it can be held without systemd: on a fake process table,
 a fake lock table and a fake cgroup tree, never a live slice (the live one is `fsla_devtools.graph.limit_trial`).
 
-- The budget is sized from the machine: its CPUs less the headroom, MemoryHigh and MemoryMax shares of its memory; the
-  slice's unit file and each server's `--local_resources` say it.
+- The budget is sized from the machine: its CPUs less the headroom, MemoryHigh its memory less the reserve (a quarter
+  where the machine names none), MemoryMax a little above; the slice's unit file and each server's `--local_resources`
+  say it, and a reserve that leaves the builds too little is refused.
+- The router's slice and the slice above it hold the router's MemoryLow; its supervisor starts in a scope of that slice
+  holding it too under "machine", and as it is under "server" or where the user manager does not answer.
 - The slice's cgroup nests under the slice its name's prefix names; a workspace's scope is one leaf of it, which its
   server's startup option names under "machine" and nothing names under "server".
 - The process table's Bazel servers are found with their workspace, output base and cgroup; one is busy while its output
@@ -10,7 +13,9 @@ a fake lock table and a fake cgroup tree, never a live slice (the live one is `f
 - Under "server" a command is refused while another server is busy, naming "machine"; never for its own workspace's
   server, or under the override.
 - The machine check's rows: under "server" one row; under "machine" each missing piece -- systemd, the delegated
-  controllers, the slice's unit and limits, a server outside its scope -- red with its fix.
+  controllers, the slice's unit and limits, a server outside its scope, a reserve below the router's MemoryLow, the
+  router's units and their MemoryLow, the system's levels' MemoryLow, a router running outside its slice -- red with
+  its fix.
 - `dev_slice` refuses under "server", and under "machine" writes the unit even before the user manager answers.
 `python -m unittest tests.test_build_limit`"""
 from __future__ import annotations
@@ -43,14 +48,14 @@ class Limit(unittest.TestCase):
         os.environ.pop(bl.OVERRIDE, None)
         os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
         self.mode("server")
-        meminfo = self.tmp / "meminfo"
-        meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\n")
-        self.b = bl.budget(cpus=16, meminfo=meminfo)
+        self.meminfo = self.tmp / "meminfo"
+        self.meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\n")
+        self.b = bl.budget(cpus=16, meminfo=self.meminfo)
 
-    def mode(self, which: str) -> None:
+    def mode(self, which: str, **host) -> None:
         root = self.tmp / f"config-{which}"
         root.mkdir(exist_ok=True)
-        (root / "host.json").write_text(json.dumps({"build_limit": which, "gpu_shared_slots": 2}))
+        (root / "host.json").write_text(json.dumps({"build_limit": which, "gpu_shared_slots": 2, **host}))
         os.environ[config.POINTER] = str(root)
         config.reload()
 
@@ -76,14 +81,29 @@ class Limit(unittest.TestCase):
 
 class Budget(Limit):
     def test_the_budget_is_the_machines_less_its_headroom(self):
-        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=21000))
+        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=19024, reserve_mb=6000))
+
+    def test_a_stated_reserve_is_what_the_builds_leave(self):
+        self.mode("machine", build_reserve_gb=6.5)
+        self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo),
+                         bl.Budget(cpus=14, memory_mb=24000 - 6656, max_mb=24000 - 6656 + bl.MAX_ABOVE_MB,
+                                   reserve_mb=6656))
+        self.mode("machine", build_reserve_gb=23.5)
+        with self.assertRaisesRegex(SystemExit, "build_reserve_gb 23.5 leaves the builds"):
+            bl.budget(cpus=16, meminfo=self.meminfo)
 
     def test_the_slices_unit_and_each_servers_share_say_it(self):
         unit = bl.slice_unit(self.b)
-        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=21000M", "CPUQuota=1400%"):
+        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=19024M", "CPUQuota=1400%"):
             self.assertIn(line + "\n", unit)
         self.assertEqual(bl.resources(self.b), ["--local_resources=cpu=14", "--local_resources=memory=18000",
                                                 "--local_resources=gpu=2"])
+
+    def test_the_router_units_hold_its_memory_low(self):
+        units = bl.units(self.b)
+        self.assertEqual(list(units), [bl.SLICE, bl.PARENT, bl.ROUTER_SLICE])
+        for name in (bl.PARENT, bl.ROUTER_SLICE):
+            self.assertIn(f"[Slice]\nMemoryAccounting=yes\nMemoryLow={bl.ROUTER_LOW_MB}M\n", units[name])
 
 
 class Paths(Limit):
@@ -105,6 +125,22 @@ class Paths(Limit):
         self.assertEqual(bl.startup(ws), [f"--experimental_cgroup_parent={bl.server_cgroup(ws)}"])
         self.assertEqual(bl.in_slice(["make"])[:3], ["systemd-run", "--user", "--scope"])
         self.assertIn(f"--slice={bl.SLICE}", bl.in_slice(["make"]))
+
+    def test_the_router_starts_in_its_slice_holding_its_memory_low_under_machine_alone(self):
+        serve = ["python3", "-m", "fsla_devtools.graph.router", "serve"]
+        self.assertEqual(bl.in_router_slice(serve), serve)
+        self.mode("machine")
+        up = bl.manager_up
+        self.addCleanup(setattr, bl, "manager_up", up)
+        bl.manager_up = lambda: True
+        cmd = bl.in_router_slice(serve)
+        self.assertEqual(cmd[:3], ["systemd-run", "--user", "--scope"])
+        self.assertIn(f"--slice={bl.ROUTER_SLICE}", cmd)
+        self.assertIn(f"--property=MemoryLow={bl.ROUTER_LOW_MB}M", cmd)
+        self.assertEqual(cmd[cmd.index("--") + 1:], serve)
+        self.assertEqual(bl.slice_cgroup(1000, bl.ROUTER_SLICE), bl.manager_cgroup(1000) + "/fsla.slice/fsla-router.slice")
+        bl.manager_up = lambda: False
+        self.assertEqual(bl.in_router_slice(serve), serve)
 
     def test_a_mode_outside_the_two_is_refused(self):
         self.mode("slice")
@@ -161,15 +197,22 @@ class Checks(Limit):
         group = sysfs / bl.slice_cgroup().lstrip("/")
         group.mkdir(parents=True)
         (group / "memory.high").write_text(f"{18000 * 1024 * 1024}\n")
-        (group / "memory.max").write_text(f"{21000 * 1024 * 1024}\n")
+        (group / "memory.max").write_text(f"{19024 * 1024 * 1024}\n")
         (group / "cpu.max").write_text("1400000 100000\n")
-        unit = self.tmp / "unit"
-        unit.write_text(bl.slice_unit(self.b))
+        low = f"{bl.ROUTER_LOW_MB * 1024 * 1024}\n"
+        for cgroup in [c for _, c in bl.ancestors()] + [bl.slice_cgroup(name=n) for n in (bl.PARENT, bl.ROUTER_SLICE)]:
+            (sysfs / cgroup.lstrip("/")).mkdir(parents=True, exist_ok=True)
+            (sysfs / cgroup.lstrip("/") / "memory.low").write_text(low)
+        units = self.tmp / "units"
+        units.mkdir()
+        for name, text in bl.units(self.b).items():
+            (units / name).write_text(text)
         run = self.tmp / "run"
         run.mkdir()
         proc = self.tmp / "proc"
         proc.mkdir()
-        return {"sys_cgroup": sysfs, "run_systemd": run, "proc": proc, "unit": unit, "up": True, "b": self.b}
+        return {"sys_cgroup": sysfs, "run_systemd": run, "proc": proc, "unit": units / bl.SLICE, "up": True,
+                "b": self.b, "router_state": self.tmp / "no-router" / "state.json"}
 
     @staticmethod
     def red(rows) -> list[tuple[str, str]]:
@@ -207,6 +250,50 @@ class Checks(Limit):
         self.assertEqual(len(red), 2)
         self.assertTrue(all(fix == "bazel run //:dev_slice" for _, fix in red))
 
+    def test_a_reserve_below_the_routers_memory_low_names_the_key(self):
+        paths = self.machine()
+        paths["b"] = bl.Budget(cpus=14, memory_mb=23500, max_mb=24000, reserve_mb=500)
+        paths["unit"].write_text(bl.slice_unit(paths["b"]))
+        group = paths["sys_cgroup"] / bl.slice_cgroup().lstrip("/")
+        (group / "memory.high").write_text(f"{23500 * 1024 * 1024}\n")
+        (group / "memory.max").write_text(f"{24000 * 1024 * 1024}\n")
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("covers the router's MemoryLow", what)
+        self.assertIn("host.build_reserve_gb at least 1", fix)
+
+    def test_the_router_units_and_their_memory_low_name_dev_slice(self):
+        paths = self.machine()
+        (paths["unit"].parent / bl.ROUTER_SLICE).unlink()
+        (paths["sys_cgroup"] / bl.slice_cgroup(name=bl.PARENT).lstrip("/") / "memory.low").write_text("0\n")
+        red = self.red(bl.checks(**paths))
+        self.assertEqual(len(red), 2)
+        self.assertTrue(all(fix == "bazel run //:dev_slice" for _, fix in red))
+        self.assertIn(bl.ROUTER_SLICE, red[0][0])
+        self.assertIn(f"{bl.PARENT} holds the router's MemoryLow", red[1][0])
+
+    def test_the_system_levels_without_memory_low_name_the_owners_step(self):
+        paths = self.machine()
+        (paths["sys_cgroup"] / "user.slice" / "memory.low").write_text("0\n")
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("user.slice 0", what)
+        self.assertIn(f"sudo systemctl set-property user.slice MemoryLow={bl.ROUTER_LOW_MB}M", fix)
+        self.assertIn(f"user@{UID}.service MemoryLow=", fix)
+
+    def test_a_router_outside_its_slice_is_red_and_one_inside_is_not(self):
+        paths = self.machine()
+        state = self.tmp / "router" / "state.json"
+        state.parent.mkdir()
+        paths["router_state"] = state
+        for pid, cgroup in ((401, bl.slice_cgroup(name=bl.ROUTER_SLICE) + "/run-x.scope"), (402, "/non-systemd")):
+            (paths["proc"] / str(pid)).mkdir()
+            (paths["proc"] / str(pid) / "cgroup").write_text(f"0::{cgroup}\n")
+        state.write_text(json.dumps({"supervisor": 401}))
+        self.assertEqual(self.red(bl.checks(**paths)), [])
+        state.write_text(json.dumps({"supervisor": 402}))
+        (what, fix), = self.red(bl.checks(**paths))
+        self.assertIn("pid 402", what)
+        self.assertIn("bazel --router stop", fix)
+
     def test_a_server_outside_its_scope_is_red_and_one_inside_is_not(self):
         paths = self.machine()
         inside, outside = self.tmp / "in", self.tmp / "out"
@@ -227,6 +314,8 @@ class Install(Limit):
         self.assertEqual(bl.install(self.b), 1)
         self.assertEqual(bl.unit_path(), self.tmp / "xdg" / "systemd" / "user" / bl.SLICE)
         self.assertEqual(bl.unit_path().read_text(), bl.slice_unit(self.b))
+        for name, text in bl.router_units().items():
+            self.assertEqual(bl.unit_path(name).read_text(), text)
 
 
 if __name__ == "__main__":

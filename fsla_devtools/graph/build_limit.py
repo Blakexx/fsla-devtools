@@ -1,9 +1,12 @@
 """THE BUILD'S LIMIT: how much of the machine its Bazel servers may take, chosen by `host.build_limit` (never detected).
 
-**THE BUDGET** (`budget`) is sized from the machine: every CPU but `HEADROOM_CPUS`, memory up to `HIGH` of the
-machine's RAM before the kernel throttles and `MAX` of it before it kills, so the shells and agents driving the builds
-keep the rest. A cicc of a unit that parses torch's extension header peaks near 2.9 GB, and each compile declares what
-it takes (fsla's `bazel/cuda.bzl`, `resource_set`), so a server's own scheduler admits what fits.
+**THE BUDGET** (`budget`) is sized from the machine: every CPU but `HEADROOM_CPUS`, and memory up to the machine's RAM
+less THE RESERVE (`host.build_reserve_gb`, null a quarter of it) before the kernel throttles (MemoryHigh) and
+`MAX_ABOVE_MB` more before it kills (MemoryMax), so what runs beside the builds -- the router, the host agent, the desk
+workers and the shells and agents driving the builds -- keeps the reserve (T178, the 2026-11-30 OOM: a cargo build
+beside a dozen Bazel servers filled the machine and its swap, the router's start hung in its stores' metadata scan and
+every build failed for ~5 minutes). A cicc of a unit that parses torch's extension header peaks near 2.9 GB, and each
+compile declares what it takes (fsla's `bazel/cuda.bzl`, `resource_set`), so a server's own scheduler admits what fits.
 
 **"server"** (the default; a rented box, CI, a container: one Bazel server building at a time): each server is told the
 budget (`--local_resources`, `resources`) and nothing else is set up. Two servers building at once would each take the
@@ -17,6 +20,17 @@ bundle's server (a commit the environment builds) stays up idle after its build.
 MemoryHigh is throttled and reclaimed, a kill comes only past MemoryMax. Each server is still told the whole budget:
 alone it is the fastest build, and beside others the slice, not a guess at how many there are, keeps the machine safe.
 
+HEAVY WORK THAT IS NO BAZEL ACTION runs in the slice too (`in_slice`): `bazel --heavy -- <command...>` (the front
+door's, `fsla_devtools.locks.host`'s runner: the quiet lock shared, niced, in a scope of the slice), the route fsla's
+action hook names for a bare `cargo build`/`cargo test` until the NativeLink fork builds through Bazel (T177).
+
+THE ROUTER IS PROTECTED (`ROUTER_SLICE`, `in_router_slice`): under "machine" its supervisor -- and so NativeLink, the
+placer and the desk workers' relays -- runs in a scope of `fsla-router.slice`, whose MemoryLow (`ROUTER_LOW_MB`, on the
+slice, its scope and `fsla.slice` above them: the kernel here protects no level whose ancestors do not) keeps
+NativeLink's memory and its stores' metadata from a reclaim while other memory can go, so a start after an idle stop
+reads its files' metadata from memory, not the disk. The system's levels above the user manager (`ANCESTORS`) take
+the same MemoryLow by the owner's one-time step, without which a reclaim across the whole machine protects nothing.
+
 A server joins the slice when its workspace's front door starts it (`hold`): the client that starts it runs in a
 transient scope of the slice (`systemd-run --user --scope`, `SCOPE` a workspace), because a process in a login
 session's scope cannot move itself into the user manager's tree (the kernel asks for write access to the two cgroups'
@@ -27,9 +41,10 @@ shut down and started again into it, which the front door says.
 
 The machine check (fsla's `bazel run //:check`) runs `checks`: the mode, and under "machine" systemd, the user
 manager, the slice, the memory and cpu controllers delegated to the user manager and every live server inside its
-scope, each failure with its fix. The one-time privileged setup is the owner's: `/etc/wsl.conf` `[boot] systemd=true`
-and `/etc/systemd/system/user@.service.d/delegate.conf` delegating the controllers (`DELEGATE`), both read at WSL's
-next start.
+scope, the router's slice and its MemoryLow down from the machine's root to the running router, each failure with its
+fix. The one-time privileged setup is the owner's: `/etc/wsl.conf` `[boot] systemd=true` and
+`/etc/systemd/system/user@.service.d/delegate.conf` delegating the controllers (`DELEGATE`), both read at WSL's next
+start, and the MemoryLow of the system's levels above the user manager (`ancestor_steps`), in force at once.
 """
 from __future__ import annotations
 
@@ -45,12 +60,25 @@ from fsla_devtools import config
 
 MODES = ("server", "machine")
 SLICE = "fsla-build.slice"
+ROUTER_SLICE = "fsla-router.slice"
+#: the slice both nest in (systemd's prefix rule), which passes the router's protection down
+PARENT = "fsla.slice"
 #: the override of the "server" refusal, which says why (a person who knows the other server is about to stop)
 OVERRIDE = "BUILD_LIMIT_OVERRIDE"
-#: the CPUs and the share of memory the builds leave to the shells and agents driving them
+#: the CPUs the builds leave to the shells and agents driving them, and the share of memory a machine that names no
+#: reserve leaves (`host.build_reserve_gb` null)
 HEADROOM_CPUS = 2
 HIGH = 0.75
-MAX = 0.875
+#: MemoryMax this far above MemoryHigh: the backstop, never reached by a load the throttle keeps up with
+MAX_ABOVE_MB = 1024
+#: THE ROUTER'S MemoryLow (T178), measured (fsla_devtools.graph.limit_trial `start`, 2026-11-30): NativeLink on a store
+#: of 128,000 files (the desk's tiers hold ~132,000) holds 300 MB after its start -- its scan's dentries and inodes
+#: 175 MB, the directories' pages 47 MB, its own 70 MB -- and the live router's NativeLink is 261 MB resident, with the
+#: supervisor, the placer and the relays 110 MB beside it. A GiB covers the tiers' growth to twice their files. What it
+#: holds: under a load that filled a 2.5 GB parent, the scan's metadata stayed (174 MB) where the load could still swap,
+#: and went (to 8 MB, the start 17.3 s against 1.6 s warm) once the parent's swap was full -- the kernel breaks a
+#: MemoryLow rather than kill; the builds' MemoryHigh below the reserve kept it (174 MB, the start 1.9 s) in both
+ROUTER_LOW_MB = 1024
 #: the one-time root setup that delegates the controllers to the user manager (systemd delegates only pids and memory
 #: by default before v252), and the line that runs systemd under WSL
 DELEGATE = Path("/etc/systemd/system/user@.service.d/delegate.conf")
@@ -64,6 +92,7 @@ class Budget:
     cpus: int
     memory_mb: int  #: MemoryHigh and each server's `--local_resources=memory`
     max_mb: int  #: MemoryMax
+    reserve_mb: int  #: what the builds leave (`host.build_reserve_gb`)
 
 
 def _total_mb(meminfo: Path) -> int:
@@ -72,10 +101,16 @@ def _total_mb(meminfo: Path) -> int:
 
 
 def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo")) -> Budget:
-    """The machine's build budget: its CPUs less `HEADROOM_CPUS`, `HIGH` and `MAX` of its memory."""
+    """The machine's build budget: its CPUs less `HEADROOM_CPUS`; its memory less the reserve as MemoryHigh (`HIGH` of
+    it where the machine names no reserve), `MAX_ABOVE_MB` more as MemoryMax."""
     total = _total_mb(meminfo)
-    return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=int(total * HIGH),
-                  max_mb=int(total * MAX))
+    reserve = config.machine("host.build_reserve_gb")
+    high = int(total * HIGH) if reserve is None else total - int(reserve * 1024)
+    if high < 1024:
+        raise SystemExit(f"{config.directory() / 'host.json'}: build_reserve_gb {reserve} leaves the builds {high} MB "
+                         f"of this machine's {total} MB")
+    return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=high,
+                  max_mb=min(total, high + MAX_ABOVE_MB), reserve_mb=total - high)
 
 
 def mode() -> str:
@@ -101,8 +136,22 @@ def slice_unit(b: Budget) -> str:
             f"CPUQuota={b.cpus * 100}%\n")
 
 
-def unit_path() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / SLICE
+def router_units() -> dict[str, str]:
+    """The router's slice and the slice above both, each holding the router's MemoryLow."""
+    head = "# written by fsla_devtools.graph.build_limit (bazel run //:dev_slice); rewritten when it changes\n[Unit]\n"
+    body = f"\n[Slice]\nMemoryAccounting=yes\nMemoryLow={ROUTER_LOW_MB}M\n"
+    return {PARENT: f"{head}Description=The FSLA slices: the builds' and the router's{body}",
+            ROUTER_SLICE: f"{head}Description=The FSLA router: NativeLink and its supervisor, kept from the builds' "
+                          f"reclaim{body}"}
+
+
+def units(b: Budget) -> dict[str, str]:
+    """Every unit file `dev_slice` writes, by name."""
+    return {SLICE: slice_unit(b), **router_units()}
+
+
+def unit_path(name: str = SLICE) -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / name
 
 
 def manager_cgroup(uid: int | None = None) -> str:
@@ -111,10 +160,23 @@ def manager_cgroup(uid: int | None = None) -> str:
     return f"/user.slice/user-{uid}.slice/user@{uid}.service"
 
 
-def slice_cgroup(uid: int | None = None) -> str:
-    """The slice's cgroup: systemd nests a slice under the slice its name's prefix names (`a-b.slice` in `a.slice`)."""
-    parts = SLICE.removesuffix(".slice").split("-")
+def slice_cgroup(uid: int | None = None, name: str = SLICE) -> str:
+    """A slice's cgroup: systemd nests a slice under the slice its name's prefix names (`a-b.slice` in `a.slice`)."""
+    parts = name.removesuffix(".slice").split("-")
     return manager_cgroup(uid) + "".join("/" + "-".join(parts[:i + 1]) + ".slice" for i in range(len(parts)))
+
+
+def ancestors(uid: int | None = None) -> list[tuple[str, str]]:
+    """The system's levels above the user manager, each `(unit, cgroup)`, root first: a MemoryLow below them protects
+    only within them unless each of them holds it too."""
+    uid = os.getuid() if uid is None else uid
+    return [("user.slice", "/user.slice"), (f"user-{uid}.slice", f"/user.slice/user-{uid}.slice"),
+            (f"user@{uid}.service", manager_cgroup(uid))]
+
+
+def ancestor_steps(uid: int | None = None) -> str:
+    """The owner's one-time step that gives the system's levels the router's MemoryLow (persistent, in force at once)."""
+    return "; ".join(f"sudo systemctl set-property {unit} MemoryLow={ROUTER_LOW_MB}M" for unit, _ in ancestors(uid))
 
 
 def scope(workspace: Path) -> str:
@@ -258,6 +320,20 @@ def in_slice(cmd: list[str]) -> list[str]:
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={SLICE}", "--", *cmd]
 
 
+def in_router_slice(cmd: list[str]) -> list[str]:
+    """The router's supervisor, under "machine" in a transient scope of `ROUTER_SLICE` holding the router's MemoryLow
+    itself (no level protects what the level below it does not claim); where the user manager does not answer it runs
+    as it is, unprotected, and says so -- the router serves every build, so it never waits on its protection."""
+    if mode() != "machine":
+        return cmd
+    if not manager_up():
+        print(f"router: systemd's user manager does not answer: the router starts outside {ROUTER_SLICE}, unprotected",
+              file=sys.stderr)
+        return cmd
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={ROUTER_SLICE}",
+            f"--property=MemoryLow={ROUTER_LOW_MB}M", "--", *cmd]
+
+
 def _read(path: Path) -> str:
     try:
         return path.read_text().strip()
@@ -265,16 +341,32 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _router_pid(state: Path | None) -> int | None:
+    """The running router's supervisor, from its state file (fsla_devtools.graph.router), or None."""
+    if state is None:
+        from fsla_devtools.graph import router
+
+        state = router.state_dir() / "state.json"
+    try:
+        import json
+
+        pid = int(json.loads(state.read_text()).get("supervisor") or 0)
+    except (OSError, ValueError, TypeError):
+        return None
+    return pid or None
+
+
 def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Path("/run/systemd/system"),
            proc: Path = Path("/proc"), unit: Path | None = None, up: bool | None = None,
-           b: Budget | None = None) -> list[tuple[bool, str, str]]:
+           b: Budget | None = None, router_state: Path | None = None) -> list[tuple[bool, str, str]]:
     """The machine check's rows for the build's limit, `(ok, what, fix)`: the mode, and under "machine" what the slice
     needs (the module docstring). The paths are the machine's unless a test hands its own."""
     b = b or budget()
     which = mode()
     rows = [(True, f"build limit \"{which}\": each server --local_resources cpu={b.cpus} memory={b.memory_mb}M"
              + (f", every server in {SLICE} (MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, CPUQuota "
-                f"{b.cpus * 100}%)" if which == "machine" else ", one server building at a time"), "")]
+                f"{b.cpus * 100}%)" if which == "machine" else ", one server building at a time")
+             + f"; the reserve beside the builds {b.reserve_mb}M (host.build_reserve_gb)", "")]
     if which == "server":
         return rows
     unit = unit or unit_path()
@@ -293,14 +385,45 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
     rows.append((not missing, f"the {' and '.join(CONTROLLERS)} controllers are delegated to the user manager "
                  f"({manager}/cgroup.controllers: {' '.join(delegated) or 'absent'})",
                  f"the owner's one-time step: {DELEGATE} holding {DELEGATE_TEXT!r}, then `wsl.exe --shutdown`"))
+    rows.append((b.reserve_mb >= ROUTER_LOW_MB, f"the reserve beside the builds ({b.reserve_mb}M) covers the router's "
+                 f"MemoryLow ({ROUTER_LOW_MB}M)", f"host.build_reserve_gb at least {ROUTER_LOW_MB / 1024:g} in "
+                 f"{config.directory() / 'host.json'}"))
     current = _read(unit) == slice_unit(b).strip()
     rows.append((current, f"{SLICE} is installed and sized from this machine ({unit})", "bazel run //:dev_slice"))
+    for name, text in router_units().items():
+        path = unit.parent / name
+        rows.append((_read(path) == text.strip(), f"{name} is installed with the router's MemoryLow ({path})",
+                     "bazel run //:dev_slice"))
     group = sys_cgroup / slice_cgroup().lstrip("/")
     limits = {"memory.high": str(b.memory_mb * 1024 * 1024), "memory.max": str(b.max_mb * 1024 * 1024),
               "cpu.max": f"{b.cpus * 100000} 100000"}
     held = {name: _read(group / name) for name in limits}
     rows.append((held == limits, f"{SLICE} holds its limits ({group}: "
                  + ", ".join(f"{k} {v or 'absent'}" for k, v in held.items()) + ")", "bazel run //:dev_slice"))
+    low = ROUTER_LOW_MB * 1024 * 1024
+
+    def protects(cgroup: str) -> tuple[bool, str]:
+        value = _read(sys_cgroup / cgroup.lstrip("/") / "memory.low")
+        return value.isdigit() and int(value) >= low, value or "absent"
+
+    above = [(unit_name, *protects(cgroup)) for unit_name, cgroup in ancestors()]
+    rows.append((all(ok for _, ok, _ in above), "the system's levels above the user manager hold the router's MemoryLow "
+                 f"({ROUTER_LOW_MB}M: " + ", ".join(f"{u} {v}" for u, _, v in above) + ")",
+                 f"the owner's one-time step: {ancestor_steps()}"))
+    for name in (PARENT, ROUTER_SLICE):
+        ok, value = protects(slice_cgroup(name=name))
+        rows.append((ok, f"{name} holds the router's MemoryLow ({ROUTER_LOW_MB}M: {value})", "bazel run //:dev_slice"))
+    pid = _router_pid(router_state)
+    if pid is not None:
+        try:
+            group_of = next((line[3:] for line in (proc / str(pid) / "cgroup").read_text().splitlines()
+                             if line.startswith("0::")), "")
+        except OSError:
+            group_of = None
+        if group_of is not None:
+            inside = group_of.startswith(slice_cgroup(name=ROUTER_SLICE) + "/")
+            rows.append((inside, f"the router's supervisor (pid {pid}) runs in {ROUTER_SLICE}: {group_of or 'no cgroup'}",
+                         "its next start runs it there (`bazel --router stop`, then any command; or its idle stop)"))
     for s in servers(proc):
         inside = s.cgroup == server_cgroup(s.workspace)
         rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs "
@@ -317,21 +440,23 @@ def install(b: Budget | None = None) -> int:
               f"{config.directory() / 'host.json'} first", file=sys.stderr)
         return 1
     b = b or budget()
-    path, text = unit_path(), slice_unit(b)
-    if not path.is_file() or path.read_text() != text:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        print(f"wrote {path}: MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, CPUQuota {b.cpus * 100}%")
+    for name, text in units(b).items():
+        path = unit_path(name)
+        if not path.is_file() or path.read_text() != text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            print(f"wrote {path}: " + (f"MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, CPUQuota {b.cpus * 100}%"
+                                       if name == SLICE else f"MemoryLow {ROUTER_LOW_MB}M"))
     if not manager_up():
         print(f"systemd's user manager does not answer: {SLICE} starts when this runs again after systemd does "
               f"({WSL_CONF})", file=sys.stderr)
         return 1
-    for step in (("daemon-reload",), ("start", SLICE)):
+    for step in (("daemon-reload",), ("start", SLICE, ROUTER_SLICE)):
         done = _systemctl(*step)
         if done.returncode:
             print(f"systemctl --user {' '.join(step)}: {done.stderr.strip()}", file=sys.stderr)
             return 1
-    print(f"{SLICE} reloaded and started")
+    print(f"{SLICE} and {ROUTER_SLICE} reloaded and started")
     red = [(what, fix) for ok, what, fix in checks(b=b) if not ok]
     for what, fix in red:
         print(f"RED  {what}  -- {fix}")
