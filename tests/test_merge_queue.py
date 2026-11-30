@@ -365,6 +365,33 @@ class Queue(unittest.TestCase):
         self.assertIn(f"superseded by #{second['pr']['number']}", hub.comments[first["pr"]["number"]][-1])
         self.assertEqual(mq.read(first["id"])["state"], "superseded")
 
+    def test_blake_s_request_for_changes_after_the_bot_s_approval_stops_the_push(self):
+        hub = self.on_github()
+        tree = self.agent("a")
+        sha = self.commit(tree, "g.txt", "new\n", "add g")
+        record = mq.submit(tree, "add g", "T1")
+        number = record["pr"]["number"]
+        hub.review(number, "github-actions[bot]", "APPROVED", sha)
+        table = self.root / "state" / "repos.json"
+        settings = json.loads(table.read_text())
+        #: the gate is where Blake's review lands: it runs after the approval was read and before the push
+        settings[str(self.repo)]["gate"] = ["sh", "-c", f"touch {self.root}/gated"]
+        table.write_text(json.dumps(settings))
+        before = self.remote_head()
+        real = mq.gate
+
+        def gate_then_blake(*args, **kwargs):
+            real(*args, **kwargs)
+            hub.review(number, "Blakexx", "CHANGES_REQUESTED", sha, "not this way")
+
+        with mock.patch.object(mq, "gate", gate_then_blake):
+            self.land_all()
+        done = mq.read(record["id"])
+        self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"), done["reasons"])
+        self.assertIn("Blakexx requested changes", done["reasons"][0])
+        self.assertIn("not this way", done["reasons"])
+        self.assertEqual(self.remote_head(), before)
+
     def test_a_contributor_s_pr_is_submitted_as_it_is(self):
         hub = self.on_github()
         other = self.agent("b")

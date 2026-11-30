@@ -6,11 +6,13 @@ real pull requests"): `submit` pushes the HEAD to the queue's branch of its task
 supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
 (`submit --pr N`, a contributor's). The queue lands only an APPROVED PR (`github.approval`: approved at the submitted
 commit by the repository's review workflow, github-actions[bot], or by Blake, whose approval overrides); a request for
-changes at it rejects the submission with the review's blocks. Until a repository's review workflow is live (its
-`repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review (2 below)
-in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes side by side -- a
-repository's approved submissions land one at a time, oldest first, while another repository's land beside them (a
-repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's `lane`). For each:
+changes at it rejects the submission with the review's blocks, and the reviews are read again right before the push
+(`recheck`: Blake's request for changes after the bot's approval stops the landing). Until a repository's review
+workflow is live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's
+own review (2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
+side by side -- a repository's approved submissions land one at a time, oldest first, while another repository's land
+beside them (a repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's
+`lane`). For each:
 
 1. REBASES it onto the remote's current default branch in a worktree the queue owns (`Settings.worktree`, locked so no
    sweep takes it; never an agent's) -- a real conflict rejects it, naming the conflicted files;
@@ -521,6 +523,7 @@ def land(record: dict) -> dict:
                 notes = review_range(tree, repo, base, head, log, settings)
             stage("gate")
             gate(tree, settings, log, task)
+            recheck(record)
             stage("push")
             try:
                 push(tree, branch, head, log, settings)
@@ -622,6 +625,26 @@ def watch_ci(record: dict) -> None:
         except github.GitHubError as error:
             record.setdefault("notes", []).append(f"the PR was not told of the red CI: {error}")
             write(record)
+
+
+def recheck(record: dict) -> None:
+    """The PR's reviews read again at the submitted commit, the last step before the push: a request for changes posted
+    while the submission waited or gated (Blake's after the bot's approval, say) rejects it, and so does an approval
+    the queue landed on that is gone (dismissed); reviews that cannot be read reject it too, since a landing never goes
+    past a review it did not read."""
+    pr = record.get("pr")
+    if not pr:
+        return
+    try:
+        verdict = github.approval(github.client(pr["repo"], clean_env()).reviews(pr["number"]), record["sha"])
+    except github.GitHubError as error:
+        raise Rejected("approval", f"PR #{pr['number']}'s reviews could not be read before the push: {error}") from None
+    if verdict.state == "changes":
+        raise Rejected("approval", f"PR #{pr['number']}: {verdict.by} requested changes at {record['sha'][:12]} "
+                                   "before the push", verdict.body.strip())
+    if record.get("approval") and verdict.state != "approved":
+        raise Rejected("approval", f"PR #{pr['number']}: the approval by {record['approval']['by']} at "
+                                   f"{record['sha'][:12]} is gone (dismissed) before the push")
 
 
 def ready(record: dict, settings: Settings) -> bool:
