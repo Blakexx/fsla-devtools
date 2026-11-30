@@ -24,7 +24,7 @@ target's content is normalized before it is hashed -- Python through `ast.unpars
 else with comments dropped and whitespace collapsed -- so a reformat or a comment edit moves no pin.
 
 Each doc's lock is the file beside it, `<doc>.refs`: one pin per (doc, target), one per line, sorted, so concurrent
-acceptances of different docs or references merge without a conflict. A pin holds the digest, the commit it was
+acceptances of different docs merge without a conflict. A pin holds the digest, the commit it was
 pinned at, and whether a docs pass has read it
 (`init` pins today's references UNREAD). A pinned reference whose target's digest moved is PENDING, and so is one whose
 target vanished. THE GATE FAILS ON ANY REFERENCE NOT CLEAN (a commit that changes what a doc cites re-reads and re-pins
@@ -535,7 +535,7 @@ def mirror_findings(files: set[str]) -> list[str]:
 PYTHON = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 
-#: A doc's lock is `<doc>.refs`: an interpreter header, then one pin per line sorted by target, so concurrent accepts merge.
+#: A doc's lock is `<doc>.refs`: an interpreter header, then one pin per line sorted by target.
 LOCK_SUFFIX = ".refs"
 
 

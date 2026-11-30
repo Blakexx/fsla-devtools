@@ -75,7 +75,8 @@ no pin.
 Each doc's lock is the file beside it, `<doc>.refs` (the doc's name and `.refs`): a header line naming the interpreter, then
 one pin per line, sorted, one per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read
 it. The digest is of the target found by its anchor (a name or a heading), never by line numbers. A lock per doc and a pin
-per line mean two branches that accept different docs, or different references of one doc, merge without a conflict; a
+per line mean two branches that accept different docs merge without a conflict (two that re-pin neighbouring references of
+one doc can still conflict, resolved by taking the base lock and running `accept` again); a
 changed target still fails until its doc is re-accepted.
 The gate fails on any reference not clean: one the lock does not hold, one whose target changed or vanished (PENDING),
 one never read, one that resolves to nothing, and a pin no doc makes any more. Each line names the citing doc:line and
