@@ -109,14 +109,18 @@ def default_branch(repo: Path) -> str:
 
 @dataclass
 class Settings:
-    """How the queue lands one repository: its worktree, its gate, its venv step. `repos.json` in the queue's directory
-    names a repository's by its main checkout's path; a repository it does not name takes the defaults -- the
+    """How the queue lands one repository: its worktree, its gate, its venv step, its push. `repos.json` in the queue's
+    directory names a repository's by its main checkout's path; a repository it does not name takes the defaults -- the
     worktree `<worktrees>/queue-<name>` beside the checkout, the gate `GATE`, the venv step where its root BUILD holds
-    `dev_env`."""
+    `dev_env`, the push to `origin`. A `push` entry (`{"url": ..., "key": ...}`) is the queue's own identity on the
+    remote: the push goes to that URL over ssh with that key alone (a deploy key the branch's ruleset lets through),
+    and no one but the queue reads the key."""
 
     worktree: Path
     gate: list[str] = field(default_factory=lambda: list(GATE))
     prepare: list[str] | None = None
+    push_url: str | None = None
+    push_key: str | None = None
 
     @classmethod
     def of(cls, repo: Path) -> Settings:
@@ -124,7 +128,9 @@ class Settings:
         named = json.loads(table.read_text()).get(str(repo), {}) if table.is_file() else {}
         base = repo.parent / "worktrees" if (repo.parent / "worktrees").is_dir() else repo.parent
         worktree = Path(named.get("worktree") or base / f"queue-{repo.name}").expanduser()
-        return cls(worktree=worktree, gate=named.get("gate", list(GATE)), prepare=named.get("prepare", "default"))
+        pushed = named.get("push") or {}
+        return cls(worktree=worktree, gate=named.get("gate", list(GATE)), prepare=named.get("prepare", "default"),
+                   push_url=pushed.get("url"), push_key=pushed.get("key"))
 
 
 # -- the records ------------------------------------------------------------------------------------------------------
@@ -329,9 +335,14 @@ def gate(tree: Path, settings: Settings, log: Path, task: str) -> None:
                        _quoted(run.stdout + run.stderr))
 
 
-def push(tree: Path, branch: str, head: str, log: Path) -> None:
-    """The remote's default branch fast-forwarded to `head` (never forced); a remote that moved is `Moved`."""
-    run = _run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], tree, log, clean_env(**{PUSH_ENV: "1"}))
+def push(tree: Path, branch: str, head: str, log: Path, settings: Settings) -> None:
+    """The remote's default branch fast-forwarded to `head` (never forced), by the queue's own key where it has one; a
+    remote that moved is `Moved`."""
+    env = clean_env(**{PUSH_ENV: "1"})
+    if settings.push_key:
+        env["GIT_SSH_COMMAND"] = (f"ssh -i {settings.push_key} -o IdentitiesOnly=yes -o IdentityAgent=none "
+                                  "-o StrictHostKeyChecking=accept-new")
+    run = _run(["git", "push", settings.push_url or "origin", f"{head}:refs/heads/{branch}"], tree, log, env)
     if run.returncode:
         git(tree, "fetch", "-q", "origin", branch, check=False)
         moved = git(tree, "merge-base", "--is-ancestor", f"origin/{branch}", head, check=False).returncode != 0
@@ -369,7 +380,7 @@ def land(record: dict) -> dict:
             gate(tree, settings, log, task)
             stage("push")
             try:
-                push(tree, branch, head, log)
+                push(tree, branch, head, log, settings)
             except Moved:
                 continue
             commits = out(tree, "rev-list", "--reverse", f"{base}..{head}").split()

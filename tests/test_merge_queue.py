@@ -189,6 +189,23 @@ class Queue(unittest.TestCase):
         side = subprocess.run(["git", "-C", str(tree), "push", "-q", "origin", "HEAD:refs/heads/side"], env=env)
         self.assertEqual(side.returncode, 0)
 
+    def test_a_push_entry_is_the_queue_s_own_remote(self):
+        own = self.root / "own.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.origin), str(own)], check=True, capture_output=True)
+        table = self.root / "state" / "repos.json"
+        settings = json.loads(table.read_text())
+        settings[str(self.repo)]["push"] = {"url": str(own)}
+        table.write_text(json.dumps(settings))
+        tree = self.agent("a")
+        self.commit(tree, "g.txt", "a\n", "by the queue's remote")
+        record = mq.submit(tree, "by the queue's remote", "T1")
+        before = self.remote_head()
+        self.land_all()
+        done = mq.read(record["id"])
+        self.assertEqual(done["state"], "landed", done["reasons"])
+        self.assertEqual(git(own, "rev-parse", "master"), done["landed"]["head"])
+        self.assertEqual(self.remote_head(), before)
+
     def test_the_queue_s_own_python_path_never_reaches_a_command(self):
         with mock.patch.dict(os.environ, {"PYTHONPATH": "/queue/code", "GIT_INDEX_FILE": "x"}):
             env = mq.clean_env(FSLA_TASK="T1")
