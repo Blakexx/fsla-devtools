@@ -322,14 +322,15 @@ def in_slice(cmd: list[str]) -> list[str]:
 
 def in_router_slice(cmd: list[str]) -> list[str]:
     """The router's supervisor, under "machine" in a transient scope of `ROUTER_SLICE` holding the router's MemoryLow
-    itself (no level protects what the level below it does not claim); where the user manager does not answer it runs
-    as it is, unprotected, and says so -- the router serves every build, so it never waits on its protection."""
+    itself (no level protects what the level below it does not claim); refused, as a Bazel server's start is (`hold`),
+    where the user manager does not answer."""
     if mode() != "machine":
         return cmd
     if not manager_up():
-        print(f"router: systemd's user manager does not answer: the router starts outside {ROUTER_SLICE}, unprotected",
-              file=sys.stderr)
-        return cmd
+        rows = "\n".join(f"  {'ok ' if ok else 'RED'}  {what}" + ("" if ok else f"  -- {fix}")
+                         for ok, what, fix in checks())
+        raise SystemExit(f"router: refused -- host.build_limit is \"machine\" and systemd's user manager does not "
+                         f"answer, so the router cannot start in {ROUTER_SLICE}:\n{rows}")
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={ROUTER_SLICE}",
             f"--property=MemoryLow={ROUTER_LOW_MB}M", "--", *cmd]
 

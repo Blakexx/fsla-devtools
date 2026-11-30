@@ -5,7 +5,7 @@ a fake lock table and a fake cgroup tree, never a live slice (the live one is `f
   where the machine names none), MemoryMax a little above; the slice's unit file and each server's `--local_resources`
   say it, and a reserve that leaves the builds too little is refused.
 - The router's slice and the slice above it hold the router's MemoryLow; its supervisor starts in a scope of that slice
-  holding it too under "machine", and as it is under "server" or where the user manager does not answer.
+  holding it too under "machine" (refused where the user manager does not answer), and as it is under "server".
 - The slice's cgroup nests under the slice its name's prefix names; a workspace's scope is one leaf of it, which its
   server's startup option names under "machine" and nothing names under "server".
 - The process table's Bazel servers are found with their workspace, output base and cgroup; one is busy while its output
@@ -140,7 +140,8 @@ class Paths(Limit):
         self.assertEqual(cmd[cmd.index("--") + 1:], serve)
         self.assertEqual(bl.slice_cgroup(1000, bl.ROUTER_SLICE), bl.manager_cgroup(1000) + "/fsla.slice/fsla-router.slice")
         bl.manager_up = lambda: False
-        self.assertEqual(bl.in_router_slice(serve), serve)
+        with self.assertRaisesRegex(SystemExit, "user manager does not answer, so the router cannot start"):
+            bl.in_router_slice(serve)
 
     def test_a_mode_outside_the_two_is_refused(self):
         self.mode("slice")

@@ -33,7 +33,7 @@ class FrontDoor(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "usage: bazel --heavy"):
             front_door.heavy(["cargo", "test"])
         with self.assertRaisesRegex(SystemExit, "no such directory"):
-            front_door.heavy(["-C", "/nonexistent/t178", "--", "true"])
+            front_door.heavy(["-C", "/nonexistent/heavy-dir", "--", "true"])
         self.assertEqual(self.calls, [])
 
 
