@@ -233,6 +233,31 @@ class Session(SessionCase):
                                   p for p in (str(ROOT), os.environ.get("PYTHONPATH")) if p)})
 
 
+class OlderWorker(unittest.TestCase):
+    def test_a_worker_of_an_older_pin_that_knows_no_ping_is_started_all_the_same(self):
+        """A bundle runs the entry worker of its own fsla-devtools pin: one from before the ping answers it with an
+        error, which is an answer."""
+        from fsla_devtools.timing.pool import Pool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            timing = Path(tmp) / "fsla_devtools" / "timing"
+            timing.mkdir(parents=True)
+            for init in (timing.parent / "__init__.py", timing / "__init__.py"):
+                init.write_text("")
+            (timing / "entry_worker.py").write_text(
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                "    op = json.loads(line)['op']\n"
+                "    if op == 'exit':\n"
+                "        break\n"
+                "    print(json.dumps({'error': f'unknown op {op!r}'}), flush=True)\n")
+            pool = Pool()
+            self.addCleanup(pool.close)
+            worker = pool.worker({"python": sys.executable, "cwd": tmp, "pythonpath": tmp})
+            self.assertTrue(worker.alive)
+            self.assertGreater(pool.start_s(), 0.0)
+
+
 class DeviceAction(SessionCase):
     def run_program(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         return Session.run_program(self, *args, env=env)

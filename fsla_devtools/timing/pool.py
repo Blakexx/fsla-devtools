@@ -3,7 +3,8 @@
 A bundle's worker is an interpreter, a directory, an import path and its PROCESS, `instance` (`0` to the session's
 `processes_per_bundle` less one); every entry of the bundle shares each of them, so a session holds one device context
 per bundle and process, whatever it times. A worker is started when it answers its first `ping`, the seconds that took
-its `start_s` (the session's `start` share).
+its `start_s` (the session's `start` share). A worker of an older bundle's fsla-devtools knows no `ping` and answers it
+with an error, which is an answer all the same: a bundle runs the worker of its own pin.
 """
 from __future__ import annotations
 
@@ -32,7 +33,8 @@ class EntryWorker:
     def alive(self) -> bool:
         return self.process.poll() is None
 
-    def ask(self, request: dict, what: str) -> dict:
+    def ask(self, request: dict, what: str, answered: bool = False) -> dict:
+        """The worker's reply to `request`; its error reply raises, unless `answered` asks only that it answer."""
         try:
             self.process.stdin.write(json.dumps(request) + "\n")
             self.process.stdin.flush()
@@ -43,7 +45,7 @@ class EntryWorker:
         if not line:
             raise RuntimeError(f"{what}: the entry worker exited (exit {self.process.wait()})")
         reply = json.loads(line)
-        if "error" in reply:
+        if "error" in reply and not answered:
             raise RuntimeError(f"{what}: {request['op']} failed:\n{reply['error']}")
         return reply
 
@@ -71,7 +73,7 @@ class Pool:
         if worker is None or not worker.alive:
             began = time.perf_counter()
             worker = self.workers[key] = EntryWorker(env)
-            worker.ask({"op": "ping"}, "the entry worker's start")
+            worker.ask({"op": "ping"}, "the entry worker's start", answered=True)
             worker.start_s = time.perf_counter() - began
         return worker
 

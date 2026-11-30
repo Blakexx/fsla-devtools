@@ -298,5 +298,6 @@ class VerdictQuery(unittest.TestCase):
         (got,) = verdicts(self.root, reference="master")
         self.assertEqual((got["verdict"], got["spread_ms"], got["n_sessions"]), ("regression", 0.2, 4))
 
+
 if __name__ == "__main__":
     unittest.main()
