@@ -75,16 +75,24 @@ tree_test(
     data = [":tree"],
 )
 
-#: every test but the device's, in the hermetic sandbox (the device's are `tests/device_*.py`, the next target); each suite
-#: runs through `fsla_devtools.graph.suite`, which fails a discovery that ran no test (a test file never `git add`ed is not
-#: in the check's copy of the tree)
-tree_test(
-    name = "tests",
-    size = "medium",
-    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests"],
-    data = [":tree"],
-    git = True,
-)
+#: every test but the device's, in the hermetic sandbox (the device's are `tests/device_*.py`, the next target), in
+#: `TEST_SHARDS` shards that run side by side (each test module is in the shard its name hashes to, so a new test file
+#: joins one on its own); each suite runs through `fsla_devtools.graph.suite`, which fails a discovery that ran no test (a
+#: test file never `git add`ed is not in the check's copy of the tree)
+TEST_SHARDS = 6
+
+SHARD_TESTS = [":tests_shard_%d" % shard for shard in range(TEST_SHARDS)]
+
+[
+    tree_test(
+        name = "tests_shard_%d" % shard,
+        size = "medium",
+        cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "--shard", "%d/%d" % (shard, TEST_SHARDS)],
+        data = [":tree"],
+        git = True,
+    )
+    for shard in range(TEST_SHARDS)
+]
 
 #: the tests of the device: the cells realized on the card (torch's CUDA runtime through the driver) and the timing session's
 #: memory pass. They need a device of any architecture (`gpu_device`), so the first execution platform with one runs them:
@@ -142,14 +150,13 @@ hermetic_test(
         ":ruff_e3",
         ":starlark_layout",
         ":stub",
-        ":tests",
         ":dev_slice",
         "//tests/rules:memory.program",
         "//tests/rules:null.program",
         "//tests/rules:planted_test",
         "//tests/rules:probe",
         "//tests/rules:session.program",
-    ],
+    ] + SHARD_TESTS,
 )
 
 #: THE GATE: every check this workspace holds, by name; the merge queue's landing gate (the whole graph less what needs a
@@ -166,6 +173,5 @@ test_suite(
         ":ruff_e3",
         ":starlark_layout",
         ":stub",
-        ":tests",
-    ],
+    ] + SHARD_TESTS,
 )

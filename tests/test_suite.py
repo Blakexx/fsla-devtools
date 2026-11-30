@@ -2,6 +2,7 @@
 that ran a passing test passes, one with a failing test fails."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,26 @@ class RanSomething(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "test_present.py").write_text(FAILING)
             self.assertEqual(run(Path(tmp)).returncode, 1)
+
+
+class Shards(unittest.TestCase):
+    def test_every_test_runs_in_exactly_one_shard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a", "b", "c", "d", "e"):
+                Path(tmp, f"test_{name}.py").write_text(PASSING)
+            counts = 0
+            for index in range(3):
+                done = run(Path(tmp), "--shard", f"{index}/3")
+                self.assertIn(done.returncode, (0, 5), done.stderr)
+                ran = re.search(r"Ran (\d+) test", done.stderr)
+                counts += int(ran[1]) if ran else 0
+            self.assertEqual(counts, 5)
+
+    def test_a_shard_that_finds_no_test_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_present.py").write_text(PASSING)
+            codes = {run(Path(tmp), "--shard", f"{index}/9").returncode for index in range(9)}
+        self.assertEqual(codes, {0, 5})
 
 
 if __name__ == "__main__":

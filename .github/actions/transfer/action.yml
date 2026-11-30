@@ -23,3 +23,10 @@ runs:
                     sent, recv = int(stats.get("bytesSent", 0)), int(stats.get("bytesRecv", 0))
         print(f"transfer: sent {sent} bytes, received {recv} bytes")
         PY
+    # WHERE THE TIME WENT: the profile's phases (loading, analysis, execution) and its critical path, by action
+    - name: the build's phases and critical path
+      if: always()
+      shell: bash
+      run: |
+        profile="$GITHUB_WORKSPACE/.bazel/gate-profile.gz"
+        if [ -f "$profile" ]; then bazel analyze-profile "$profile" 2>&1 | head -150; else echo "no profile: the build wrote none"; fi
