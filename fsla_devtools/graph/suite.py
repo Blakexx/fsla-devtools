@@ -5,8 +5,10 @@ its copy: discovery finds nothing there, and on the environment's Python 3.11 un
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 import unittest
+from pathlib import Path
 
 #: the exit status of a run that found no test (Python 3.12's unittest's `_NO_TESTS_EXITCODE`)
 NO_TESTS = 5
@@ -30,19 +32,21 @@ def select(suite: unittest.TestSuite, index: int, shards: int) -> unittest.TestS
 
 
 def main(argv: list[str]) -> int:
-    shard = None
-    if "--shard" in argv:
-        at = argv.index("--shard")
-        index, shards = (int(part) for part in argv[at + 1].split("/"))
-        shard = (index, shards)
-        argv = argv[:at] + argv[at + 2:]
-    if shard is None:
+    shards = int(os.environ.get("TEST_TOTAL_SHARDS", "1"))
+    index = int(os.environ.get("TEST_SHARD_INDEX", "0"))
+    status = os.environ.get("TEST_SHARD_STATUS_FILE")
+    if status:
+        Path(status).touch()
+    if shards == 1:
         program = unittest.main(module=None, argv=["suite", "discover", *argv], exit=False)
         result = program.result
     else:
-        discovered = unittest.TestLoader().discover(argv[argv.index("-s") + 1] if "-s" in argv else ".",
-                                                    top_level_dir=None)
-        result = unittest.TextTestRunner().run(select(discovered, *shard))
+        discovered = unittest.TestLoader().discover(argv[argv.index("-s") + 1] if "-s" in argv else ".")
+        if discovered.countTestCases() == 0:
+            result = unittest.TestResult()
+        else:
+            result = unittest.TextTestRunner().run(select(discovered, index, shards))
+            return 0 if result.wasSuccessful() else 1
     if result.testsRun == 0:
         print("suite: discovery ran no test -- is the test file tracked (`git add`)? A check's copy of the tree holds "
               "only tracked files", file=sys.stderr)
