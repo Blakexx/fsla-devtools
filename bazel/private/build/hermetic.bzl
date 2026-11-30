@@ -106,7 +106,7 @@ def _serve_every_need_impl(settings, _attr):
 
 #: THE CHECK NEVER INHERITS ITS TARGETS' DEVICE NEEDS (Blake, 2026-11-30): it only reads their definitions, so its
 #: `targets` edge serves every need for analysis -- else a device target among them is incompatible wherever no device
-#: is served (every landing gate's CPU worker), Bazel makes the check incompatible with it, and the device targets'
+#: is served (every gate run's CPU worker), Bazel makes the check incompatible with it, and the device targets'
 #: hermeticity is never checked
 _serve_every_need = transition(
     implementation = _serve_every_need_impl,

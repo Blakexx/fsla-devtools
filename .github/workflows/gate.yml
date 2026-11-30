@@ -1,14 +1,14 @@
 # THE CI GATE, written once for every fsla-org repository (Blake, 2026-11-30: one reusable workflow, each repository a
 # short caller): one command -- `bazel test --config=gate //...`, the gate config fsla-devtools' front door reads for every
 # repository (bazel/gate.bazelrc: the whole graph less what needs a device; a repository's own needs are `build:gate` lines
-# in its .bazelrc), the same command as the local merge queue's gate and the nightly build's -- through the router:
-# BuildBuddy's remote cache and executor (the repository secrets REMOTE_EXECUTOR, REMOTE_KEY, which a pull request from a
-# fork does not get: it builds on the runner's own worker).
+# in its .bazelrc), the same command as the nightly build's -- through the router:
+# BuildBuddy's remote cache and executor (the repository secrets REMOTE_EXECUTOR, REMOTE_KEY; without them it builds on
+# the runner's own worker).
 # THE CALLER (each repository's `.github/workflows/gate.yml`; fsla-devtools' own is ci-gate.yml): its job `gate` on
-# pull_request, merge_group and a push to the default branch (the post-merge check), `permissions: {contents: read}`, one
-# run a pull request (`concurrency: ci-gate-<ref>`, cancelled in progress only on a pull request), `secrets: inherit`
-# (this workflow reads REMOTE_EXECUTOR and REMOTE_KEY), and `uses:` this file at an exact fsla-devtools commit. GitHub names
-# the check `gate / gate` (the caller's job, then this one's): the name the rulesets require.
+# a push to the default branch (the check after each landing), `permissions: {contents: read}`, each run finishing
+# (`concurrency: ci-gate-<ref>`, never cancelled), `secrets: inherit` (this workflow reads REMOTE_EXECUTOR and
+# REMOTE_KEY), and `uses:` this file at an exact fsla-devtools commit. GitHub names the check `gate / gate` (the caller's
+# job, then this one's).
 # The actions it runs are fsla-devtools' own, by commit (a reusable workflow's `./` is the caller's checkout).
 name: gate
 

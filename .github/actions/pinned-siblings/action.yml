@@ -1,9 +1,8 @@
-# THE PINNED SIBLINGS (Blake, 2026-11-30: "the automated review reads the code a pull request depends on"): every fsla-org
+# THE PINNED SIBLINGS (Blake, 2026-11-30): every fsla-org
 # repository this repository's MODULE.bazel pins, at exactly the pinned commit, in one known directory --
 # `<dir>/<repo>@<commit>` and `<dir>/pins.json` ({repo: [commit, ...]}) -- by `fsla_devtools/siblings.py`, which runs
 # from this action's own commit (so a repository pins the action by commit and gets that commit's reading of the pins).
-# One shared step: the CI gate builds from the checkouts (the bench's candidate is its pinned fsla), and each repository's
-# review.yml reads them (Read/Grep/Glob confined to them and the PR's own files). Public repositories over HTTPS, no
+# One shared step: the CI gate builds from the checkouts (the bench's candidate is its pinned fsla). Public repositories over HTTPS, no
 # credential: the checkout is read-only unless `writable` (a build runs in one).
 name: the pinned siblings
 description: every fsla-org repository the module pins, checked out at its pinned commit

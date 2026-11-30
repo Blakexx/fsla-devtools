@@ -5,10 +5,10 @@ carry it. It is a development dependency: nothing a user installs imports it.
 
 | Module | What it is |
 |---|---|
-| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's landing gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
-| `bazel/gate.bazelrc` | the gate config: `bazel test --config=gate //...` is every repository's CI gate, nightly reproducibility build (`build`) and the local merge queue's gate; the front door reads this file for every repository, and a repository's own needs are `build:gate` lines in its tracked `.bazelrc` |
-| `.github/workflows/gate.yml`, `.github/workflows/review.yml` | the CI gate and the automated review, each one reusable workflow (`workflow_call`) every other repository calls from a short caller pinned to an exact commit of this repository, and this one calls through `./` (its own callers `ci-gate.yml`, which runs the pull request's own tree's gate, and `ci-review.yml`, which runs the base branch's review): the gate runs the command above (input `fsla_candidate`: fsla at the pinned commit as the candidate, the bench's), and GitHub names its check `gate / gate`; the review runs on `pull_request_target` (so its caller is always the base branch's), reads the PR's `review:sonnet`/`review:opus` label for the model (input `opus_paths`: the kernel paths that review at Opus whatever the label), takes the repository's standards (input `standards`), gives the reviewer the author's `[dispute]` replies, and approves only a change with no finding (a warn, like a block, is fixed or disputed on the same PR), and dismisses its own earlier approvals before it posts findings |
-| `fsla_devtools.siblings` | the pinned siblings: every fsla-org repository a `MODULE.bazel` pins, checked out read-only at its pinned commit (the composite action `.github/actions/pinned-siblings` runs it, so the CI gate builds from them and the automated review reads them under `pinned/`) |
+| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
+| `bazel/gate.bazelrc` | the gate config: `bazel test --config=gate //...` is every repository's gate: its CI gate and its nightly reproducibility build (`build`); the front door reads this file for every repository, and a repository's own needs are `build:gate` lines in its tracked `.bazelrc` |
+| `.github/workflows/gate.yml` | the CI gate, one reusable workflow (`workflow_call`) every other repository calls from a short caller pinned to an exact commit of this repository, and this one calls through `./` (its own caller `ci-gate.yml`), on a push to the default branch: the check after each landing; it runs the command above (input `fsla_candidate`: fsla at the pinned commit as the candidate, the bench's), and GitHub names its check `gate / gate` |
+| `fsla_devtools.siblings` | the pinned siblings: every fsla-org repository a `MODULE.bazel` pins, checked out read-only at its pinned commit (the composite action `.github/actions/pinned-siblings` runs it, so the CI gate builds from them) |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |
 | `fsla_devtools.cells` | the central cell registry: every input an FSLA measurement or test runs on (carry, layer, producer, QKV), its draw, its seed and the regime it proves, named once; bases and the cells derived from them; each cell's DESCRIPTION (its record and the digest of the code that draws it), a Bazel target (`@<cells>//:<cell>`), and its fields (`@<cells>//:cells.bzl`) |
@@ -27,8 +27,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through and the router it starts (`router`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite whose discovery found no test and runs one shard of it under Bazel's sharding (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
-| `fsla_devtools.services` | the machine's services' one pin: the router, the merge queue and the host agent start from the machine config's pinned fsla-devtools commit (`host.router.devtools`), its checkout under the build cache, never a worktree; the merge queue takes a moved pin between landings, the router at the next command's start check (the pin is part of its restart digest), the host agent at its next start |
-| `fsla_devtools.merge_queue` | the merge queue, the one path to every repository's default branch: an agent submits its committed HEAD with a one-line summary -- a pull request, opened as Blake (the machine's own `gh` login) on the task's queue branch (`fsla_devtools.merge_queue.github`) and reviewed by the repository's review workflow (its `review.yml` under `.github/workflows`, the prompt `fsla_devtools.merge_queue.review`'s by its pinned git blob, approving as github-actions[bot] only where it has no finding, else a comment review carrying every finding, warns as much as blocks) -- and the queue, one a machine started on demand, takes the submissions GitHub's own verdict approves at the submitted commit (the PR's `reviewDecision` under the repository's ruleset: one approval, the bot's; every PR is Blake's own identity, and he overrides the bot's findings by his admin bypass, by hand), one lane a repository (a repository whose workflow and ruleset are not yet live gives no verdict: an unapproved PR there is reviewed once by the queue's own reviewer against the repository's own standards) -- rebased onto the remote's default branch in its own locked worktree, gated (`bazel test //...` less every target that needs a device: each runs in a GPU session), and fast-forwarded by the one push each repository's pre-push hook lets through, by the queue's own deploy key where it has one; a conflict, a request for changes, a review finding (a warn as much as a block) or a gate failure rejects with its reasons, each verdict a "[merge queue]" comment on the PR (closed on landing), and its state is JSON (`status.json`) |
+| `fsla_devtools.services` | the machine's services' one pin: the router and the host agent start from the machine config's pinned fsla-devtools commit (`host.router.devtools`), its checkout under the build cache, never a worktree; the router takes a moved pin at the next command's start check (the pin is part of its restart digest), the host agent at its next start |
 
 The `fsla_devtools` Bazel module (`MODULE.bazel`, `bazel/`) is the rest of the build graph's machinery: its
 environment extension, generic rules and measurement rules ([below](#the-starlark-layout)), in the standard layout.
@@ -37,7 +36,7 @@ environment extension, generic rules and measurement rules ([below](#the-starlar
 
 Every FSLA repository is developed in public, with its whole history. `.github/declarations.json` in a repository
 declares every tracked path (`ships` lists path prefixes; a path is declared when it is an entry or falls under one),
-and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, in the landing gate (`//:declarations`). Its other fields are
+and `python -m fsla_devtools.mirror --check` refuses a tracked path under no entry, in the gate (`//:declarations`). Its other fields are
 the tripwire's own: `allow` names shapes the repository's files may carry, each with its reason, `emails` the addresses
 a file may carry (the author's), and `agent_files` whether `.claude/` and `CLAUDE.md` are refused at any depth (default
 true; a code repository whose agent configuration is public declares `"agent_files": false`).
@@ -532,7 +531,7 @@ under "machine".
 
 One host agent a machine, serving every lock (Blake, 2026-11-29), owned here (`fsla_devtools.agent`; the process is
 `fsla_devtools/agent/server.py`, started on demand from the machine's pinned fsla-devtools -- `fsla_devtools.services`:
-the one pin, `host.router.devtools`'s checkout under the build cache, for the router, the merge queue and the host agent
+the one pin, `host.router.devtools`'s checkout under the build cache, for the router and the host agent
 alike -- and its root-owned copy installed from that checkout): a small process offering a fixed list of operations over a unix socket in
 `host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello {protocol}` (the
 protocol the connection speaks, the protocols the agent speaks, root or not, the machine's cards by uuid and model, its
@@ -682,7 +681,7 @@ THE CHECK NEVER INHERITS ITS TARGETS' DEVICE NEEDS (Blake, 2026-11-30): it only 
 `targets` edge serves every need set for analysis (a transition: `platforms:served` every set, and the analysis-only
 platforms `//platforms:analysis_<arch>` -- each architecture with every grant, a backend that runs nothing -- appended
 after the machine's), so a device target among them is compatible and read on a CPU worker too; without it Bazel would
-make the check incompatible with that target wherever no device is served (every landing gate) and skip it.
+make the check incompatible with that target wherever no device is served (every run of the gate) and skip it.
 An aspect reads every action under the targets -- its command line, environment, a written file's text and the
 repositories its inputs come from -- and the test refuses a machine path in any of them (`fsla_devtools.results.store`'s
 pattern), a machine tool (an absolute path under `/bin`, `/usr`, `/opt`, `/etc`, `/lib`) the allowlist's `machine`
@@ -1694,11 +1693,9 @@ references, on the graph's own environment. `bazel test //...` also builds the m
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, one at two processes a bundle and
 a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
-The merge queue (`fsla_devtools.merge_queue`) runs the whole graph on each landing, rebased onto master -- `bazel test
---config=gate //...` (the config is `bazel/gate.bazelrc`, which the front door reads for every repository: the whole
-graph less every target that needs a device, keeping no analysis state after it; CI's gate and nightly build run the
-same config) on a server that exits after 5 idle minutes (Blake, 2026-11-30: the queue's servers keep
-less); the commit hook (`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
+The whole graph is the gate, run by CI on each push to master -- `bazel test --config=gate //...` (the config is
+`bazel/gate.bazelrc`, which the front door reads for every repository: the whole graph less every target that needs a
+device, keeping no analysis state after it; CI's gate and nightly build run the same config); the commit hook (`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
 
 ## Publishing
 
