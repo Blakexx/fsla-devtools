@@ -4,7 +4,7 @@ platforms themselves are the machine's, written by the front door from the dev c
 (`fsla_devtools.graph.platforms`); no repository names a GPU provider. Docs: README.md#gpu-routing."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
-load("//bazel/private/build:gpu.bzl", "gpu_backend", "need_set_targets")
+load("//bazel/private/build:gpu.bzl", "ANALYSIS_ARCHS", "gpu_backend", "need_set_targets")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -138,6 +138,12 @@ constraint_value(
     constraint_setting = ":gpu_backend",
 )
 
+#: an analysis-only platform's (`analysis_<arch>`, below): nothing runs there
+constraint_value(
+    name = "backend_analysis",
+    constraint_setting = ":gpu_backend",
+)
+
 #: THE NEED SETS THE MACHINE SERVES: the front door sets `served` to every need set one of its execution platforms
 #: satisfies (fsla_devtools.graph.platforms.served, `--@fsla_devtools//platforms:served=sm_86,sm_86+gpu_exclusive,...`),
 #: and a device test is compatible only while its own is among them (gpu.bzl's `needs_compatibility`): `serves_<set>`
@@ -218,6 +224,34 @@ toolchain(
     toolchain = ":executor_backend",
     toolchain_type = ":backend",
 )
+
+#: THE ANALYSIS-ONLY PLATFORMS, one an architecture, each with every device constraint and grant: the platforms a check
+#: that only reads its targets' definitions (the hermetic check, `bazel/private/build/hermetic.bzl`) appends to the
+#: machine's under its transition to serve every need, so a device target is compatible and resolves -- on the machine's
+#: own platform where one serves it, else here -- and the check reads its actions on any machine, a CPU worker's too.
+#: Nothing on that edge runs: the check reads the actions' definitions, never their outputs
+toolchain(
+    name = "analysis",
+    exec_compatible_with = [":backend_analysis"],
+    toolchain = ":analysis_backend",
+    toolchain_type = ":backend",
+)
+
+gpu_backend(name = "analysis_backend")
+
+[platform(
+    name = "analysis_" + arch,
+    constraint_values = [
+        ":" + arch,
+        ":backend_analysis",
+        ":gpu_clock_lock",
+        ":gpu_counters",
+        ":gpu_device",
+        ":gpu_exclusive",
+        ":host_quiet",
+    ],
+    parents = [":host"],
+) for arch in ANALYSIS_ARCHS]
 
 #: THE DEV CONFIG A CPU TIER READS (tier.bzl): the front door sets this flag to `@host_platforms//:local_config/host.json`,
 #: the locks' keys of this machine's config, so a tier is keyed on them and reads no other; unset (a build by a commit's own

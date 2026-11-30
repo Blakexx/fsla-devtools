@@ -658,6 +658,11 @@ gate holds one over its gate's targets, `hermetic_test(name = "hermetic", target
 file of its own that extends this module's default, `bazel/hermetic.json`; `cc = True` for a workspace that compiles C++). A workspace with no environment of this module's -- a public module
 that takes this one only as a dev dependency -- runs it on its own standard-library interpreter instead, `python =
 "@rules_python//python/bin:python", check = "@<hermetic>//:check"` (the `hermetic` tag's repository).
+THE CHECK NEVER INHERITS ITS TARGETS' DEVICE NEEDS (Blake, 2026-11-30): it only reads their definitions, so its
+`targets` edge serves every need set for analysis (a transition: `platforms:served` every set, and the analysis-only
+platforms `//platforms:analysis_<arch>` -- each architecture with every grant, a backend that runs nothing -- appended
+after the machine's), so a device target among them is compatible and read on a CPU worker too; without it Bazel would
+make the check incompatible with that target wherever no device is served (every landing gate) and skip it.
 An aspect reads every action under the targets -- its command line, environment, a written file's text and the
 repositories its inputs come from -- and the test refuses a machine path in any of them (`fsla_devtools.results.store`'s
 pattern), a machine tool (an absolute path under `/bin`, `/usr`, `/opt`, `/etc`, `/lib`) the allowlist's `machine`

@@ -27,6 +27,12 @@ NEEDS = {
 }
 
 _ARCHS = [n for n in NEEDS if n.startswith("sm_")]
+#: the architectures `//platforms:analysis_<arch>` is written for, one analysis-only platform each
+ANALYSIS_ARCHS = _ARCHS
+
+def analysis_platforms():
+    """The analysis-only platforms (`//platforms:analysis_<arch>`), as the hermetic check's transition appends them."""
+    return [Label("//platforms:analysis_" + arch) for arch in _ARCHS]
 #: the needs a device test may declare beside an architecture: `gpu_device` and the grants
 _GRANTS = [n for n in NEEDS if not n.startswith("sm_")]
 

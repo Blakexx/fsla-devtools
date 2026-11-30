@@ -16,6 +16,7 @@ and `check`, the environment extension's `hermetic` repository's `:check`.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(":common.bzl", "environment", "venv_line")
+load(":gpu.bzl", "SERVED", "analysis_platforms", "need_sets")
 
 HermeticInfo = provider(
     doc = "The action rows of a target and everything under it, one JSON file a target and configuration.",
@@ -90,6 +91,29 @@ hermetic_actions = aspect(
     doc = "Every action under a target, as rows the hermetic check reads.",
 )
 
+_PLATFORMS = "//command_line_option:extra_execution_platforms"
+_TOOLCHAINS = "//command_line_option:extra_toolchains"
+
+def _serve_every_need_impl(settings, _attr):
+    """The check's targets read as served on every need set: a device target is compatible however few needs this
+    machine serves, and its device steps resolve onto this machine's platforms where one serves them, else onto the
+    analysis-only platforms appended after them (`//platforms:analysis_<arch>`, whose backend runs nothing)."""
+    return {
+        str(SERVED): need_sets(),
+        _PLATFORMS: settings[_PLATFORMS] + [str(p) for p in analysis_platforms()],
+        _TOOLCHAINS: settings[_TOOLCHAINS] + [str(Label("//platforms:analysis"))],
+    }
+
+#: THE CHECK NEVER INHERITS ITS TARGETS' DEVICE NEEDS (Blake, 2026-11-30): it only reads their definitions, so its
+#: `targets` edge serves every need for analysis -- else a device target among them is incompatible wherever no device
+#: is served (every landing gate's CPU worker), Bazel makes the check incompatible with it, and the device targets'
+#: hermeticity is never checked
+_serve_every_need = transition(
+    implementation = _serve_every_need_impl,
+    inputs = [_PLATFORMS, _TOOLCHAINS],
+    outputs = [str(SERVED), _PLATFORMS, _TOOLCHAINS],
+)
+
 _HERMETIC_TEST = """\
 #!/bin/bash
 # the hermetic check (fsla_devtools' hermetic_test): the actions under the gate's targets, the lockfile's recorded inputs,
@@ -151,7 +175,8 @@ _hermetic_test = rule(
     implementation = _hermetic_test_impl,
     test = True,
     attrs = {
-        "targets": attr.label_list(mandatory = True, aspects = [hermetic_actions], doc = "the gate's targets, read whole"),
+        "targets": attr.label_list(mandatory = True, aspects = [hermetic_actions], cfg = _serve_every_need,
+                                  doc = "the gate's targets, read whole, every need served (`_serve_every_need`)"),
         "allowlist": attr.label(allow_single_file = [".json"], doc = "the workspace's own allowlist, after the default"),
         "lock": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel.lock"),
         "bazelrc": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's .bazelrc"),
