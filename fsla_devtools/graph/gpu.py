@@ -163,10 +163,9 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     disk = {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
                            "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}}
     own = {"disk": {"ref_store": {"name": "BOX_DISK"}}}
-    #: the volume's store is a named store the chain refers to, never a filesystem store in the chain: NativeLink's
-    #: ref_store does not claim file-update optimization, a bare filesystem store does, and a store that claims it has
-    #: the action's output file MOVED in (a rename out of `work_directory`, on the box's disk, across devices onto the
-    #: Volume: EXDEV, every action that wrote an output faulted, T184). Behind a ref the chain streams a copy to it.
+    #: the volume's store is a named store the chain reaches by ref_store: NativeLink's ref_store does not claim
+    #: file-update optimization and a bare filesystem store does, which would have the action's output file moved into
+    #: the Volume out of `work_directory`, a rename across devices; behind a ref the chain streams a copy to it
     volume_store = None
     if volume:
         volume_store = {"name": "VOLUME", "filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",

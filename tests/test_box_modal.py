@@ -421,8 +421,8 @@ class Worker(_Modal):
         self.assertEqual(tiers["fast"], {"ref_store": {"name": "BOX_DISK"}})
         self.assertEqual(stores["BOX_DISK"]["filesystem"]["content_path"], f"{gpu.BOX_ROOT}/cas")
         middle = tiers["slow"]["fast_slow_union"]
-        #: the Volume's store is reached by ref (T184): a filesystem store directly in the chain is handed the action's
-        #: output file to rename from the box's disk, across devices (EXDEV); a ref streams a copy instead
+        #: the Volume's store is reached by ref: a filesystem store directly in the chain is handed the action's output
+        #: file to rename from the box's disk, across devices; a ref streams a copy instead
         self.assertEqual(middle["fast"], {"ref_store": {"name": "VOLUME"}})
         self.assertEqual(stores["VOLUME"]["filesystem"]["content_path"], "/vol/cas")
         self.assertEqual(stores["VOLUME"]["filesystem"]["temp_path"], "/vol/tmp-cas")
