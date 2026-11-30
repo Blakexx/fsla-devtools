@@ -521,8 +521,10 @@ class Queue(unittest.TestCase):
     def test_a_queue_on_other_code_than_the_pin_s_restarts_into_it_between_landings(self):
         from fsla_devtools import services
 
-        self.assertIsNone(services.running(Path("/x/worktrees/t1")))
-        self.assertEqual(services.running(Path("/c/devtools/" + "a" * 40)), "a" * 40)
+        with mock.patch.object(services, "pinned", lambda: "a" * 40), \
+                mock.patch.object(services, "cached", lambda commit: services.ROOT):
+            self.assertFalse(services.stale(), "the pin's own checkout is not stale")
+            self.assertEqual(services.checkout(), services.ROOT)
         tree = self.agent("a")
         self.commit(tree, "g.txt", "a\n", "waits for the new queue")
         record = mq.submit(tree, "waits for the new queue", "T1")

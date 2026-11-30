@@ -7,7 +7,8 @@ ON EVERY MACHINE THAT BUILDS (a desk, CI) the front door starts the agent on dem
 a connection for the command's whole run, so the agent never idles out under a build whose tests will need it; with no
 connection for `host.agent_idle_secs` it exits. It starts as root through one sudoers rule naming only its installed copy
 (`INSTALLED`, a root-owned copy of `server.py`: `bazel --agent rule` prints the rule and the install), and where that
-rule is not installed (CI, where no privileged operation is offered), as the user from this checkout -- the GPU and
+rule is not installed (CI, where no privileged operation is offered), as the user from the machine's pinned fsla-devtools
+(`fsla_devtools.services`; this checkout where none is pinned) -- the GPU and
 quiet locks alike, and the clock lock only where its backend needs no root (WSL's scheduled tasks). An agent an older
 checkout started that lacks a lock this one takes (`NEEDED`) or speaks an older protocol than this checkout's
 (`server.PROTOCOL`: 2, the GPU lock a card) is replaced once nothing is held of it. ON A BOX it is a
@@ -344,7 +345,7 @@ def checks() -> list[tuple[bool, str, str]]:
     current = installed_current()
     rows = [(True, f"host agent at {socket_path()}: {describe(hello)}", "")]
     if current is False:
-        rows.append((False, f"host agent: the installed copy {INSTALLED} is not this checkout's agent",
+        rows.append((False, f"host agent: the installed copy {INSTALLED} is not the machine's pinned agent",
                      "bazel --agent rule (reinstall the copy)"))
     elif current is None:
         rows.append((True, f"host agent: no root copy installed ({INSTALLED}); it runs as the user", ""))

@@ -1434,15 +1434,10 @@ def _refuse_unready(router: dict) -> None:
 def owner_checkout(router: dict) -> Path | None:
     """The checkout of the router's owner (`host.router.devtools`, `REMOTE`), fetched under the build cache on its first
     use by the stub's own `checkout`; None where the config names no owner or the owner's code is this process's."""
-    from fsla_devtools.graph import front_door
+    from fsla_devtools import services
 
-    commit = router.get("devtools")
-    if not commit:
-        return None
-    tree = Path(config.machine("host.build_cache")) / "devtools" / commit
-    if front_door.CHECKOUT.resolve() == tree.resolve():
-        return None
-    return _stub().checkout(commit, REMOTE)
+    tree = services.checkout(router.get("devtools"))
+    return None if tree is None or tree == services.ROOT else tree
 
 
 def _stub():

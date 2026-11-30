@@ -678,7 +678,7 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False, 
             busy = {lane for lane, thread in lanes.items() if thread.is_alive()}
             if follow_pin and not busy and services.stale():
                 print(f"merge queue: the machine's pinned fsla-devtools is {services.pinned()}, this queue's code is "
-                      f"{services.running() or services.ROOT}: restarting from the pin", file=sys.stderr, flush=True)
+                      f"{services.ROOT}: restarting from the pin", file=sys.stderr, flush=True)
                 restart = True
                 break
             waiting = [r for r in records() if r["state"] == "waiting"]
