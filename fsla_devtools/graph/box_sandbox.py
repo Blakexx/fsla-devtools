@@ -83,14 +83,44 @@ def _rule(path: str, perms: str) -> str:
     return f"  deny {glob[:-1]}{{,/**}} {perms},\n" if glob.endswith("/") else f"  deny {glob} {perms},\n"
 
 
+#: THE ONE SYSCTL AN ACTION'S SANDBOX WRITES (A2, GPU session 4, on the box): Bazel's linux-sandbox, making the action's
+#: own network namespace (`-N`, the `network` feature), writes that namespace's `net/ipv4/ping_group_range`
+#: (process-tools.cc: `fopen(/proc/sys/net/ipv4/ping_group_range)`), which a denial of every write under /proc/sys
+#: refused. A network namespace's own sysctl, it reaches no other namespace's; every other write under /proc/sys stays
+#: denied
+SANDBOX_SYSCTL = ("net", "ipv4", "ping_group_range")
+
+
+def _not_name(name: str) -> str:
+    """An AppArmor alternation matching every path segment but `name`: its classes exclude "/" (a negated class matches
+    it otherwise: docker's own template's `[^0-9]` reached under /proc/sys, A2), and `?` and `*` never match it."""
+    parts = [f"{name[:i]}[^{name[i]}/]*" for i in range(len(name))] + [name[:i] for i in range(1, len(name))]
+    return "{" + ",".join([*parts, f"{name}?*"]) + "}"
+
+
+def sysctl_write_rules(base: str = "@{PROC}/sys", keep: tuple[str, ...] = SANDBOX_SYSCTL) -> str:
+    """Denials of every write under `base` but `keep`'s one file: at each level of its path, every other entry."""
+    out, at = [], base
+    for name in keep:
+        out.append(f"  deny {at}/{_not_name(name)}{{,/**}} w,\n")
+        at = f"{at}/{name}"
+    out.append(f"  deny {at}/** w,\n")
+    return "".join(out)
+
+
 def mask_rules() -> str:
-    """Docker's masks as AppArmor denials: a masked path is closed whole, a read-only one to every write."""
-    return "".join([_rule(p, "rwklx") for p in MASKED_PATHS] + [_rule(p, "wklx") for p in READONLY_PATHS])
+    """Docker's masks as AppArmor denials: a masked path is closed whole, a read-only one to every write -- /proc/sys to
+    every write but the sandbox's own network namespace's one sysctl (`SANDBOX_SYSCTL`)."""
+    readonly = [_rule(p, "wklx") for p in READONLY_PATHS if p != "/proc/sys/"]
+    return "".join([_rule(p, "rwklx") for p in MASKED_PATHS] + readonly
+                   + [_rule("/proc/sys/", "klx"), sysctl_write_rules()])
 
 
 def apparmor_profile(abi4: bool = True) -> str:
     """Docker's default AppArmor profile (moby's template) with the namespace and its mounts allowed and docker's masks
-    as denials (`mask_rules`). `abi4`: the host's AppArmor has the 4.0 policy ABI (the `userns` rule and the sysctl that
+    as denials (`mask_rules`); the template's denial of writes under /proc's non-process directories keeps "/" out of its
+    classes, so it stays within one segment as it means to (its `[^0-9]` matched "/", reaching /proc/sys/net/...).
+    `abi4`: the host's AppArmor has the 4.0 policy ABI (the `userns` rule and the sysctl that
     needs it); a host without it has neither, and the profile only allows the mounts."""
     text = f"""abi <abi/4.0>,
 #include <tunables/global>
@@ -107,8 +137,7 @@ profile {APPARMOR_NAME} flags=(attach_disconnected,mediate_deleted) {{
   signal (receive) peer=unconfined,
   signal (send,receive) peer={APPARMOR_NAME},
   deny @{{PROC}}/* w,
-  deny @{{PROC}}/{{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}}/** w,
-  deny @{{PROC}}/sys/[^k]** w,
+  deny @{{PROC}}/{{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}}/** w,
   deny @{{PROC}}/sys/kernel/{{?,??,[^s][^h][^m]**}} w,
   deny @{{PROC}}/sysrq-trigger rwklx,
   deny @{{PROC}}/kcore rwklx,

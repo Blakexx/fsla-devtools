@@ -1402,10 +1402,14 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 | `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](#placement)); none: the book is not reconciled |
 
 **The box's worker** is [the one worker](#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
-image, every GPU through CDI (`container.Spec.cdi`: the NVIDIA runtime's hook mounts a populated tmpfs over
-/proc/driver/nvidia, under which linux-sandbox's proc mount is refused; the spec is written before each start, and the
-prepare runs linux-sandbox in the worker's own container shape, `gpu.SANDBOX_CHECK`, failing with the proc mounts where
-it cannot), the box's root, marks and settings mounted, the box's security options; its relays to the tunnels,
+image, every GPU through CDI (`container.Spec.cdi`; A2, found on a box: a proc mount in a user namespace -- every
+linux-sandbox's -- is refused while any mount covers part of the container's proc, and the toolkit's own spec, in
+/var/run/cdi, carries the `disable-device-node-modification` hook, which bind-mounts a params file over
+/proc/driver/nvidia/params: the spec is written there without that hook before each start of the worker; and the box's
+AppArmor profile denies every write under /proc/sys but the one linux-sandbox's `-N` makes in its own network namespace,
+`net/ipv4/ping_group_range` -- docker's own template rule, whose negated classes match "/", had denied it too; the
+prepare runs linux-sandbox in the worker's own container shape, `gpu.SANDBOX_CHECK`, failing with the proc mounts on
+stderr where it cannot), the box's root, marks and settings mounted, the box's security options; its relays to the tunnels,
 `fsla-box-relay.service`, and the tunnels' ports on the box's loopback its only way out -- and, where its entry reads
 BuildBuddy directly (the presence rule's last tier), its `remote` relay to `remote.buildbuddy.io:443` alone, the
 container's own name for that host its loopback (`gpu.BUILDBUDDY_HOSTS`), TLS end to end; a Modal sandbox names

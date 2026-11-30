@@ -461,8 +461,12 @@ class Configs(_Box):
         #: proc mount is refused under it -- the box's GPUs come through CDI, its spec written before each start, and the
         #: prepare checks the sandbox in the worker's own container shape, failing with the proc mounts where it cannot
         self.assertNotIn("--gpus", wunit)
-        self.assertIn("ExecStartPre=/bin/bash -c 'nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null'",
-                      wunit)
+        #: A2 (on the box): the toolkit's own spec (/var/run/cdi, its refresh service's) carries a hook that mounts a
+        #: params file over /proc/driver/nvidia/params, under which the sandbox's proc mount is refused: the spec is
+        #: written there without it, after that service
+        self.assertIn("ExecStartPre=/bin/bash -c 'nvidia-ctk cdi generate --disable-hook disable-device-node-modification "
+                      "--output=/var/run/cdi/nvidia.yaml >/dev/null && rm -f /etc/cdi/nvidia.yaml'", wunit)
+        self.assertIn("After=docker.service nvidia-cdi-refresh.service", wunit)
         check = script[script.index("step sandbox-check"):script.index("step units")]
         for part in ("docker run --rm --name fsla-sandbox-check", "--device nvidia.com/gpu=all",
                      "$(cat /etc/fsla-box/security-opts)", f"$(cat {gpu.WORKER_IMAGE_FILE})",
@@ -586,6 +590,8 @@ class SandboxProfiles(unittest.TestCase):
             rule = f"  deny {glob[:-1]}{{,/**}} rwklx,\n" if path.endswith("/") else f"  deny {glob} rwklx,\n"
             self.assertIn(rule, text)
         for path in box_sandbox.READONLY_PATHS:
+            if path == "/proc/sys/":
+                continue
             glob = path.replace("/proc/", "@{PROC}/", 1)
             rule = f"  deny {glob[:-1]}{{,/**}} wklx,\n" if path.endswith("/") else f"  deny {glob} wklx,\n"
             self.assertIn(rule, text)
@@ -598,7 +604,53 @@ class SandboxProfiles(unittest.TestCase):
         self.assertEqual({p.rstrip("/") for p in box_sandbox.READONLY_PATHS},
                          {"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"})
         # the rules sit inside the profile's block, before its close
-        self.assertLess(text.index("deny @{PROC}/sys{,/**} wklx,"), text.rindex("}\n"))
+        self.assertLess(text.index("deny @{PROC}/sys{,/**} klx,"), text.rindex("}\n"))
+
+    def test_every_write_under_proc_sys_is_denied_but_the_sandbox_s_own_network_namespace_s_ping_range(self):
+        """A2 (on the box): linux-sandbox's `-N` writes its new namespace's net/ipv4/ping_group_range; docker's template
+        rule's negated classes matched "/" and so reached all of /proc/sys. AppArmor's matching as modelled here: `*` and
+        `?` never match "/", `**` does, and a negated class matches "/" unless it names it."""
+        import re
+
+        def regex(glob: str) -> str:
+            out, i = "", 0
+            while i < len(glob):
+                if glob.startswith("**", i):
+                    out, i = out + ".*", i + 2
+                elif glob[i] == "{":
+                    depth, j, parts, begun = 0, i, [], i + 1
+                    while True:
+                        depth += {"{": 1, "}": -1}.get(glob[j], 0)
+                        if glob[j] == "," and depth == 1:
+                            parts.append(glob[begun:j])
+                            begun = j + 1
+                        if depth == 0:
+                            break
+                        j += 1
+                    parts.append(glob[begun:j])
+                    out, i = out + "(?:" + "|".join(regex(part) for part in parts) + ")", j + 1
+                elif glob[i] == "[":
+                    j = glob.index("]", i)
+                    out, i = out + glob[i:j + 1], j + 1
+                else:
+                    out, i = out + {"*": "[^/]*", "?": "[^/]"}.get(glob[i], re.escape(glob[i])), i + 1
+            return out
+
+        text = box_sandbox.apparmor_profile()
+        writes = [m.group(1).replace("@{PROC}", "/proc")
+                  for m in re.finditer(r"^  deny (\S+) [rwklx]*w[rwklx]*,$", text, re.M)]
+
+        def denied(path: str) -> list[str]:
+            return [g for g in writes if re.fullmatch(regex(g), path)]
+
+        self.assertEqual(denied("/proc/sys/net/ipv4/ping_group_range"), [])
+        for path in ("/proc/sys/net/ipv4/ip_forward", "/proc/sys/kernel/sysrq", "/proc/sys/vm/swappiness",
+                     "/proc/sys/net/ipv4/ping_group_rangex", "/proc/sys/net/ipv6/conf/all/forwarding",
+                     "/proc/sysrq-trigger", "/proc/kcore", "/proc/bus/pci/x", "/proc/driver/x", "/proc/acpi/x"):
+            self.assertTrue(denied(path), path)
+        #: docker's own rule, unmended, reached the ping range (its classes match "/")
+        self.assertTrue(re.fullmatch(regex("/proc/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/**"),
+                                     "/proc/sys/net/ipv4/ping_group_range"))
         # systempaths=unconfined only with the profile that holds the masks; never a capability
         self.assertEqual(box_sandbox.security_opts(), ["--security-opt", "seccomp=/etc/fsla-box/seccomp.json",
                                                        "--security-opt", "apparmor=fsla-box-action",

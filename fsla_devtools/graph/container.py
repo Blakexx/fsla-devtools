@@ -162,14 +162,26 @@ class Docker:
             "fi\n"
             "docker --version\n")
 
+    #: WHERE DOCKER READS THE GPUS' CDI SPEC FIRST: /var/run/cdi, where the toolkit's own refresh service
+    #: (`nvidia-cdi-refresh`) writes one at every boot, over /etc/cdi's
+    CDI_SPEC = "/var/run/cdi/nvidia.yaml"
+    #: THE ONE CDI HOOK THE SPEC LEAVES OUT (A2, on the box): `disable-device-node-modification` bind-mounts a params file
+    #: over /proc/driver/nvidia/params in the container (`/nvct-params`), and a proc mount in a user namespace -- every
+    #: linux-sandbox's -- is refused while any mount covers part of the container's proc; the container cannot make
+    #: device nodes anyway (no CAP_MKNOD use, no new nodes under its /dev)
+    CDI_LEFT_OUT = "disable-device-node-modification"
+
     def cdi_shell(self) -> str:
-        """The machine's CDI spec of its GPUs written (`Spec.cdi`), from its driver as it is now: at a box's prepare
-        and before each start of its worker."""
-        return "nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null"
+        """The machine's CDI spec of its GPUs written (`Spec.cdi`) where Docker reads it first (`CDI_SPEC`), from its
+        driver as it is now and without `CDI_LEFT_OUT`: at a box's prepare and before each start of its worker, after
+        the toolkit's own refresh (which writes the spec with the hook)."""
+        return (f"nvidia-ctk cdi generate --disable-hook {self.CDI_LEFT_OUT} --output={self.CDI_SPEC} >/dev/null && "
+                "rm -f /etc/cdi/nvidia.yaml")
 
     def unit_after(self) -> str:
-        """What a box's worker unit starts after."""
-        return "docker.service"
+        """What a box's worker unit starts after: the runtime and the toolkit's CDI refresh (`cdi_shell` writes over its
+        spec)."""
+        return "docker.service nvidia-cdi-refresh.service"
 
 
 RUNTIMES = {"docker": Docker}

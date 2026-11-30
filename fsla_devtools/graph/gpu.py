@@ -243,11 +243,11 @@ def worker_spec(image: str = "@IMAGE@"):
 
 #: THE SANDBOX'S CHECK in the worker's own container shape (the recipe's `sandbox-check` step): Bazel's linux-sandbox
 #: running a trivial command with the entrypoint's features (`worker.ACTION`: its own mount, pid, user and network
-#: namespaces, a fresh proc), refused at the prepare with the container's proc mounts where it cannot -- never first
-#: found by an action (GPU session 4)
+#: namespaces, a fresh proc), refused at the prepare with the container's proc mounts where it cannot -- on stderr,
+#: which the start's report keeps (`refreshed`) -- never first found by an action (GPU session 4)
 SANDBOX_CHECK = ("mkdir -p /tmp/r/w && @LS@ -h /tmp/r -W /tmp/r/w -M /bin -m /bin -M /usr -m /usr -M /lib -m /lib "
-                 "-M /lib64 -m /lib64 -N -H -R -- /bin/true || { echo 'the sandbox check failed; the proc mounts:'; "
-                 "grep ' /proc' /proc/self/mountinfo; exit 1; }")
+                 "-M /lib64 -m /lib64 -N -H -R -- /bin/true || { echo 'the sandbox check failed; the proc mounts:' >&2; "
+                 "grep ' /proc' /proc/self/mountinfo >&2; exit 1; }")
 
 
 def sandbox_check_spec(image: str = "@IMAGE@"):
@@ -1399,7 +1399,11 @@ def refreshed(kind: str, provider: object, settings: dict, names: list[str], sta
     done = subprocess.run(ssh_argv(settings, box.address, "bash -s"), input=prepare_script(grants), text=True,
                           capture_output=True, timeout=1800)
     if done.returncode:
-        print(f"gpu: the recipe failed on the box (exit {done.returncode}): {done.stderr[-400:]}", file=sys.stderr)
+        #: the whole run kept beside the box's state, its last step's diagnosis (the sandbox check's proc mounts) printed
+        kept = state_path(_kind(box.kind)).with_name(f"prepare-{_kind(box.kind)}.log")
+        kept.write_text(done.stdout + "\n-- stderr --\n" + done.stderr)
+        print(f"gpu: the recipe failed on the box (exit {done.returncode}); its output is in {kept}; the end of its "
+              f"stderr:\n{done.stderr[-4000:]}", file=sys.stderr)
         return False
     close_tunnel(state)
     made = provider.save_image(box, settings["image"], recipe_digest_of(grants))

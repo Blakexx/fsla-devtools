@@ -5,7 +5,7 @@
   {"doc": "README.md", "pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "d93295c50c3176d5", "target": "README.md#bazel-run"},
   {"doc": "README.md", "pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "c425044c3943f58b", "target": "README.md#bundles"},
   {"doc": "README.md", "pinned_at": "02189ab5ac5f", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "README.md#device-actions"},
-  {"doc": "README.md", "pinned_at": "8fa090bda3e6", "reviewed": true, "sha256": "0a690bbe3a510ea7", "target": "README.md#gpu-boxes"},
+  {"doc": "README.md", "pinned_at": "5853aa72ffe9", "reviewed": true, "sha256": "06b697ffb4be7d35", "target": "README.md#gpu-boxes"},
   {"doc": "README.md", "pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "f96837df070e824e", "target": "README.md#gpu-routing"},
   {"doc": "README.md", "pinned_at": "41cf0036c825", "reviewed": true, "sha256": "7b484dc80db9037f", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "20b1845bac641505", "target": "README.md#placement"},
