@@ -72,7 +72,11 @@ file or directory, checked only to exist. A target is hashed normalized -- Pytho
 docstrings dropped, the rest with comments dropped and whitespace collapsed -- so a reformat or a comment edit moves
 no pin.
 
-The lock holds one pin per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read it.
+Each doc's lock is the file beside it, `<doc>.refs` (the doc's name and `.refs`): a header line naming the interpreter, then
+one pin per line, sorted, one per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read
+it. The digest is of the target found by its anchor (a name or a heading), never by line numbers. A lock per doc and a pin
+per line mean two branches that accept different docs, or different references of one doc, merge without a conflict; a
+changed target still fails until its doc is re-accepted.
 The gate fails on any reference not clean: one the lock does not hold, one whose target changed or vanished (PENDING),
 one never read, one that resolves to nothing, and a pin no doc makes any more. Each line names the citing doc:line and
 the target, and the run ends with the one command that re-pins once the sentence has been read against the target. The
@@ -97,7 +101,6 @@ A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attribu
 
 | Attribute | What it is |
 |---|---|
-| `lock` | the lock's path in the checkout |
 | `packages` | the package roots a dotted name resolves under, each to the directory it imports from (`""` for the root) |
 | `mirrors` | MIRROR RULES, in order: a doc under the key's prefix describes the source at the value's prefix and the doc's stem (`docs/internals/` -> `csrc/src/`: `docs/internals/a/b.md` mirrors `csrc/src/a/b.cu`), and on it a bare name in code font cites that source's primitive |
 | `complete` | the mirror rules (their doc prefixes) that are exhaustive: every C++ source under their sources has a page, and their pages name only identifiers the tree carries |
@@ -108,7 +111,7 @@ A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attribu
 | `anchor` | the workspace's `MODULE.bazel` |
 
 The test runs in the checkout, outside the sandbox and never cached: its input is the tracked tree and its history.
-This repository's own (`//:docrefs`, in the gate) pins this README's citations in `references.lock.json`.
+This repository's own (`//:docrefs`, in the gate) pins this README's citations in `README.md.refs`.
 
 ## <a id="timing"></a>The timing system
 

@@ -30,6 +30,6 @@
     "file:@fsla_devtools//bazel/private/build/store.bzl": "THE STORE STEP writes into the store's checkout (the results mount), which no action key holds: `no-cache`, so it runs every time it is built and the store itself says what it already holds (`Store.put`'s `unless_stored`, a sample's run) -- a cached result would skip a write into a checkout that was reset, moved or replaced (another store.root) since"
   },
   "runs": {
-    "kind:_docrefs_test": "THE DOC REFERENCES' COMMANDS (`bazel run //:docrefs -- pending|accept|prune|init|move`): they read the checkout's docs and history in place and rewrite its references lock (docs/references.lock.json) and, for `move`, the citing docs -- the checkout's own files, which no action may write; they compute no result"
+    "kind:_docrefs_test": "THE DOC REFERENCES' COMMANDS (`bazel run //:docrefs -- pending|accept|prune|init|move`): they read the checkout's docs and history in place and rewrite its docs' reference locks (`<doc>.refs`, beside each doc) and, for `move`, the citing docs -- the checkout's own files, which no action may write; they compute no result"
   }
 }

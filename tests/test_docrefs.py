@@ -15,7 +15,7 @@ from pathlib import Path
 from fsla_devtools import docrefs
 
 #: the configuration the tests run under, as a repository's `docrefs_test` hands it
-FLAGS = ["--lock", "docs/references.lock.json", "--package", "fsla=", "--package", "tools=", "--package",
+FLAGS = ["--package", "fsla=", "--package", "tools=", "--package",
          "bench=measure", "--mirror", "docs/internals/tools/=tools/", "--mirror", "docs/internals/=csrc/src/",
          "--complete", "docs/internals/", "--exclude", "docs/LEDGER.md"]
 CODE_V1 = "def f(x):\n    return x + 1\n"
@@ -197,10 +197,52 @@ class Gate(Tree):
         self.assertEqual(self.run_tool("accept", "--whole", "docs/p.md")[0], 0)
         self.assertEqual(self.run_tool()[0], 0)
 
-    def test_the_lock_is_one_file_at_the_configured_path_naming_its_interpreter(self):
+    def test_each_doc_has_its_own_lock_beside_it_one_sorted_pin_per_line_under_the_interpreter_header(self):
+        self.plant({"docs/q.md": "# Q\n\nSee `fsla/a.py`'s `f` and `fsla/a.py`'s `g`.\n",
+                    "fsla/a.py": CODE_V1 + "\n\ndef g():\n    pass\n"})
         self.run_tool("init")
-        lock = json.loads((self.root / "docs" / "references.lock.json").read_text())
-        self.assertEqual((lock["python"], [r["target"] for r in lock["references"]]), (docrefs.PYTHON, ["fsla/a.py::f"]))
+        lines = (self.root / "docs" / "p.md.refs").read_text().splitlines()
+        self.assertEqual(json.loads(lines[0]), {"python": docrefs.PYTHON})
+        self.assertEqual([json.loads(line)["target"] for line in lines[1:]], ["fsla/a.py::f"])
+        lines = (self.root / "docs" / "q.md.refs").read_text().splitlines()
+        self.assertEqual([json.loads(line)["target"] for line in lines[1:]], ["fsla/a.py::f", "fsla/a.py::g"])
+
+    def test_two_branches_accepting_different_docs_merge_without_a_conflict_and_a_changed_anchor_still_fails(self):
+        self.plant({"docs/q.md": "# Q\n\nSee `fsla/b.py`'s `h`.\n", "fsla/b.py": "def h():\n    return 1\n"})
+        self.run_tool("init")
+        self.git("add", "-A")
+        self.commit()
+        main = self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.git("checkout", "-q", "-b", "one")
+        self.assertEqual(self.run_tool("accept", "--whole", "docs/p.md")[0], 0)
+        self.git("add", "-A")
+        self.commit()
+        self.git("checkout", "-q", main)
+        self.git("checkout", "-q", "-b", "two")
+        self.assertEqual(self.run_tool("accept", "--whole", "docs/q.md")[0], 0)
+        self.git("add", "-A")
+        self.commit()
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "merge", "-q", "--no-edit", "one")
+        docrefs._text.cache_clear()
+        self.assertEqual(self.run_tool()[0], 0)
+        self.plant({"fsla/b.py": "def h():\n    return 2\n"})
+        code, out = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertIn("docs/q.md:3: `fsla/b.py::h` changed since its pin", out)
+        self.assertEqual(self.run_tool("accept", "docs/q.md")[0], 0)
+        self.assertEqual(self.run_tool()[0], 0)
+
+    def test_a_line_shift_in_the_cited_file_moves_no_pin(self):
+        self.run_tool("init")
+        self.run_tool("accept", "--whole", "docs/p.md")
+        self.plant({"fsla/a.py": "import os\n\n\n" + CODE_V1})
+        self.assertEqual(self.run_tool()[0], 0)
+
+    def test_the_lock_of_a_doc_with_no_references_left_is_removed_by_prune(self):
+        self.run_tool("init")
+        self.plant({"docs/p.md": "# Page\n\nNothing cited.\n"})
+        self.assertEqual(self.run_tool("prune")[0], 0)
+        self.assertFalse((self.root / "docs" / "p.md.refs").exists())
 
     def test_a_changed_target_makes_the_gate_red_naming_the_doc_and_the_command_and_an_accept_makes_it_green(self):
         self.run_tool("init")
@@ -257,7 +299,7 @@ class Gate(Tree):
 
     def test_a_lock_pinned_under_another_interpreter_is_refused(self):
         self.run_tool("init")
-        lock = self.root / "docs" / "references.lock.json"
+        lock = self.root / "docs" / "p.md.refs"
         lock.write_text(lock.read_text().replace(f'"python": "{docrefs.PYTHON}"', '"python": "2.7"'))
         with self.assertRaisesRegex(SystemExit, "pinned under Python 2.7"):
             self.run_tool()

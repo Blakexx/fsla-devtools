@@ -10,7 +10,7 @@
     bazel run //:docrefs -- move OLD NEW       # a path moved: its citations and pins follow, the content proven the same
 
 A repository runs it through its `docrefs_test` target (`bazel/defs.bzl`), whose attributes are the repository's
-configuration, handed here as flags: the lock (`--lock`), the package roots a dotted name resolves under (`--package
+configuration, handed here as flags: the package roots a dotted name resolves under (`--package
 NAME=DIR`), the mirror rules (`--mirror DOCS=SOURCES`), those that are exhaustive (`--complete DOCS`), the docs never read
 (`--exclude`), the pinned data (`--data`)
 and the target's own label (`--label`). It runs in the checkout, on the standard library only.
@@ -23,7 +23,9 @@ to the next heading at its level or above; or a whole file or directory, which i
 target's content is normalized before it is hashed -- Python through `ast.unparse` with docstrings dropped, everything
 else with comments dropped and whitespace collapsed -- so a reformat or a comment edit moves no pin.
 
-The lock holds one pin per (doc, target): the digest, the commit it was pinned at, and whether a docs pass has read it
+Each doc's lock is the file beside it, `<doc>.refs`: one pin per (doc, target), one per line, sorted, so concurrent
+acceptances of different docs or references merge without a conflict. A pin holds the digest, the commit it was
+pinned at, and whether a docs pass has read it
 (`init` pins today's references UNREAD). A pinned reference whose target's digest moved is PENDING, and so is one whose
 target vanished. THE GATE FAILS ON ANY REFERENCE NOT CLEAN (a commit that changes what a doc cites re-reads and re-pins
 those references in the same commit): one the lock does not hold, one pending, one unread, one that resolves to
@@ -68,7 +70,6 @@ class Repo:
     """The repository the references are read in, and its configuration (its `docrefs_test` target's attributes)."""
 
     root: Path
-    lock: str  #: the lock's path, repo-relative
     #: a dotted name in code font is a reference when its first component is one of these; the value is the directory
     #: the package imports from ("" for the root)
     packages: dict[str, str] = field(default_factory=dict)
@@ -534,25 +535,54 @@ def mirror_findings(files: set[str]) -> list[str]:
 PYTHON = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 
-def _load(blob: str) -> dict[tuple[str, str], dict]:
-    lock = json.loads(blob)
-    if lock.get("python", PYTHON) != PYTHON:
-        raise SystemExit(f"docrefs: {REPO.lock} was pinned under Python {lock['python']} and this is {PYTHON}, whose "
+#: A doc's lock is `<doc>.refs`: an interpreter header, then one pin per line sorted by target, so concurrent accepts merge.
+LOCK_SUFFIX = ".refs"
+
+
+def lock_path(doc: str) -> str:
+    return doc + LOCK_SUFFIX
+
+
+def _lock_files() -> list[str]:
+    """Every lock file the repository has: the tracked ones and those a command wrote and has not yet staged."""
+    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", f"*.md{LOCK_SUFFIX}"],
+                         cwd=REPO.root, capture_output=True, text=True, check=True).stdout
+    return sorted({f for f in out.splitlines() if (REPO.root / f).is_file()})
+
+
+def _load(path: str, blob: str) -> dict[tuple[str, str], dict]:
+    doc = path[: -len(LOCK_SUFFIX)]
+    header, *lines = [line for line in blob.splitlines() if line.strip()]
+    python = json.loads(header).get("python", PYTHON)
+    if python != PYTHON:
+        raise SystemExit(f"docrefs: {path} was pinned under Python {python} and this is {PYTHON}, whose "
                          f"ast.unparse digests differ; run it as the repository's target does (`bazel run {REPO.label}`)")
-    return {(e["doc"], e["target"]): e for e in lock["references"]}
+    rows = (json.loads(line) for line in lines)
+    return {(doc, r["target"]): {"doc": doc, **r} for r in rows}
 
 
 def _dump(entries: dict[tuple[str, str], dict]) -> None:
-    rows = [entries[k] for k in sorted(entries)]
-    path = REPO.root / REPO.lock
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{{\n \"python\": \"{PYTHON}\",\n \"references\": [\n"
-                    + ",\n".join("  " + json.dumps(r, sort_keys=True) for r in rows) + "\n ]\n}\n")
+    by_doc: dict[str, list[dict]] = {}
+    for key in sorted(entries):
+        by_doc.setdefault(key[0], []).append({k: v for k, v in entries[key].items() if k != "doc"})
+    for doc, rows in by_doc.items():
+        path = REPO.root / lock_path(doc)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"python": PYTHON}) + "\n" + "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    for path in _lock_files():
+        if path[: -len(LOCK_SUFFIX)] not in by_doc:
+            (REPO.root / path).unlink()
 
 
 def _lock() -> dict[tuple[str, str], dict] | None:
-    path = REPO.root / REPO.lock
-    return _load(path.read_text()) if path.is_file() else None
+    """Every pin of every doc, or None when the repository holds no lock file."""
+    paths = _lock_files()
+    if not paths:
+        return None
+    lock: dict[tuple[str, str], dict] = {}
+    for path in paths:
+        lock.update(_load(path, (REPO.root / path).read_text()))
+    return lock
 
 
 def _head_sha() -> str:
@@ -640,7 +670,6 @@ def configure(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("docs", nargs="*", help="accept: the docs whose references were read; move: OLD NEW")
     ap.add_argument("--whole", action="store_true",
                     help="accept: every reference in the doc was read, not only the new and changed ones")
-    ap.add_argument("--lock", required=True, help="the lock's path in the repository")
     ap.add_argument("--package", action="append", default=[], help="NAME=DIR: a package root and the directory it "
                                                                     "imports from (empty for the root)")
     ap.add_argument("--mirror", action="append", default=[], help="DOCS=SOURCES: a doc under DOCS mirrors the source "
@@ -655,7 +684,7 @@ def configure(argv: list[str]) -> argparse.Namespace:
     root = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if root.returncode:
         raise SystemExit("docrefs runs inside the repository's checkout")
-    REPO = Repo(root=Path(root.stdout.strip()), lock=a.lock, packages=_pairs(a.package, "--package"),
+    REPO = Repo(root=Path(root.stdout.strip()), packages=_pairs(a.package, "--package"),
                 mirrors=_pairs(a.mirror, "--mirror"), complete=tuple(a.complete), exclude=tuple(a.exclude),
                 data=a.data.parent if a.data else None, label=a.label)
     return a
@@ -669,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.command == "init":
         if _lock() is not None:
-            raise SystemExit(f"docrefs: {REPO.lock} exists; the lock is initialized once")
+            raise SystemExit("docrefs: the repository holds locks already; they are initialized once")
         sha = _head_sha()
         _dump({k: _pin(t, d, sha, k[0], False) for k, (t, _, d) in found.items()})
         broken = sum(1 for _, _, d in found.values() if d is None)
@@ -754,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
     if whole:
         print(f"after reading each reference of the whole doc: {run} accept --whole " + " ".join(whole))
     if pending or new or unread or broken:
-        print(f"then stage `{REPO.lock}` (it moves with the docs).")
+        print("then stage the docs' lock files (`<doc>.refs`: they move with the docs).")
     shape = mirror_findings(files)
     print("\n".join(shape))
     failed = bool(new or stale or broken or unread or pending or shape)
