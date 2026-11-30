@@ -178,7 +178,8 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
 # -- the review workflow's steps ---------------------------------------------------------------------------------------
 #
 # THE AUTOMATED REVIEW OF A PR (Blake, 2026-11-30: "review is decoupled from the merge queue, through real pull
-# requests"): each repository's `.github/workflows/review.yml` fetches this file from fsla-devtools at a pinned commit
+# requests"): fsla-devtools' reusable review workflow (`.github/workflows/review.yml`, which each repository's caller
+# pins by commit) fetches this file at a pinned commit
 # and runs it on the standard library alone -- `prompt` writes the review's prompt for the PR's range (these
 # instructions, the repository's standards, its rules table's review rows, the messages and the diff), the reviewer
 # (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints it), and `verdict` turns the answer

@@ -1,0 +1,23 @@
+# fsla-devtools' own CI gate: the caller of its reusable gate (gate.yml, in this checkout: a pull request's gate is its
+# own tree's), on a pull request, in the merge group and on a push to master. GitHub names the check `gate / gate`.
+name: ci-gate
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# ONE RUN A PULL REQUEST: a burst of pushes costs one run, the newest; a default branch's runs each finish
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    uses: ./.github/workflows/gate.yml
+    secrets: inherit
