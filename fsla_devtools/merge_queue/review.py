@@ -83,12 +83,19 @@ def _git(tree: Path, *args: str, env: dict | None = None) -> str:
 
 
 def standards(tree: Path, named: list | None, env: dict | None = None) -> list[tuple[str, str]]:
-    """The repository's standards as (name, text): each entry its `repos.json` names -- a path in the reviewed tree, or
-    `{"from": <checkout>, "path": ...}`, read from that checkout's fetched default branch (another repository's
-    standing rulings) -- else each of `DISCOVERED` the tree holds."""
+    """The repository's standards as (name, text): each entry its `repos.json` (or the review workflow's `--standard`)
+    names -- a path in the reviewed tree; `{"from": <checkout>, "path": ...}`, read from that checkout's fetched default
+    branch; or `NAME=https://...`, fetched (the last two another repository's standing rulings) -- else each of
+    `DISCOVERED` the tree holds. A named path the tree does not hold is skipped."""
     out = []
     for entry in named if named is not None else [p for p in DISCOVERED if (tree / p).is_file()]:
-        if isinstance(entry, dict):
+        name, sep, url = entry.partition("=") if isinstance(entry, str) else ("", "", "")
+        if sep and url.startswith("https://"):
+            import urllib.request
+
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 -- an https URL the workflow names
+                out.append((name, response.read().decode()))
+        elif isinstance(entry, dict):
             source = Path(entry["from"])
             head = subprocess.run(["git", "-C", str(source), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
                                   capture_output=True, text=True, env=env).stdout.strip() or "origin/master"
@@ -125,14 +132,19 @@ def prompt(name: str, docs: list[tuple[str, str]], rules: str, messages: str, di
     return "\n\n".join(parts)
 
 
+def change(tree: Path, base: str, head: str, env: dict | None = None) -> tuple[str, str]:
+    """The range's (diff, messages) as a review reads them: the diff without `EXCLUDED`, each commit's message."""
+    diff = _git(tree, "diff", "--find-renames", base, head, "--", ".", *EXCLUDED, env=env)
+    return diff, _git(tree, "log", "--format=%h %s%n%n%b", f"{base}..{head}", env=env)
+
+
 def review(tree: Path, name: str, base: str, head: str, store: Path, named: list | None = None,
            model: str = MODEL, env: dict | None = None) -> dict | None:
     """The range's report (`ok`, `summary`, `findings`, its cost), kept under `store` by its prompt; None where the
     range's diff is empty."""
-    diff = _git(tree, "diff", "--find-renames", base, head, "--", ".", *EXCLUDED, env=env)
+    diff, messages = change(tree, base, head, env)
     if not diff.strip():
         return None
-    messages = _git(tree, "log", "--format=%h %s%n%n%b", f"{base}..{head}", env=env)
     text = prompt(name, standards(tree, named, env), review_rules(tree), messages, diff)
     key = hashlib.sha256(f"{PROMPT_VERSION}\n{model}\n{text}".encode()).hexdigest()[:20]
     kept = store / f"{key}.json"
@@ -174,18 +186,6 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
 
 #: what opens the review's comment on a PR: it is the workflow's bot's, never worded as Blake's own
 COMMENT_MARK = "[automated review]"
-
-
-def _named(tree: Path, entry: str) -> tuple[str, str]:
-    """A `--standard` entry's (name, text): a path in the checkout, or `NAME=https://...`, fetched (another
-    repository's standing rulings, from its default branch)."""
-    name, sep, url = entry.partition("=")
-    if sep and url.startswith("https://"):
-        import urllib.request
-
-        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 -- an https URL the workflow names
-            return name, response.read().decode()
-    return entry, (tree / entry).read_text()
 
 
 def ran_model(execution: str | None) -> str | None:
@@ -244,10 +244,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "prompt":
         tree = Path.cwd()
         base = _git(tree, "merge-base", args.base, args.head).strip()
-        diff = _git(tree, "diff", "--find-renames", base, args.head, "--", ".", *EXCLUDED)
-        messages = _git(tree, "log", "--format=%h %s%n%n%b", f"{base}..{args.head}")
-        docs = [_named(tree, e) for e in args.standard] if args.standard else \
-            [(d, (tree / d).read_text()) for d in DISCOVERED if (tree / d).is_file()]
+        diff, messages = change(tree, base, args.head)
+        docs = standards(tree, args.standard)
         Path(args.out).write_text(prompt(args.name, docs, review_rules(tree), messages, diff or "(no diff)"))
         print(f"review.py: the prompt for {base[:12]}..{args.head[:12]}: {len(diff)} bytes of diff, standards "
               f"{[d for d, _ in docs]}")

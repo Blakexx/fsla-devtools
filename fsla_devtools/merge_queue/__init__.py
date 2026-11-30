@@ -23,6 +23,12 @@ repository whose gate reads another's queue worktree shares that one's lane: its
    push a repository's pre-push hook lets through to its default branch, by the queue's own deploy key where its
    `repos.json` entry names one); a remote that moved meanwhile takes it from 1.
 
+RED CI ROUTED TO ITS TASK (Blake, 2026-11-30): each landing records its task and PR (number, author) with its range,
+and the queue reads the CI runs on the landed head (`watch_ci`, every `CI_POLL_SECS` for `CI_SECS`); a red one is the
+landing's `ci` (the failing jobs and steps, the failing tests its log names, the links), a line of `ci-red.jsonl` (the
+coordinator's loop reads it, to make the fix a task) and of `status.json`'s `ci_red`, and a "[merge queue]" comment on
+the PR.
+
 Each verdict -- landed with its range, or rejected with its reasons and the log -- is a "[merge queue]" comment on its PR
 (closed, and the queue's branch deleted, on landing; left open for the fix on a rejection), the submission's record in the
 queue's directory (`state_dir`), one line of the queue's log (`log.jsonl`), and the queue's state as JSON
@@ -83,6 +89,16 @@ BRANCHES = 20
 #: how often a waiting PR's reviews are read, and how long one waits for its approval before it is rejected
 APPROVAL_POLL_SECS = 60
 APPROVAL_SECS = 6 * 3600
+#: how often a landing's CI runs are read, how long after its landing they are watched, and how long a landing with no
+#: push run waits before it is taken to have no CI
+CI_POLL_SECS = 300
+CI_SECS = 4 * 3600
+CI_NONE_SECS = 1800
+#: the red CI lines the coordinator's loop reads, one a red landing
+CI_RED = "ci-red.jsonl"
+#: a failing test in a failed step's log: Bazel's summary line, or unittest's/pytest's
+_FAILED_TEST = re.compile(r"(//[^\s]+)\s+(?:\(cached\) )?(?:FAILED|TIMEOUT)\b|^(?:FAIL|ERROR): (\S+ \(\S+\))|"
+                          r"^FAILED (\S+::\S+)", re.M)
 #: the gate log's lines a rejection quotes: everything but Bazel's progress chatter, its last lines
 _CHATTER = re.compile(r"^(INFO: |DEBUG: |rules_python:|Loading|Analyzing|Target |  bazel-bin|Computing main repo mapping)")
 QUOTED_LINES = 60
@@ -229,8 +245,10 @@ def status() -> dict:
     with _locked("daemon.lock", block=False) as free:
         running = not free
     current = [r for r in rows if r["state"] == "running"]
+    red = [{"id": r["id"], "repo": r["repo"], "task": r["task"], "pr": r.get("pr"), "landed": r["landed"], **r["ci"]}
+           for r in done if (r.get("ci") or {}).get("state") == "red"]
     return {"utc": _utc(), "serving": running, "current": current[0] if current else None, "running": current,
-            "waiting": [r for r in rows if r["state"] == "waiting"], "recent": done[:RECENT]}
+            "waiting": [r for r in rows if r["state"] == "waiting"], "recent": done[:RECENT], "ci_red": red[:RECENT]}
 
 
 def publish() -> None:
@@ -274,7 +292,7 @@ def _open_pr(where: Path, hub: github.Client, sha: str, task: str, summary: str,
     opened where there is none (the summary its title, the task in its body) and retitled where there is; a task's
     other open PRs (an older branch's) closed as superseded by it."""
     name = _branch_push(where, sha, task)
-    body = (f"Task: {task}\n\n{github.MARK} submitted by `queue.sh submit` from the queue branch `{name}`; the merge "
+    body = (f"Task: {task}\n\n{github.MARK} submitted by the merge queue's `submit` from the queue branch `{name}`; the merge "
             "queue lands it once it is approved (the review workflow's approval, or Blake's), then closes it.")
     pull = hub.open_pull(name)
     if pull is None:
@@ -492,7 +510,8 @@ def land(record: dict) -> dict:
             except Moved:
                 continue
             commits = out(tree, "rev-list", "--reverse", f"{base}..{head}").split()
-            record.update(state="landed", stage=None, landed={"base": base, "head": head, "commits": commits}, reasons=notes)
+            record.update(state="landed", stage=None, landed={"base": base, "head": head, "commits": commits}, reasons=notes,
+                          ci={"state": "pending"} if (record.get("pr") or {}).get("repo") or settings.github else None)
             break
         else:
             raise Rejected("push", f"origin/{branch} moved under each of {ATTEMPTS} attempts")
@@ -530,6 +549,60 @@ def report(record: dict) -> None:
                                       f"\n\n```\n{reasons}\n```")
     except github.GitHubError as error:
         record.setdefault("notes", []).append(f"the PR was not told: {error}")
+
+
+def watch_ci(record: dict) -> None:
+    """The CI runs GitHub holds for the landed head's push, read once: `ci` stays pending while one runs; green where
+    none failed; `none` where no push run came within `CI_NONE_SECS`; `unconfirmed` past `CI_SECS`; and RED where one
+    failed -- its failing jobs (name, link, failed steps) and the tests its failed log names, recorded, written to
+    `CI_RED` and commented on the PR. GitHub not answering leaves it pending."""
+    slug = (record.get("pr") or {}).get("repo") or Settings.of(Path(record["repo"])).github
+    head, age = record["landed"]["head"], time.time() - _epoch(record["finished"])
+    hub = github.client(slug, clean_env())
+    try:
+        runs = [r for r in hub.runs(head) if r.get("event") == "push"]
+        if any(r.get("status") != "completed" for r in runs) or (not runs and age < CI_NONE_SECS):
+            if age > CI_SECS:
+                record["ci"] = {"state": "unconfirmed", "checked": _utc(), "runs": [r["html_url"] for r in runs]}
+                write(record)
+            return
+        failed = [r for r in runs if r.get("conclusion") in ("failure", "timed_out", "startup_failure")]
+        if not failed:
+            record["ci"] = {"state": "green" if runs else "none", "checked": _utc(),
+                            "runs": [r["html_url"] for r in runs]}
+            write(record)
+            return
+        jobs, tests = [], []
+        for run in failed:
+            for job in hub.jobs(run["id"]):
+                if job.get("conclusion") in ("failure", "timed_out"):
+                    jobs.append({"workflow": run.get("name"), "job": job.get("name"), "url": job.get("html_url"),
+                                 "steps": [s["name"] for s in job.get("steps") or [] if s.get("conclusion") == "failure"]})
+            for found in _FAILED_TEST.finditer(hub.failed_log(run["id"])):
+                name = next(g for g in found.groups() if g)
+                if name not in tests:
+                    tests.append(name)
+    except github.GitHubError as error:
+        print(f"merge queue: {record['id']}: its CI was not read: {error}", file=sys.stderr, flush=True)
+        return
+    record["ci"] = {"state": "red", "checked": _utc(), "runs": [r["html_url"] for r in failed], "jobs": jobs,
+                    "tests": tests[:30]}
+    write(record)
+    line = {"utc": _utc(), "id": record["id"], "repo": record["repo"], "task": record["task"], "pr": record.get("pr"),
+            "landed": record["landed"], **record["ci"]}
+    with _WRITING, open(state_dir() / CI_RED, "a") as sink:
+        sink.write(json.dumps(line) + "\n")
+    pr = record.get("pr")
+    if pr:
+        failing = "\n".join(f"- {j['workflow']} / {j['job']} ({', '.join(j['steps']) or 'no step named'}): {j['url']}"
+                            for j in jobs) or "\n".join(f"- {u}" for u in record["ci"]["runs"])
+        named = ("\n\nfailing tests:\n" + "\n".join(f"- `{name}`" for name in tests[:30])) if tests else ""
+        try:
+            hub.comment(pr["number"], f"CI is red on the landed range {record['landed']['base'][:12]}.."
+                                      f"{head[:12]} ({record['id']}, {record['task']}):\n\n{failing}{named}")
+        except github.GitHubError as error:
+            record.setdefault("notes", []).append(f"the PR was not told of the red CI: {error}")
+            write(record)
 
 
 def ready(record: dict, settings: Settings) -> bool:
@@ -587,9 +660,14 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                 record.update(state="waiting", stage=None)
                 write(record)
         publish()
-        last, checked, lanes = time.time(), {}, {}
+        last, checked, lanes, ci_read = time.time(), {}, {}, 0.0
         while True:
             now = time.time()
+            watching = [r for r in records() if r["state"] == "landed" and (r.get("ci") or {}).get("state") == "pending"]
+            if watching and (once or now - ci_read >= CI_POLL_SECS):
+                ci_read = now
+                for record in watching:
+                    watch_ci(record)
             busy = {lane for lane, thread in lanes.items() if thread.is_alive()}
             waiting = [r for r in records() if r["state"] == "waiting"]
             started = False
@@ -607,7 +685,7 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                     lanes[settings.lane].start()
                     busy.add(settings.lane)
                     started = True
-            if busy or waiting:
+            if busy or waiting or watching:
                 last = time.time()
             if once and not busy and not started:
                 publish()

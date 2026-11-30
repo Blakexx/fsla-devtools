@@ -57,6 +57,8 @@ class FakeHub:
 
     def __init__(self, repo: str):
         self.repo, self.pulls, self.reviews_of, self.comments = repo, {}, {}, {}
+        #: the CI runs a commit has, each run's jobs and failed log
+        self.runs_of, self.jobs_of, self.logs = {}, {}, {}
 
     def _open(self):
         return [p for p in self.pulls.values() if p["state"] == "open"]
@@ -97,6 +99,15 @@ class FakeHub:
 
     def close(self, number):
         self.pulls[number]["state"] = "closed"
+
+    def runs(self, sha):
+        return self.runs_of.get(sha, [])
+
+    def jobs(self, run):
+        return self.jobs_of.get(run, [])
+
+    def failed_log(self, run):
+        return self.logs.get(run, "")
 
 
 def git(cwd: Path, *args: str, env: dict | None = None) -> str:
@@ -476,6 +487,36 @@ class Queue(unittest.TestCase):
         other = self.second_repository(["true"], lane=str(self.repo))
         self.assertEqual(mq.Settings.of(other).lane, str(self.repo))
         self.assertEqual(mq.Settings.of(self.repo).lane, str(self.repo))
+
+    def test_a_red_ci_run_on_a_landing_is_routed_to_its_task(self):
+        hub = self.on_github()
+        tree = self.agent("a")
+        sha = self.commit(tree, "g.txt", "new\n", "add g")
+        record = mq.submit(tree, "add g", "T7")
+        number = record["pr"]["number"]
+        hub.review(number, "github-actions[bot]", "APPROVED", sha)
+        self.land_all()
+        done = mq.read(record["id"])
+        self.assertEqual(done["ci"], {"state": "pending"})
+        head = done["landed"]["head"]
+        hub.runs_of[head] = [{"id": 9, "event": "push", "status": "in_progress", "name": "lint", "html_url": "u9"},
+                             {"id": 8, "event": "pull_request", "status": "completed", "conclusion": "failure",
+                              "name": "review", "html_url": "u8"}]
+        self.land_all()
+        self.assertEqual(mq.read(record["id"])["ci"]["state"], "pending", "a push run still runs")
+        hub.runs_of[head][0].update(status="completed", conclusion="failure")
+        hub.jobs_of[9] = [{"name": "cpu", "conclusion": "failure", "html_url": "j1",
+                           "steps": [{"name": "setup", "conclusion": "success"}, {"name": "test", "conclusion": "failure"}]}]
+        hub.logs[9] = "cpu\ttest\t//tests:cpu                FAILED in 3.0s\nFAIL: test_x (test_m.Case)\n"
+        self.land_all()
+        ci = mq.read(record["id"])["ci"]
+        self.assertEqual((ci["state"], ci["tests"]), ("red", ["//tests:cpu", "test_x (test_m.Case)"]))
+        self.assertEqual(ci["jobs"], [{"workflow": "lint", "job": "cpu", "url": "j1", "steps": ["test"]}])
+        line = json.loads((self.root / "state" / mq.CI_RED).read_text())
+        self.assertEqual((line["task"], line["pr"]["number"], line["landed"]["head"]), ("T7", number, head))
+        self.assertIn("CI is red on the landed range", hub.comments[number][-1])
+        state = json.loads((self.root / "state" / "status.json").read_text())
+        self.assertEqual([r["id"] for r in state["ci_red"]], [record["id"]])
 
     def test_nothing_to_land_is_refused_at_submit(self):
         tree = self.agent("a")
