@@ -6,10 +6,11 @@ submitted (`approval`), and comments on it -- every comment opening "[merge queu
 closes it on landing; it reads the workflow runs a red CI report needs (`runs`, `jobs`, `failed_log`).
 
 THE APPROVAL (`approval`) is GitHub's own verdict, the PR's `reviewDecision` at the submitted commit: the repository's
-ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`; a PR is Blake's
-own, so he never approves it) -- dismisses a stale one on push, and asks the code owner's (Blake's) review of a PR that
-touches `.github/` or the review's prompt (CODEOWNERS), so a PR never approves a rewrite of its own reviewer. Blake
-overrides the bot's blocks, and lands what he owns, by his admin bypass (he merges by hand), never through the queue.
+ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`; a PR is
+Blake's own, so he never approves it) -- and dismisses a stale one on push; the bot's approval is the approval of
+every PR, `.github/` and the review's prompt included (the review workflow runs the base branch's definition, so a PR
+never rewrites its own reviewer). Blake overrides the bot's blocks by his admin bypass (he merges by hand), never
+through the queue.
 """
 from __future__ import annotations
 
@@ -65,12 +66,12 @@ class Approval:
 
 def approval(decision: str | None, head_now: str, head: str, reviews: list[dict], bot: str = BOT) -> Approval:
     """THE VERDICT IS GITHUB'S (Blake, 2026-11-30: "approval is GitHub's"): the PR's `reviewDecision` under the
-    repository's ruleset (one approval, a stale one dismissed on push, the code owners' review where it touches what
-    they own) at the head GitHub reports (`head_now`), which must be the submitted commit `head` (GitHub dismisses
-    asynchronously, so the commit is compared too). APPROVED there is `approved` (`by`: who approved that commit,
-    from `reviews`); CHANGES_REQUESTED is `changes` (the request's author and text); a head that moved past the
-    submission is `moved`. Else, the bot's latest review of `head` a "[automated review]" comment carrying blocks (it
-    never requests changes) is `changes` with those blocks; else `pending`."""
+    repository's ruleset (one approval, a stale one dismissed on push) at the head GitHub reports (`head_now`),
+    which must be the submitted commit `head` (GitHub dismisses asynchronously, so the commit is compared too).
+    APPROVED there is `approved` (`by`: who approved that commit, from `reviews`); CHANGES_REQUESTED is
+    `changes` (the request's author and text); a head that moved past the submission is `moved`. Else, the bot's
+    latest review of `head` a "[automated review]" comment carrying blocks (it never requests
+    changes) is `changes` with those blocks; else `pending`."""
     if head_now != head:
         return Approval("moved", body=f"the PR's head is {head_now[:12]}, not the submitted {head[:12]}")
     latest: dict[str, dict] = {}

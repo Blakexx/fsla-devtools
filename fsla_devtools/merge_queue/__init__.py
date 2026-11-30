@@ -6,12 +6,12 @@ real pull requests"): `submit` pushes the HEAD to the queue's branch of its task
 supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
 (`submit --pr N`, a contributor's). The queue lands only a PR GitHub's own verdict approves at the submitted commit
 (`github.approval`: the PR's `reviewDecision` under the repository's ruleset -- the review workflow's approval as
-github-actions[bot]; Blake, whose own identity every PR is, overrides its blocks and lands a PR that touches its
-reviewer, `.github/` or the review's prompt, by his admin bypass); the review workflow's blocks (a comment review) or a
-request for changes reject the submission with their text, and the verdict is read again right before the push
-(`recheck`: a request for changes after the bot's approval stops the landing). Until a repository's review workflow is
-live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review
-(2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
+github-actions[bot]; Blake, whose own identity every PR is, overrides its blocks by his admin bypass); the review
+workflow's blocks (a comment review) or a request for changes reject the submission with their text, and the verdict
+is read again right before the push (`recheck`: a request for changes after the bot's approval stops the landing).
+Until a repository's review workflow is live (its `repos.json` entry's `review` is `"queue"`, the
+default), a PR not yet approved takes the queue's own review (2 below)
+in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
 side by side -- a repository's approved submissions land one at a time, oldest first, while another repository's land
 beside them (a repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's
 `lane`). For each:
