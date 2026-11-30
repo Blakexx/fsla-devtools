@@ -481,19 +481,21 @@ class Queue(unittest.TestCase):
         self.assertEqual(mq.github.slug("https://github.com/Blakexx/fsla-bench"), "Blakexx/fsla-bench")
         self.assertIsNone(mq.github.slug("/tmp/origin.git"))
 
-    def test_the_review_workflow_s_verdict_approves_unless_a_finding_blocks(self):
+    def test_the_review_workflow_s_verdict_approves_only_with_no_finding(self):
         from fsla_devtools.merge_queue import review
 
-        warn = {"rule": "R2", "file": "a.py", "line": 3, "severity": "warn", "claim": "c", "evidence": "e"}
-        decision, comment, body = review.verdict({"summary": "fine", "findings": [warn]}, "claude-opus-x", "ab" * 20)
+        decision, comment, body = review.verdict({"summary": "fine", "findings": []}, "claude-opus-x", "ab" * 20)
         self.assertEqual((decision, body), ("approve", ""))
         self.assertTrue(comment.startswith("[automated review] by claude-opus-x"))
-        self.assertIn("**WARN** R2", comment)
+        warn = {"rule": "R2", "file": "a.py", "line": 3, "severity": "warn", "claim": "c", "evidence": "e"}
+        decision, comment, body = review.verdict({"summary": "one", "findings": [warn]}, "m", "ab" * 20)
+        self.assertEqual(decision, "comment", "a warn withholds the approval: it is fixed on the same PR")
+        self.assertIn("**WARN** R2", body)
         block = dict(warn, severity="block", rule="R1")
         decision, comment, body = review.verdict({"summary": "no", "findings": [warn, block]}, "m", "ab" * 20)
         self.assertEqual(decision, "comment", "the bot never requests changes")
         self.assertIn("**BLOCK** R1", body)
-        self.assertNotIn("R2", body)
+        self.assertIn("**WARN** R2", body)
         tree = self.agent("a")
         self.commit(tree, "g.txt", "new\n", "add g")
         out = self.root / "prompt.md"
