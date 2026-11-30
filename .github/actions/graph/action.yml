@@ -1,10 +1,10 @@
 # THE GRAPH ON A FRESH RUNNER, for a repository other than fsla (whose own `.github/actions/graph` also reads its image from
-# its module): room for the environment, the pinned bazelisk, and the router's host config -- BuildBuddy's executor and cache
+# its module): the pinned bazelisk and the router's host config -- BuildBuddy's executor and cache
 # where the repository secrets are given, the runner's own worker where not (a fork's pull request). The executor's image is
 # the action environment this repository pins (`pins/devbox_base_pin.json`, at the action's own commit), the image fsla's
 # `devbox_base` is too, so every repository's remote actions run in one image. No key is ever in an rc, a command line or a log: a mode-0600 file the router reads.
 name: the graph on a fresh runner
-description: room, the pinned bazelisk on PATH, the router's host config
+description: the pinned bazelisk on PATH, the router's host config
 inputs:
   remote_executor:
     description: the remote executor's endpoint (the REMOTE_EXECUTOR secret)
