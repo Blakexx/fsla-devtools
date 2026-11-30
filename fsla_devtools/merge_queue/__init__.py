@@ -58,7 +58,7 @@ ATTEMPTS = 3
 RECENT = 30
 TERMINAL = ("landed", "rejected", "superseded")
 #: the gate log's lines a rejection quotes: everything but Bazel's progress chatter, its last lines
-_CHATTER = re.compile(r"^(INFO: |Loading|Analyzing|Target |  bazel-bin|Computing main repo mapping)")
+_CHATTER = re.compile(r"^(INFO: |DEBUG: |rules_python:|Loading|Analyzing|Target |  bazel-bin|Computing main repo mapping)")
 QUOTED_LINES = 60
 
 
@@ -161,7 +161,7 @@ def records() -> list[dict]:
     for path in (state_dir() / "submissions").glob("*.json"):
         with contextlib.suppress(OSError, ValueError):
             rows.append(json.loads(path.read_text()))
-    return sorted(rows, key=lambda r: (r["submitted"], r["id"]))
+    return sorted(rows, key=lambda r: (r["submitted"], r.get("seq", 0), r["id"]))
 
 
 def status() -> dict:
@@ -208,7 +208,8 @@ def submit(where: Path, summary: str, task: str, rev: str = "HEAD") -> dict:
         raise SystemExit(f"merge queue: {sha[:12]} is already on origin/{branch}: nothing to land")
     git(repo, "update-ref", f"refs/dev/{task}", sha)
     record = {"id": f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{task}-{sha[:8]}", "repo": str(repo),
-              "branch": branch, "task": task, "sha": sha, "summary": summary, "submitted": _utc(), "state": "waiting",
+              "branch": branch, "task": task, "sha": sha, "summary": summary, "submitted": _utc(), "seq": time.time_ns(),
+              "state": "waiting",
               "stage": None, "finished": None, "landed": None, "reasons": [], "log": None}
     with _locked("state.lock"):
         for other in records():
