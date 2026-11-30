@@ -112,6 +112,11 @@ FAULT_SECS = 600
 #: last `MAX_RETRIES` + 1 attempts, across every operation of it, ended without a result within `STEP_FAULT_SECS` is
 #: refused at placement, naming the last fault, until that window passes since its last fault
 STEP_FAULT_SECS = 600
+#: THE PRESENCE RULE'S REFUSAL IS NO FAULT (the BuildBuddy blip, 2026-11-29): the router refusing a step whose inputs
+#: are in no store that is up (the fork's platform_router_reach) says where the inputs are, not that the step or its
+#: executor faults; the client is told FAILED_PRECONDITION naming each missing input, uploads them again and retries
+#: (Bazel's own retrier, with its backoff), so the refusal never counts toward `STEP_FAULT_SECS`'s cap
+NO_STORE_UP = "are in no store that is up"
 #: how long a price, the month's credits and a reconciliation hold before they are read again
 PRICE_SECS = 86400
 CREDITS_SECS = 600
@@ -1061,7 +1066,7 @@ class Placer:
         if entry is not None:
             self.last_end[entry["kind"]] = self.now()
         digest = request.get("command_digest") or ""
-        if request.get("outcome") == "fault" and digest:
+        if request.get("outcome") == "fault" and digest and NO_STORE_UP not in str(request.get("error") or ""):
             kept = self.step_faults.setdefault(digest, [])
             kept.append((self.now(), str(request.get("error") or "no result")[-300:]))
             del kept[:-(MAX_RETRIES + 1)]

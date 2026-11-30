@@ -175,6 +175,18 @@ class FaultingStep(_Placement):
                                     "outcome": "fault", "attempt": attempt, "command_digest": f"t{i}",
                                     "retried": attempt < placement.MAX_RETRIES, "error": "x"})
 
+    def test_the_presence_rule_s_refusal_never_counts_toward_the_cap(self):
+        """The BuildBuddy blip: inputs in no store that is up is the client's FAILED_PRECONDITION (it uploads them
+        again and retries), not a fault of the step: however often it comes, the step is placed."""
+        for attempt in range(3 * (placement.MAX_RETRIES + 1)):
+            self.assertIn("scheduler", self.place(operation=f"a{attempt}", command_digest="step-x"))
+            self.placer.handle({"op": "done", "operation": f"a{attempt}", "scheduler": "NEBIUS_1",
+                                "outcome": "fault", "attempt": 0, "command_digest": "step-x",
+                                "error": "2 inputs of action 3f/140 are in no store that is up, so 'NEBIUS_1' cannot "
+                                         "read them: ab/3000, cd/700 : In PlatformRouterScheduler::add_action"})
+        self.assertNotIn("step-x", self.placer.step_faults)
+        self.assertIn("scheduler", self.place(operation="b", command_digest="step-x"))
+
     def test_a_result_clears_the_step_s_faults(self):
         for attempt in range(placement.MAX_RETRIES):
             self.place(operation="a", command_digest="step-x")
