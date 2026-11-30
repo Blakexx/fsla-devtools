@@ -4,7 +4,8 @@
 def _tree_impl(rctx):
     root = str(rctx.workspace_root)
     git = rctx.which("git")
-    #: a commit hook's tree is the commit's index (a partial commit's is not the checkout's): the hook hands it in
+    #: a commit hook's tree is the commit's index (a partial commit's is not the checkout's): a hook that builds hands
+    #: it in (fsla's pre-commit, `--repo_env=GIT_INDEX_FILE` on its tripwire's run)
     index_file = rctx.getenv("GIT_INDEX_FILE")
     env = {"GIT_INDEX_FILE": index_file} if index_file else {}
     index = rctx.execute([git, "-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index"], environment = env).stdout.strip()
