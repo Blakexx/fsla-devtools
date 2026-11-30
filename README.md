@@ -783,7 +783,7 @@ MemoryHigh they are throttled, and only a build is killed, past MemoryMax with i
   **The router is protected**: its supervisor -- NativeLink, the placer and the desk workers' relays with it -- starts
   in a scope of `fsla-router.slice`, which with its scope and `fsla.slice` above holds the router's MemoryLow
   (`ROUTER_LOW_MB`, 1 GiB: NativeLink's resident set and its scan's dentries and inodes, measured), so a reclaim takes
-  the builds' memory first and a start after an idle stop reads its files' metadata from memory. Measured on a spare
+  the builds' memory first and a start (after a moved pin or a crash) reads its files' metadata from memory. Measured on a spare
   port (`python3 -m fsla_devtools.graph.limit_trial start`): under a load that filled a 2.5 GB parent standing for the
   machine, the router's scan metadata (175 MB at 128,000 files) went to 7-43 MB unprotected; with MemoryLow alone it
   stayed while the load could swap and went once the swap was full (the start 17.3 s against 1.6 s warm: the kernel
@@ -983,9 +983,10 @@ under `host.tools_dir` by
   `host.remote_upload` says only where the desk writes BuildBuddy's cache ([the reach table](#the-reach-table)): a
   local result otherwise lands on this machine's tiers alone; the GPU platforms (`host.gpu_platforms`) are registered
   under its executor;
-- **stops it** under the idle rule: once `host.server_idle_secs` (Bazel's three hours when null) passed since a
-  command last used it and no Bazel server on the machine is alive, so it outlives the last server it served by a
-  poll. `bazel --router status|start|stop` reads (the machine check's rows), starts or stops it by hand.
+- **keeps it up** (Blake, 2026-11-30: the router stays up): no idle stop -- a command's first need starts it, a config
+  that changed (a moved pin) restarts it, and otherwise it runs until `bazel --router stop` or NativeLink's own exit,
+  so no build waits on a start's metadata scan but the first. `bazel --router status|start|stop` reads (the machine
+  check's rows), starts or stops it by hand.
 
 `host.router` is `{"cache": [...], "desk": {...}, "executors": [...], "port": 50051, "copy_mb_s": {...}}`
 (`router.invalid` refuses any other shape):

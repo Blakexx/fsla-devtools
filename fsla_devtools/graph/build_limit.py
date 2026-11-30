@@ -28,9 +28,10 @@ action hook names for a bare `cargo build`/`cargo test` for the NativeLink fork,
 THE ROUTER IS PROTECTED (`ROUTER_SLICE`, `in_router_slice`): under "machine" its supervisor -- and so NativeLink, the
 placer and the desk workers' relays -- runs in a scope of `fsla-router.slice`, whose MemoryLow (`ROUTER_LOW_MB`, on the
 slice, its scope and `fsla.slice` above them: the kernel here protects no level whose ancestors do not) keeps
-NativeLink's memory and its stores' metadata from a reclaim while other memory can go, so a start after an idle stop
-reads its files' metadata from memory, not the disk. The system's levels above the user manager (`ANCESTORS`) take
-the same MemoryLow by the owner's one-time step, without which a reclaim across the whole machine protects nothing.
+NativeLink's memory and its stores' metadata from a reclaim while other memory can go, so a start -- after a moved
+pin or a crash -- reads its files' metadata from memory, not the disk. The system's levels above the user manager
+(`ANCESTORS`) take the same MemoryLow by the owner's one-time step, without which a reclaim across the whole machine
+protects nothing.
 
 A server joins the slice when its workspace's front door starts it (`hold`): the client that starts it runs in a
 transient scope of the slice (`systemd-run --user --scope`, `SCOPE` a workspace), because a process in a login
@@ -445,7 +446,7 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
         if group_of is not None:
             inside = group_of.startswith(slice_cgroup(name=ROUTER_SLICE) + "/")
             rows.append((inside, f"the router's supervisor (pid {pid}) runs in {ROUTER_SLICE}: {group_of or 'no cgroup'}",
-                         "its next start runs it there (`bazel --router stop`, then any command; or its idle stop)"))
+                         "its next start runs it there (`bazel --router stop`, then any command; or a moved pin)"))
     for s in servers(proc):
         inside = s.cgroup == server_cgroup(s.workspace)
         rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs "

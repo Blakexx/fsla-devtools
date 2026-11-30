@@ -28,8 +28,8 @@ router's) and a store of its own: NativeLink, the router's pinned release, on on
 files (the router's tiers hold ~132,000), its start timed by the router's own `StartWatch` while a load of the trial's
 own fills a parent cgroup that stands for the machine (a delegated scope in the build's slice: `--high-mb` its
 MemoryHigh, 256 MB more its MemoryMax, `--swap-mb` its swap). Each arm: a warm start and stop (the store's metadata
-cached, as after the router's last run; each run in a leaf of its own, removed after, as the router's scope is at an
-idle stop), the load for `--load-secs`, then the start that is measured, the load still running. The arms: "before"
+cached, as after the router's last run; each run in a leaf of its own, removed after, as the router's scope is at a
+stop), the load for `--load-secs`, then the start that is measured, the load still running. The arms: "before"
 (the load beside the router, nothing protected: the machine as it was), "after" (the load in a build cgroup whose
 MemoryHigh is the parent's less `--reserve-mb`, MemoryMax 256 MB above, and the router's cgroup and its run's
 MemoryLow `--low-mb`), "low only" (the load unbounded beside the router's MemoryLow: a load outside the build's
