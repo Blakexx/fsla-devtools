@@ -67,7 +67,7 @@ MACHINE: dict[str, dict[str, Key]] = {
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
                            "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
                            "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
-        #: THE BUILD'S RESERVE (T178, the 2026-11-30 OOM: the builds took the machine's memory and the router's start
+        #: THE BUILD'S RESERVE (the 2026-11-30 OOM: the builds took the machine's memory and the router's start
         #: hung in its stores' metadata scan, every build failing for ~5 minutes)
         "build_reserve_gb": Key("float?", None, "GiB of the machine's memory the builds leave to what runs beside them: "
                                 "the router and its supervisor (their slice's MemoryLow, fsla_devtools.graph.build_limit."

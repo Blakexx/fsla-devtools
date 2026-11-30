@@ -1,4 +1,4 @@
-"""Heavy work that is no Bazel action runs inside the build's slice (T178): the front door's `bazel --heavy [-C DIR] --
+"""Heavy work that is no Bazel action runs inside the build's slice: the front door's `bazel --heavy [-C DIR] --
 <command...>` hands the command to the quiet lock's runner (the quiet lock shared, niced, in the slice) in `DIR`, and
 refuses a form without its command or with no such directory.
 `python -m unittest tests.test_heavy`"""

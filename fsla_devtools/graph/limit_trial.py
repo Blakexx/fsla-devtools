@@ -23,7 +23,7 @@ included), Bazel's own elapsed time, the wait between them, and the machine's pe
 MemAvailable, sampled every half second), with the slice's `memory.peak` and `memory.events` under the slice. One JSON
 document on stdout, a table on stderr.
 
-`start`: THE ROUTER'S START UNDER A LOAD THAT FILLS MEMORY (T178, the 2026-11-30 OOM), on a SPARE port (never the live
+`start`: THE ROUTER'S START UNDER A LOAD THAT FILLS MEMORY (the 2026-11-30 OOM), on a SPARE port (never the live
 router's) and a store of its own: NativeLink, the router's pinned release, on one filesystem store of `--files` small
 files (the router's tiers hold ~132,000), its start timed by the router's own `StartWatch` while a load of the trial's
 own fills a parent cgroup that stands for the machine (a delegated scope in the build's slice: `--high-mb` its

@@ -3,7 +3,7 @@
 **THE BUDGET** (`budget`) is sized from the machine: every CPU but `HEADROOM_CPUS`, and memory up to the machine's RAM
 less THE RESERVE (`host.build_reserve_gb`, null a quarter of it) before the kernel throttles (MemoryHigh) and
 `MAX_ABOVE_MB` more before it kills (MemoryMax), so what runs beside the builds -- the router, the host agent, the desk
-workers and the shells and agents driving the builds -- keeps the reserve (T178, the 2026-11-30 OOM: a cargo build
+workers and the shells and agents driving the builds -- keeps the reserve (the 2026-11-30 OOM: a cargo build
 beside a dozen Bazel servers filled the machine and its swap, the router's start hung in its stores' metadata scan and
 every build failed for ~5 minutes). A cicc of a unit that parses torch's extension header peaks near 2.9 GB, and each
 compile declares what it takes (fsla's `bazel/cuda.bzl`, `resource_set`), so a server's own scheduler admits what fits.
@@ -22,7 +22,7 @@ alone it is the fastest build, and beside others the slice, not a guess at how m
 
 HEAVY WORK THAT IS NO BAZEL ACTION runs in the slice too (`in_slice`): `bazel --heavy -- <command...>` (the front
 door's, `fsla_devtools.locks.host`'s runner: the quiet lock shared, niced, in a scope of the slice), the route fsla's
-action hook names for a bare `cargo build`/`cargo test` until the NativeLink fork builds through Bazel (T177).
+action hook names for a bare `cargo build`/`cargo test` for the NativeLink fork, which builds outside Bazel.
 
 THE ROUTER IS PROTECTED (`ROUTER_SLICE`, `in_router_slice`): under "machine" its supervisor -- and so NativeLink, the
 placer and the desk workers' relays -- runs in a scope of `fsla-router.slice`, whose MemoryLow (`ROUTER_LOW_MB`, on the
@@ -71,7 +71,7 @@ HEADROOM_CPUS = 2
 HIGH = 0.75
 #: MemoryMax this far above MemoryHigh: the backstop, never reached by a load the throttle keeps up with
 MAX_ABOVE_MB = 1024
-#: THE ROUTER'S MemoryLow (T178), measured (fsla_devtools.graph.limit_trial `start`, 2026-11-30): NativeLink on a store
+#: THE ROUTER'S MemoryLow, measured (fsla_devtools.graph.limit_trial `start`, 2026-11-30): NativeLink on a store
 #: of 128,000 files (the desk's tiers hold ~132,000) holds 300 MB after its start -- its scan's dentries and inodes
 #: 175 MB, the directories' pages 47 MB, its own 70 MB -- and the live router's NativeLink is 261 MB resident, with the
 #: supervisor, the placer and the relays 110 MB beside it. A GiB covers the tiers' growth to twice their files. What it

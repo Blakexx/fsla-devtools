@@ -1519,7 +1519,7 @@ def _start(text: str, digest: str, port: int, image: str = "") -> None:
     #: the child takes the router's lock itself at an idle stop: the held lock's marker is not inherited
     env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
     env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
-    #: THE ROUTER'S PROTECTION (T178): under "machine" the supervisor, and every process it starts, in a scope of the
+    #: THE ROUTER'S PROTECTION: under "machine" the supervisor, and every process it starts, in a scope of the
     #: router's slice, whose MemoryLow keeps NativeLink's memory and its stores' metadata from the builds' reclaim
     #: (fsla_devtools.graph.build_limit.in_router_slice; systemd-run execs the command, so the child is the supervisor)
     from fsla_devtools.graph import build_limit

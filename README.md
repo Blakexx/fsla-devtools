@@ -507,7 +507,8 @@ its clock locked between actions. How much CPU and memory the builds take is the
 ([below](#the-builds-limit)). The named file locks are the agent's too: one exclusive holder of a name at a time, the
 machine's own tools' mutual exclusion over one shared file each (`fsla_devtools.locks.host.file_lock(name)`: the
 router's and a box's state, the worktree census, a Bazel server's start), which starts the agent where none answers.
-`python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy command that is not a Bazel action
+`python -m fsla_devtools.locks.host [--exclusive] -- <command...>` (the front door's form: `bazel --heavy [-C DIR] --
+<command...>`, the one runner) runs a CPU-heavy command that is not a Bazel action
 (a census compile, a clang-tidy translation unit) as an action runs: the quiet lock shared, niced, inside the slice
 under "machine".
 
@@ -754,7 +755,7 @@ itself (fsla's lab).
 detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at its memory less THE RESERVE
 (`host.build_reserve_gb`: what runs beside the builds -- the router, the host agent, the desk workers and the actions
 they run, the shells and agents driving the builds; null a quarter of the memory) and MemoryMax a GiB above it, the
-backstop (T178: on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel servers filled the desk's memory
+backstop (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel servers filled the desk's memory
 and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes).
 
 - **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
@@ -773,9 +774,8 @@ and swap, the router's start hung in its stores' metadata scan and every build f
 
   **Heavy work that is no Bazel action** runs in the slice too: `bazel --heavy [-C DIR] -- <command...>`, from any
   FSLA checkout, runs the command in `DIR` as an action runs -- the quiet lock shared, niced, in a scope of the slice
-  -- so its memory is the builds' budget's. It is the route for a cargo build of the NativeLink fork until the fork
-  builds through Bazel (T177), which fsla's action hook (`graph_only`) names when it refuses a bare `cargo build` or
-  `cargo test`.
+  -- so its memory is the builds' budget's. It is the route for a cargo build of the NativeLink fork, which builds outside
+  Bazel: fsla's action hook (`graph_only`) names it when it refuses a bare `cargo build` or `cargo test`.
 
   **The router is protected**: its supervisor -- NativeLink, the placer and the desk workers' relays with it -- starts
   in a scope of `fsla-router.slice`, which with its scope and `fsla.slice` above holds the router's MemoryLow

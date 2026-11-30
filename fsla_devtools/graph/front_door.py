@@ -47,8 +47,8 @@ serves every lock): started on demand where none answers, as the user where no s
 connection to it held for the command's whole run (the Bazel it execs inherits it), so it idles out only between
 commands; `bazel --agent status|start|stop|rule` reads, starts or retires it, or prints its sudoers rule and install.
 
-It runs HEAVY WORK THAT IS NO BAZEL ACTION (`heavy`, T178): `bazel --heavy [-C DIR] -- <command...>` runs a command
--- a cargo build of the NativeLink fork until it builds through Bazel -- as an action runs: the quiet lock shared,
+It runs HEAVY WORK THAT IS NO BAZEL ACTION (`heavy`): `bazel --heavy [-C DIR] -- <command...>` runs a command
+-- a cargo build of the NativeLink fork, which builds outside Bazel -- as an action runs: the quiet lock shared,
 niced, and under "machine" inside the build's slice, so its memory is the builds' budget's.
 
 It records THE WORKSPACE'S PINNED ARCHIVES (`fsla_devtools.graph.warmup.record`): the
@@ -312,8 +312,8 @@ def building(head: list[str], command: str, rest: list[str]) -> int:
 
 
 def heavy(argv: list[str]) -> int:
-    """`bazel --heavy [-C DIR] -- <command...>`: HEAVY WORK THAT IS NO BAZEL ACTION (T178: a cargo build of the
-    NativeLink fork beside the machine's Bazel servers filled its memory, 2026-11-30) run as an action runs, in `DIR`
+    """`bazel --heavy [-C DIR] -- <command...>`: HEAVY WORK THAT IS NO BAZEL ACTION (on 2026-11-30 a cargo build of the
+    NativeLink fork beside the machine's Bazel servers filled its memory) run as an action runs, in `DIR`
     (the caller's directory by default: an FSLA checkout, where `bazel` reaches this front door) -- under the quiet lock
     shared, niced, and under "machine" in a scope of the build's slice, whose MemoryHigh throttles it with the builds
     (`fsla_devtools.locks.host`'s runner, `fsla_devtools.graph.build_limit.in_slice`)."""
