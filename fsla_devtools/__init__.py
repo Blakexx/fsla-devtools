@@ -5,8 +5,8 @@
 - `fsla_devtools.cells`: the central cell registry -- every input (carry, layer, producer, QKV) in one form, with its
   draw, seed and regime proof, named once for every package by its own fields -- with bases, derived cells, and each
   cell's description and fields, which a Bazel target takes a cell as.
-- `fsla_devtools.timing`: the timing system -- the program a Bazel run target starts: an interleaved, clock-locked
-  session over entries of one or several commits' bundles, its null gate, the memory pass.
+- `fsla_devtools.timing`: the timing system -- the program a device action runs: an interleaved session over entries
+  of one or several commits' bundles, its calls spread over each bundle's processes and pooled, the memory pass.
 - `fsla_devtools.diff`: two diff sides over the same cells compared under one rule, the claim a gate can fail on.
 - `fsla_devtools.results`: the results store's code -- records keyed by their semantics, every sample kept, in the data
   repository -- and its readings: the index and views, the verdict, the dashboard.

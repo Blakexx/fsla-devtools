@@ -3,7 +3,8 @@ check plants the violation its gate exists to catch and requires the gate to fir
 treated as absent. Then the query, on a temporary backend of planted timing sessions: the reference is a label chosen
 when reading, each other label's member of the same arm on the same cell is judged within its session, host drift both
 arms share cancels, a unit is the code both members ran and the device they ran on, a member that failed, has no
-reference or names no commit is not judged, and a pair of two levels is refused alone."""
+reference or names no commit is not judged, a pair of two levels is refused alone, and a difference no larger than its
+members' spread across processes is `within_spread`, never judged."""
 from __future__ import annotations
 
 import itertools
@@ -111,6 +112,16 @@ class OneSession(unittest.TestCase):
         self.assertAlmostEqual(got["resolution"], (0.0123 - 0.0118) / 0.0118)
         self.assertEqual(classify([got, got])["verdict"], "cannot_resolve")
 
+    def test_a_difference_under_the_spread_is_no_violation_and_one_over_it_is_judged(self):
+        under = session(rounds(1.6), rounds(1.0), spread_ms=0.7)
+        self.assertEqual((under["within_spread"], under["violation"], under["spread_ms"]), (True, False, 0.7))
+        self.assertEqual(classify([under, under])["verdict"], "within_spread")
+        over = session(rounds(1.6), rounds(1.0), spread_ms=0.1)
+        self.assertEqual((over["within_spread"], over["violation"]), (False, True))
+        self.assertEqual(classify([over, over])["verdict"], "regression")
+        self.assertEqual(classify([under, over])["verdict"], "flagged_not_confirmed")
+        self.assertFalse(paired(1.6)["within_spread"])
+
     def test_arms_of_different_rounds_or_an_unresolved_reference_are_refused(self):
         with self.assertRaises(ValueError):
             session(rounds(1.0, n=8), rounds(1.0, n=7))
@@ -153,13 +164,15 @@ RUNS = itertools.count()
 
 
 def plant(root: Path, *, tip_ms: float, master_ms: float = 1.0, tip_sha: str | None = "a", drift: float = 1.0,
-          tip_owner: str = "tip/carry_forward", tip_level: str = "kernel", device: str = "gpu") -> None:
+          tip_owner: str = "tip/carry_forward", tip_level: str = "kernel", device: str = "gpu",
+          spread: tuple[float | None, float | None] = (None, None)) -> None:
     """One stored session: tip and master timing `carry_forward` on `dense` with a host drift both share and a per-round
-    swing, the attention reference on its own cell, and a tip registration that could not run."""
+    swing, the attention reference on its own cell, and a tip registration that could not run; `spread` the tip's and
+    master's spreads across processes (none: one process a bundle)."""
     members = [{"id": "m0", "owner": tip_owner, "cell": "dense", "status": "ok",
-                "built": {"device": device, "level": tip_level}},
+                "built": {"device": device, "level": tip_level}, "pooled": {"ms": tip_ms, "spread_ms": spread[0]}},
                {"id": "m1", "owner": "master/carry_forward", "cell": "dense", "status": "ok",
-                "built": {"device": device, "level": "kernel"}},
+                "built": {"device": device, "level": "kernel"}, "pooled": {"ms": master_ms, "spread_ms": spread[1]}},
                {"id": "m2", "owner": "bench/flash", "cell": "q", "status": "ok",
                 "built": {"device": device, "level": "layer"}},
                {"id": "m3", "owner": "tip/prefill_op", "cell": "dense", "status": "failed", "error": "no prefill arm"}]
@@ -167,9 +180,11 @@ def plant(root: Path, *, tip_ms: float, master_ms: float = 1.0, tip_sha: str | N
     for rnd, rep in itertools.product(range(ROUNDS), range(REPS)):
         swing = drift * (1 + 0.05 * (rnd % 3)) * (1 + 0.01 * rep)
         for member, ms in (("m0", tip_ms), ("m1", master_ms), ("m2", 0.1)):
-            samples.append({"member": member, "round": rnd, "rep": rep, "position": next(position) % 3, "ms": ms * swing})
+            samples.append({"member": member, "round": rnd, "rep": rep, "position": next(position) % 3,
+                            "process": rep % 2, "ms": ms * swing})
     output = {"session": "session/G/carry_forward+flash", "run": "r", "instrument": "cuda_events", "rounds": ROUNDS,
-              "reps": REPS, "clock": {"before": 1.665, "after": 1.665}, "members": members, "samples": samples}
+              "reps": REPS, "processes_per_bundle": 2, "clock": {"before": 1.665, "after": 1.665}, "members": members,
+              "samples": samples}
     checkouts = {tip_owner: {"checkout": "tip", "git_sha": tip_sha, "diff_sha256": None},
                  "master/carry_forward": {"checkout": "master", "git_sha": "base", "diff_sha256": None},
                  "bench/flash": {"checkout": "fsla-bench", "git_sha": "bench", "diff_sha256": None}}
@@ -255,45 +270,33 @@ class VerdictQuery(unittest.TestCase):
                               root=self.root)
         self.assertEqual(rows, [(ROUNDS * REPS, 0, ROUNDS - 1, REPS - 1)])
 
-    def test_a_null_gates_cells_are_rows(self):
-        cells = {"dense": {"trusted": True, "ratio_median": 1.0, "ratio_q1": 0.99, "ratio_q3": 1.01},
-                 "sparse": {"trusted": None, "error": "a copy could not run"}}
-        Store("@fsla//measure:null_gate", self.root).put(
-            {"executor": "null_gate"}, output={"members": [], "samples": [], "null": cells},
-            provenance={"run": "r", "checkouts": {"tip": {"git_sha": "a"}}}, run="20260915T000000Z-r")
-        _, rows = index.query("SELECT cell, trusted, ratio_median, error FROM null_gates ORDER BY cell", root=self.root)
-        self.assertEqual(rows, [("dense", 1, 1.0, None), ("sparse", None, None, "a copy could not run")])
+    def test_a_members_pooled_time_spread_and_process_are_columns(self):
+        plant(self.root, tip_ms=1.6, spread=(0.25, None))
+        _, rows = index.query("SELECT member, processes, pooled_ms, spread_ms FROM timing_members WHERE member IN "
+                              "('m0', 'm1') ORDER BY member", root=self.root)
+        self.assertEqual(rows, [("m0", 2, 1.6, 0.25), ("m1", 2, 1.0, None)])
+        _, rows = index.query("SELECT process, count(*) FROM timing_samples WHERE member = 'm0' GROUP BY process",
+                              root=self.root)
+        self.assertEqual(rows, [(0, ROUNDS * 2), (1, ROUNDS)])
 
     def test_a_label_owners_label_is_its_repository_and_its_arm_the_targets_name(self):
         plant(self.root, tip_ms=1.0, tip_owner="@candidate//:carry_forward")
         _, rows = index.query("SELECT label, arm, git_sha FROM timing_members WHERE member = 'm0'", root=self.root)
         self.assertEqual(rows, [("@candidate", "carry_forward", "a")])
         (got,) = verdicts(self.root, reference="master")
-        self.assertEqual((got["candidate"], got["arm"], got["null_gate"]), ("@candidate", "carry_forward", "none"))
+        self.assertEqual((got["candidate"], got["arm"], got["spread_ms"]), ("@candidate", "carry_forward", None))
 
-    def gate(self, trusted, owner="@candidate//:carry_forward", sha="a"):
-        rows = [{"owner": owner, "cell": "dense", "trusted": trusted, "ratio_median": 1.0 if trusted else 0.5}]
-        run = f"20260915T{next(RUNS):06d}Z-r"
-        Store("@bench//measure:null_G", self.root).put({"session": "null", "trusted": trusted, "owner": owner},
-                                                       output={"members": [], "samples": [], "null": rows},
-                                                       provenance={"run": run, "checkouts": {owner: {"git_sha": sha}}},
-                                                       run=run)
-
-    def test_a_unit_whose_null_gate_found_a_workers_bias_is_not_judged(self):
-        """The bench's null gate is on the arms it compares, and the verdict reads it (audit C6)."""
-        plant(self.root, tip_ms=1.6, tip_owner="@candidate//:carry_forward")
-        plant(self.root, tip_ms=1.6, tip_owner="@candidate//:carry_forward")
-        self.gate(False)
+    def test_a_difference_under_the_larger_spread_of_the_pair_is_within_spread_and_not_judged(self):
+        """The bench's comparison at two processes a bundle: a cross-bundle difference the processes of one bundle show
+        between themselves is no difference (Blake, 2026-11-30)."""
+        plant(self.root, tip_ms=1.6, spread=(0.1, 0.8))
+        plant(self.root, tip_ms=1.6, spread=(0.1, 0.8))
         (got,) = verdicts(self.root, reference="master")
-        self.assertEqual((got["verdict"], got["null_gate"]), ("untrusted", "untrusted"))
-        self.assertIn("a worker's bias", got["reason"])
-        self.gate(True, owner="master//:carry_forward", sha="base")
-        self.gate(True)  #: the newest gate on the commit is the one read
+        self.assertEqual((got["verdict"], got["spread_ms"], got["persistence"]), ("within_spread", 0.8, "no_regression"))
+        plant(self.root, tip_ms=1.6, spread=(0.1, 0.2))
+        plant(self.root, tip_ms=1.6, spread=(0.1, 0.2))
         (got,) = verdicts(self.root, reference="master")
-        self.assertEqual(got["verdict"], "regression")
-        _, rows = index.query("SELECT label, arm, cell, trusted, git_sha FROM null_gates ORDER BY utc", root=self.root)
-        self.assertEqual(rows[0], ("@candidate", "carry_forward", "dense", 0, "a"))
-
+        self.assertEqual((got["verdict"], got["spread_ms"], got["n_sessions"]), ("regression", 0.2, 4))
 
 if __name__ == "__main__":
     unittest.main()

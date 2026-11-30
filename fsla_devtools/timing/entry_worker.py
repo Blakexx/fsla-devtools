@@ -5,18 +5,22 @@
 
 The protocol is JSON lines on the process's original stdout; what an executor prints goes to stderr.
 
+    {"op": "ping"}                                        ->  {"pong": true}
     {"op": "setup", "id", "executor", "cell", "params", "binds"}
                                      ->  {"ready": {"built", "instrument", "draw", "loaded"}} | {"failed": WHY}
-    {"op": "call", "id"}                                  ->  {"ms": MS} | {"failed": WHY}
+    {"op": "call", "id"}                                  ->  {"ms": MS, "reset_s": S} | {"failed": WHY}
     {"op": "drop", "id"}                                  ->  {"dropped": true}
     {"op": "memory", "executor", "cell", "params", "calls"} ->  {"memory": {...}} | {"failed": WHY}
     {"op": "clock", "executor"}                           ->  {"ghz": GHZ | null}
     {"op": "exit"}
 
-A request's `env` holds variables set for that request alone (the lock-held markers). `call` runs the entry's reset
-before timing, untimed. `draw` is the digest of the cell code this worker draws with (`fsla_devtools.cells.draw_digest`);
-`loaded` is the file each module of `binds` was imported from, after the set-up, for the session to check it is the
-entry's bundle's. A setup that raises is the entry's failure; any other exception replies {"error": ...}.
+A request's `env` holds variables set for that request alone (the lock-held markers). `ping` answers once the worker
+is up (the session's `start` share). `call` runs the entry's reset, untimed, only where a call of it has run since its
+set-up -- a reset restores what a call changed, and the first call sees the set-up itself -- and replies the reset's
+seconds beside the call's milliseconds. `draw` is the digest of the cell code this worker draws with
+(`fsla_devtools.cells.draw_digest`); `loaded` is the file each module of `binds` was imported from, after the set-up,
+for the session to check it is the entry's bundle's. A setup that raises is the entry's failure; any other exception
+replies {"error": ...}.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ import importlib
 import json
 import os
 import sys
+import time
 import traceback
 
 from ..cells import draw_digest
@@ -66,8 +71,7 @@ def _release() -> None:
 def _memory(timed, calls: int, before: int) -> dict:
     import torch
 
-    if timed.reset:
-        timed.reset()
+    #: the first call sees the set-up itself; every later call follows one, so its reset restores what that one changed
     timed.call()
     torch.cuda.synchronize()
     #: THE LAUNCH'S RESERVATION, NOT THE DRAW'S: the caching allocator keeps every block the entry's build touched
@@ -91,6 +95,8 @@ def serve() -> None:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     live: dict[str, object] = {}
+    #: the members a call has run on since their set-up: the ones whose next call follows a reset
+    called: set[str] = set()
     for line in sys.stdin:
         request = json.loads(line)
         op = request["op"]
@@ -99,13 +105,16 @@ def serve() -> None:
         saved = {name: os.environ.get(name) for name in request.get("env", {})}
         os.environ.update(request.get("env", {}))
         try:
-            if op == "setup":
+            if op == "ping":
+                reply = {"pong": True}
+            elif op == "setup":
                 try:
                     timed = load(request["executor"])(_cell(request["cell"]), request["params"])
                 except Exception:  # noqa: BLE001 -- the entry's domain failure
                     reply = {"failed": traceback.format_exc()[-3000:]}
                 else:
                     live[request["id"]] = timed
+                    called.discard(request["id"])
                     #: the build's own blocks back to the device (a cell drawn in fp64 is gigabytes the entry never
                     #: reads again): a session holds every member set up at once, and only what each keeps is live
                     _release()
@@ -114,13 +123,18 @@ def serve() -> None:
             elif op == "call":
                 timed = live[request["id"]]
                 try:
-                    if timed.reset:
+                    reset_s = 0.0
+                    if timed.reset and request["id"] in called:
+                        began = time.perf_counter()
                         timed.reset()
-                    reply = {"ms": float(timed.call())}
+                        reset_s = time.perf_counter() - began
+                    called.add(request["id"])
+                    reply = {"ms": float(timed.call()), "reset_s": reset_s}
                 except Exception:  # noqa: BLE001 -- the entry's domain failure: this entry stops, the session goes on
                     reply = {"failed": traceback.format_exc()[-3000:]}
             elif op == "drop":
                 live.pop(request["id"], None)
+                called.discard(request["id"])
                 _release()
                 reply = {"dropped": True}
             elif op == "memory":

@@ -19,11 +19,14 @@ and a regression needs all three:
    is a trailing run of at least two sessions over their own limits. One unlucky session is not one.
 
 Anything short of all three is reported as what it is (`flagged_not_confirmed`, `suspicious`, `insufficient_data`,
-`cannot_resolve`, `no_regression`), never as a pass.
+`cannot_resolve`, `within_spread`, `no_regression`), never as a pass.
 
-THE NULL GATE (`timing/null`) is read beside every unit: the newest gate of each member's entry on its cell and commit.
-A unit whose gate found a worker's bias is `untrusted` and not judged -- its ratio compares two workers, not two codes;
-every other row says what the gate found (`trusted`, or `none`: never gated, or a copy could not run).
+THE SPREAD (Blake, 2026-11-30: a session's `processes_per_bundle`, `fsla_devtools.timing.session`): a member timed in two
+processes or more holds its spread across them in the record (`spread_ms`, the largest process's median less the
+smallest). A pair whose medians differ by no more than the larger of its two members' spreads is `within_spread` and not
+judged -- that difference is one the processes of one bundle show between themselves, not one between two codes -- and
+a session within its spread is no violation in the persistence rule. A pair neither of whose members names a spread (one
+process a bundle) is judged by the three gates alone, its row's `spread_ms` none.
 
 THE QUERY. The reference is the reader's choice, never the run's. In every stored timing session (`timing_members`,
 `timing_samples`) that timed the reference label's arm on a cell, each other label's member of that arm on that cell is a
@@ -161,11 +164,13 @@ def persistence(violations: list[bool]) -> str:
     return "suspicious" if best >= 2 else "no_regression"
 
 
-def session(candidate: list[list[float]], reference: list[list[float]]) -> dict:
+def session(candidate: list[list[float]], reference: list[list[float]], spread_ms: float | None = None) -> dict:
     """ONE SESSION'S PAIRED QUANTITIES from the candidate's and the reference's samples in milliseconds, each a list of
-    rounds of reps, from one interleaved session. Refuses arms of different round counts and a reference round whose
-    median is zero (it has no ratio). `resolved` is whether an arm showed the stopwatch's resolution; where none did,
-    the floor is the smallest gap between the two arms' values, and :func:`classify` reports the pair unresolved."""
+    rounds of reps, from one interleaved session, and the larger of the two members' spreads across processes (the
+    record's, None where neither has one). Refuses arms of different round counts and a reference round whose median is
+    zero (it has no ratio). `resolved` is whether an arm showed the stopwatch's resolution; where none did, the floor is
+    the smallest gap between the two arms' values, and :func:`classify` reports the pair unresolved. `within_spread` is
+    whether the arms' medians differ by no more than the spread: such a session is no violation."""
     if not candidate or len(candidate) != len(reference):
         raise ValueError(f"paired arms need the same rounds, got {len(candidate)} and {len(reference)}")
     c = [statistics.median(r) for r in candidate]
@@ -180,10 +185,12 @@ def session(candidate: list[list[float]], reference: list[list[float]]) -> dict:
     tick = floor / statistics.median(b)
     limit = ratio_limit(max(spread, tick))
     ratio = statistics.median(ratios)
+    candidate_ms, reference_ms = statistics.median(c), statistics.median(b)
+    under = spread_ms is not None and abs(candidate_ms - reference_ms) <= spread_ms
     return {"ratio": ratio, "limit": limit, "ratio_iqr": spread, "resolution": tick, "resolved": within is not None,
-            "floored_at_resolution": tick > spread, "violation": ratio > limit,
+            "floored_at_resolution": tick > spread, "violation": ratio > limit and not under,
             "diffs_ms": [x - y for x, y in zip(c, b, strict=True)], "rounds": len(c),
-            "candidate_ms": statistics.median(c), "reference_ms": statistics.median(b)}
+            "candidate_ms": candidate_ms, "reference_ms": reference_ms, "spread_ms": spread_ms, "within_spread": under}
 
 
 def classify(sessions: list[dict]) -> dict:
@@ -196,6 +203,8 @@ def classify(sessions: list[dict]) -> dict:
     lasting = persistence([s["violation"] for s in sessions])
     if last["rounds"] < MIN_ROUNDS:
         verdict = "insufficient_data"
+    elif last["within_spread"]:
+        verdict = "within_spread"
     elif not last["resolved"]:
         verdict = "cannot_resolve"
     elif last["violation"]:
@@ -207,21 +216,14 @@ def classify(sessions: list[dict]) -> dict:
             "n_sessions": len(sessions), "persistence": lasting, "significance": significance}
 
 
-_MEMBERS = """SELECT target, run, utc, member, label, arm, cell, level, git_sha, diff_sha256, device
+_MEMBERS = """SELECT target, run, utc, member, label, arm, cell, level, git_sha, diff_sha256, device, spread_ms
               FROM timing_members WHERE status = 'ok' AND git_sha IS NOT NULL ORDER BY utc, target, run"""
 _SAMPLES = "SELECT target, run, member, round, ms FROM timing_samples"
-_GATES = """SELECT label, arm, cell, git_sha, trusted FROM null_gates WHERE owner IS NOT NULL AND git_sha IS NOT NULL
-            ORDER BY utc"""
 
 
-def null_gate(gates: dict, member: tuple, reference: tuple) -> str:
-    """What the newest null gate of each member's entry, on its cell and commit, found: `untrusted` where either found
-    a worker's bias, `trusted` where both found none, `none` where either was never gated (or its copies could not
-    run)."""
-    found = [gates.get(key) for key in (member, reference)]
-    if any(f == 0 for f in found):
-        return "untrusted"
-    return "trusted" if all(f == 1 for f in found) else "none"
+def _spread(*members: dict) -> float | None:
+    """The larger spread across processes of a pair's members, None where neither names one."""
+    return max((m["spread_ms"] for m in members if m["spread_ms"] is not None), default=None)
 
 
 def verdicts(root: Path | str | None = None, *, reference: str, candidate: str | None = None, cell: str | None = None,
@@ -233,8 +235,6 @@ def verdicts(root: Path | str | None = None, *, reference: str, candidate: str |
     rounds: dict[tuple, dict[int, list[float]]] = {}
     for target, run, member, rnd, ms in index.query(_SAMPLES, root=root)[1]:
         rounds.setdefault((target, run, member), {}).setdefault(rnd, []).append(ms)
-
-    gates = {(label, arm_, cell_, sha): trusted for label, arm_, cell_, sha, trusted in index.query(_GATES, root=root)[1]}
 
     stored: dict[tuple, list[dict]] = {}
     for m in members:
@@ -260,18 +260,12 @@ def verdicts(root: Path | str | None = None, *, reference: str, candidate: str |
                                  "reason": f"{m['label']}'s {m['arm']} prices the {m['level']} level and {reference}'s "
                                            f"prices the {base['level']} level on {m['cell']}: a verdict compares one level"}
                 continue
-            units.setdefault(unit, []).append((m, session([c[r] for r in sorted(c)], [b[r] for r in sorted(b)])))
+            units.setdefault(unit, []).append((m, session([c[r] for r in sorted(c)], [b[r] for r in sorted(b)],
+                                                          _spread(m, base))))
     out = list(refused.values())
     for unit, judged in units.items():
-        arm_, cell_, label, _level, _device, sha, _diff, base_sha, _base_diff = unit
-        gate = null_gate(gates, (label, arm_, cell_, sha), (reference, arm_, cell_, base_sha))
-        row = {**_unit_row(unit, reference), "utc": judged[-1][0]["utc"], "null_gate": gate}
-        #: A WORKER'S BIAS IS NOT A REGRESSION: a pair whose null gate found one compares two workers, not two codes
-        if gate == "untrusted":
-            row.update(verdict="untrusted", reason=f"the null gate found a worker's bias for {arm_} on {cell_}: a "
-                                                   "ratio across these workers carries it, and is not judged")
-        else:
-            row.update(classify([paired for _m, paired in judged]))
+        row = {**_unit_row(unit, reference), "utc": judged[-1][0]["utc"]}
+        row.update(classify([paired for _m, paired in judged]))
         out.append(row)
     return sorted(out, key=lambda r: (r["utc"], r["arm"], r["cell"], r["candidate"]))
 
@@ -283,15 +277,16 @@ def _unit_row(unit: tuple, reference: str) -> dict:
 
 
 def table(rows: list[dict]) -> str:
-    head = f"{'verdict':<22}{'unit':<56}{'candidate':<20}{'ratio':>8}{'limit':>8}{'p':>9}  sessions  persistence"
+    head = f"{'verdict':<22}{'unit':<56}{'candidate':<20}{'ratio':>8}{'limit':>8}{'p':>9}  sessions  persistence  spread"
     lines = [head]
     for r in rows:
         unit, candidate = f"{r['arm']}@{r['cell']}", f"{r['candidate']} {(r['git_sha'] or '')[:8]}"
-        if r["verdict"] in ("refused", "untrusted"):
+        if r["verdict"] == "refused":
             lines.append(f"{r['verdict']:<22}{unit:<56}{candidate:<20}  {r['reason']}")
             continue
         p = r["significance"].get("p")
         lines.append(f"{r['verdict']:<22}{unit:<56}{candidate:<20}"
                      f"{r['ratio']:>8.3f}{r['limit']:>8.3f}{('-' if p is None else f'{p:.4f}'):>9}  "
-                     f"{r['n_sessions']:>8}  {r['persistence']}")
+                     f"{r['n_sessions']:>8}  {r['persistence']:<11}  "
+                     f"{'-' if r['spread_ms'] is None else format(r['spread_ms'], '.4g') + ' ms'}")
     return "\n".join(lines)

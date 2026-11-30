@@ -10,9 +10,11 @@ description, and the bundle the entries import from -- and the program run on it
   description, is that member's failure.
 - The order's seed is the run's, stored; two runs walk different orders.
 - The session holds no lock of its own, and its workers run at its own priority.
-- A null gate times each member against a copy of itself in a second worker and finds a worker's bias; a copy that
-  could not run is no finding, named. The memory pass takes each member alone, a member that cannot set up its row's
-  failure.
+- At `processes_per_bundle` N each entry's calls are spread over N processes of its bundle, an equal share each, and
+  pooled: the record holds each member's pooled time, each process's median and their spread (none at one process); a
+  member that cannot set up in one of its processes is that member's failure, the process named.
+- The record splits its wall time (start, cell, warm-up, timed calls, resets, other); a reset runs once between two calls
+  of its entry and never before the first, its seconds the reset share.
 - As its device action runs it (`--action DIR`), it writes its output and its sample directory into DIR -- semantics
   naming what ran, provenance each bundle's commit -- and stores nothing; the store step stores that sample at the
   session's label, once.
@@ -93,9 +95,9 @@ class SessionCase(unittest.TestCase):
             "bundle": {"root": "_main", "manifest": "_main/measure/tip.bundle.json", "venv": "env/venv/.complete"}}))
         return path
 
-    def manifest(self, entries, claim="unlocked", clock=None) -> dict:
+    def manifest(self, entries, claim="unlocked", clock=None, processes=1) -> dict:
         return {"session": "//measure:session", "claim": claim, "rounds": 2, "reps": 3, "warmup": 10,
-                "label": "@fsla//measure:session", "entries": entries, "clock": clock}
+                "processes_per_bundle": processes, "label": "@fsla//measure:session", "entries": entries, "clock": clock}
 
     def measure(self, manifest: dict, run: str = "run-1"):
         return session.measure(manifest, self.runfiles, run=run, scratch=self.tmp / "scratch" / run,
@@ -175,27 +177,52 @@ class Session(SessionCase):
             self.measure(self.manifest([self.entry("fast", "fixed", params={"ms": 0.5}),
                                         self.entry("other", "other_clock", cells=("t16",))]))
 
-    def test_a_null_gate_times_each_member_against_its_copy_in_a_second_worker_and_finds_a_biased_one(self):
+    def test_each_entrys_calls_are_spread_over_the_processes_of_its_bundle_and_pooled_with_their_spread(self):
         os.environ["FAKE_BIAS_DIR"] = str(self.tmp)
         self.addCleanup(os.environ.pop, "FAKE_BIAS_DIR", None)
-        fair = self.entry("fair", "fixed", params={"ms": 0.125})
-        biased = self.entry("biased", "biased")
-        doc, semantics, _provenance = self.measure({**self.manifest([fair, biased]), "mode": "null"})
-        rows = {r["owner"]: r for r in doc["null"]}
-        self.assertEqual((rows["//measure:fair"]["trusted"], rows["//measure:fair"]["ratio_median"]), (True, 1.0))
-        self.assertEqual((rows["//measure:biased"]["trusted"], rows["//measure:biased"]["ratio_median"]), (False, 0.5))
-        #: each copy in a worker of its own
-        pids = {m["owner"]: m["built"]["pid"] for m in doc["members"] if "pid" in m["built"]}
-        self.assertNotEqual(pids["//measure:biased#a"], pids["//measure:biased#b"])
-        self.assertTrue(semantics["null_gate"])
+        fair, biased, pid = (self.entry("fair", "fixed", params={"ms": 0.125}), self.entry("biased", "biased"),
+                             self.entry("pid", "pid"))
+        doc, semantics, _provenance = self.measure(self.manifest([fair, biased, pid], processes=2))
+        self.assertEqual((doc["processes_per_bundle"], semantics["processes_per_bundle"]), (2, 2))
+        members = {m["owner"]: m for m in doc["members"]}
+        self.assertEqual(members["//measure:fair"]["pooled"],
+                         {"ms": 1.0, "processes": [1.0, 1.0], "calls": [3, 3], "spread_ms": 0.0})
+        self.assertEqual(members["//measure:biased"]["pooled"]["processes"], [1.0, 2.0])
+        self.assertEqual(members["//measure:biased"]["pooled"]["spread_ms"], 1.0)
+        #: each process its own: the two medians are two process ids
+        first, second = members["//measure:pid"]["pooled"]["processes"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(sorted({s["process"] for s in doc["samples"]}), [0, 1])
+        self.assertEqual(len(doc["samples"]), 3 * 2 * 3)
+        doc, _semantics, _provenance = self.measure(self.manifest([fair]), run="run-2")
+        self.assertEqual(doc["members"][0]["pooled"], {"ms": 1.0, "processes": [1.0], "calls": [6], "spread_ms": None})
 
-    def test_a_null_gate_whose_copy_could_not_run_has_no_finding_and_says_why(self):
-        doc, _semantics, _provenance = self.measure({**self.manifest([self.entry("fast", "fixed", params={"ms": 1.0}),
-                                                                      self.entry("unbuilt", "unbuilt")]),
-                                                     "mode": "null"})
-        row = {r["owner"]: r for r in doc["null"]}["//measure:unbuilt"]
-        self.assertIsNone(row["trusted"])
-        self.assertIn("no kernel", row["error"])
+    def test_a_member_that_cannot_set_up_in_one_of_its_processes_is_its_failure_the_process_named(self):
+        os.environ["FAKE_BIAS_DIR"] = str(self.tmp)
+        self.addCleanup(os.environ.pop, "FAKE_BIAS_DIR", None)
+        doc, _semantics, _provenance = self.measure(self.manifest(
+            [self.entry("fast", "fixed", params={"ms": 1.0}), self.entry("once", "once")], processes=2))
+        members = {m["owner"]: m for m in doc["members"]}
+        self.assertEqual(members["//measure:once"]["status"], "failed")
+        self.assertIn("in process 1 of 2", members["//measure:once"]["error"])
+        self.assertNotIn("pooled", members["//measure:once"])
+        self.assertEqual({s["member"] for s in doc["samples"]}, {members["//measure:fast"]["id"]})
+
+    def test_the_record_splits_its_wall_time_and_a_reset_runs_once_between_two_calls_never_before_the_first(self):
+        counted = self.entry("counted", "counted_reset", params={"sleep_s": 0.01})
+        doc, _semantics, _provenance = self.measure(self.manifest([counted, self.entry("fast", "fixed",
+                                                                                       params={"ms": 0.5})]))
+        counted_id = {m["owner"]: m["id"] for m in doc["members"]}["//measure:counted"]
+        self.assertEqual({s["ms"] for s in doc["samples"] if s["member"] == counted_id}, {0.0})
+        split = doc["split"]
+        self.assertEqual(sorted(split), sorted(f"{share}_s" for share in (*session.SPLIT, "wall")))
+        self.assertAlmostEqual(sum(v for k, v in split.items() if k != "wall_s"), split["wall_s"], places=6)
+        #: 10 warm-up calls and 6 timed: 15 resets of 10 ms, every one after a call
+        self.assertGreaterEqual(split["reset_s"], 15 * 0.01)
+        self.assertGreater(split["start_s"], 0.0)
+        member = {m["owner"]: m for m in doc["members"]}["//measure:counted"]
+        self.assertGreaterEqual(member["reset_s"], 15 * 0.01)
+        self.assertGreater(member["cell_s"], 0.0)
 
     def run_program(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         path = "_main/measure/session.session.json"

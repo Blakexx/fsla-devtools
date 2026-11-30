@@ -6,8 +6,9 @@ its store step (`device_session`, bazel/private/build/session.bzl: no session ru
 
 `device_session` builds everything a session needs -- each entry's BUNDLE (its code, its library, its build's facts, its
 stamped commit), each cell's description, and the session's manifest -- and its action starts this program on them.
-Nothing outlives the run: the program starts one entry worker per bundle (`fsla_devtools.timing.entry_worker`, on the
-bundle's interpreter, with the bundle's runfiles as its whole import path), and stops every worker before it writes.
+Nothing outlives the run: the program starts `processes_per_bundle` entry workers per bundle
+(`fsla_devtools.timing.entry_worker`, each a process of its own on the bundle's interpreter, with the bundle's runfiles as
+its whole import path), and stops every worker before it writes.
 
 IT TAKES NO LOCK (Blake, 2026-11-29: the worker enforces each action's declared needs, in one place): its worker's
 entrypoint holds what the session's needs name for the whole action -- its card to itself (`gpu_exclusive`), the
@@ -18,25 +19,35 @@ clocks, a locked clock kept for isolation work) -- and the clock reader's readin
 names a clock reader, which proves the lock (`clock.within`); a session claiming `locked` runs only where its worker
 locked the clock.
 
-In order, it: reads the machine's devices; sets every entry up on every cell it takes BEHIND A BARRIER, each worker
-reporting the digest of the code it draws cells with and the file each bound module was loaded from -- an entry drawing
-with other code than its cell's description names, or loading a bound module from outside its bundle, is that member's
-failure; refuses two stopwatches; FAILS when no member set up, naming the first refusal; reads the clock (and proves it
-on the lock where one is held); warms each member past `WARMUP_FLOOR` calls; then times rounds x reps, every rep in a
-fresh random order SEEDED FROM THE RUN'S ID (the seed is stored), each call preceded by the entry's untimed reset; reads
-the clock again. It writes `session.json` and its sample directory into DIR, the action's output
+In order, it: reads the machine's devices; sets every entry up on every cell it takes, in each process of its bundle,
+BEHIND A BARRIER, each worker reporting the digest of the code it draws cells with and the file each bound module was
+loaded from -- an entry drawing with other code than its cell's description names, or loading a bound module from
+outside its bundle, in any process, is that member's failure; refuses two stopwatches; FAILS when no member set up,
+naming the first refusal; reads the clock (and proves it on the lock where one is held); warms each member in each of its
+processes past `WARMUP_FLOOR` calls; then times rounds x reps, every rep in a fresh random order SEEDED FROM THE RUN'S
+ID (the seed is stored), each call after its first preceded by the entry's untimed reset (`fsla_devtools.timing.Timed`);
+reads the clock again. It writes `session.json` and its sample directory into DIR, the action's output
 (`fsla_devtools.results.store_step`'s `sample.json`: the label, semantics, provenance and run, a timing); the target's
 store step stores it, once. The semantics are what ran -- every entry's description, its bundle's content digest and
-environment, the cells, rounds, reps and warm-up, the clock it ran at, and the machine's devices -- and the provenance is
-each bundle's stamped commit. A refusal, a clock off the lock, two stopwatches, a worker lost or nothing set up exits
-non-zero and writes no sample.
+environment, the cells, rounds, reps, warm-up and processes per bundle, the clock it ran at, and the machine's devices
+-- and the provenance is each bundle's stamped commit. A refusal, a clock off the lock, two stopwatches, a worker lost
+or nothing set up exits non-zero and writes no sample.
 
-THE NULL GATE (`device_session(null_gate = True)`, manifest `mode` `null`, stored at its own label) is the same
-session with every member set up TWICE, each copy in a worker of its own (`<owner>#a`, `<owner>#b`): per entry and
-cell, the per-rep ratios of the two copies, a over b, and `trusted` where their interquartile range holds one, so a
-comparison across workers is read beside what the gate found (`fsla_devtools.results.verdict`). THE MEMORY PASS
-(`device_session(memory = True)`, `mode` `memory`, stored at its own label) takes each entry on each cell alone: the
-caching allocator's peak over its calls and what it holds outside it, `memory.json`.
+PROCESSES PER BUNDLE (`device_session(processes_per_bundle = N)`, default 1; Blake, 2026-11-30): a member's timed calls
+are SPREAD over the N processes of its bundle -- round r's rep k goes to process (r x reps + k) mod N, so each process
+takes its share of every member's calls -- and POOLED: each member's record holds `pooled`, its median over every timed
+call (`ms`), each process's median (`processes`) and their SPREAD, the largest less the smallest (`spread_ms`; none at
+N = 1). A difference between two bundles' entries smaller than that spread is a difference between processes, and the
+verdict refuses it (`fsla_devtools.results.verdict`); each sample names its `process`.
+
+THE TIME SPLIT: the record's `split` holds where the run's wall seconds went, on the host's monotonic clock -- `start`
+(the workers' starts, each to its first answer), `cell` (every member's set-up: its cell drawn and its entry built),
+`warmup` (the warm-up calls, resets out), `timed` (the timed calls, resets out), `reset` (every reset, warm-up and timed)
+and `other` (the devices, the clock reads and the drops), summing to `wall`; each member's record holds its own `cell_s`
+and `reset_s`.
+
+THE MEMORY PASS (`device_session(memory = True)`, `mode` `memory`, stored at its own label) takes each entry on each cell
+alone: the caching allocator's peak over its calls and what it holds outside it, `memory.json`.
 """
 from __future__ import annotations
 
@@ -47,8 +58,10 @@ import os
 import platform
 import random
 import shutil
+import statistics
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,83 +86,134 @@ class Refused(RuntimeError):
 @dataclass
 class Member:
     """One entry on one cell in a session. `record` is what the session keeps of it (`id`, `owner`, `cell`, `executor`,
-    then `status` and its `error`, `built`, `instrument`, `loaded`); `setup` the worker's set-up request; `draw` the draw
-    digest its cell's description states; `bundle`, when given, the directory every module the set-up names in `binds`
-    must be loaded from."""
+    then `status` and its `error`, `built`, `instrument`, `loaded`, `cell_s`, `reset_s` and, once timed, `pooled`);
+    `setup` the workers' set-up request; `draw` the draw digest its cell's description states; `bundle`, when given, the
+    directory every module the set-up names in `binds` must be loaded from; `workers` its bundle's processes, one a
+    process, each holding the member set up as `ident:<process>`."""
 
     record: dict
-    worker: EntryWorker
+    workers: list[EntryWorker]
     setup: dict
     draw: str
     bundle: str | None = None
     ident: str = ""
 
+    def at(self, process: int) -> str:
+        return f"{self.ident}:{process}"
+
+
+#: THE TIME SPLIT'S SHARES (the module's docstring), each in seconds
+SPLIT = ("start", "cell", "warmup", "timed", "reset", "other")
+
 
 def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, seed: int, env: dict | None = None,
-               portable: Callable[[str], str] = str) -> tuple[list[dict], list[str]]:
-    """Set every member up behind the barrier, warm them, and time `rounds` x `reps`, each rep in a fresh order drawn from
-    `seed`; returns the samples in the order taken and the stopwatches the live members time with. A member that cannot
-    set up or fails a call is recorded and dropped; two stopwatches, or a worker that dies, raise."""
-    env = env or {}
-    set_up: list[Member] = []
+               portable: Callable[[str], str] = str, split: dict | None = None) -> tuple[list[dict], list[str]]:
+    """Set every member up in each of its processes behind the barrier, warm each process of it, and time `rounds` x
+    `reps`, each rep in a fresh order drawn from `seed`, a member's call in rep k of round r on its process
+    (r x reps + k) mod N; returns the samples in the order taken and the stopwatches the live members time with, and
+    adds the set-up's, warm-up's, timed calls' and resets' seconds to `split`. A member that cannot set up in a process
+    or fails a call is recorded and dropped; two stopwatches, or a worker that dies, raise."""
+    env = env if env is not None else {}
+    split = split if split is not None else {}
+    for share in ("cell", "warmup", "timed", "reset"):
+        split.setdefault(share, 0.0)
+    set_up: list[tuple[Member, int]] = []
     try:
         for member in members:
-            reply = member.worker.ask({"op": "setup", "id": member.ident, "env": env, **member.setup}, member.record["id"])
-            if "failed" in reply:
-                member.record.update(status="failed", error=portable(reply["failed"]))
-                continue
-            set_up.append(member)
-            ready = reply["ready"]
-            outside = {name: path for name, path in ready.get("loaded", {}).items()
-                       if member.bundle is not None and not path.startswith(member.bundle.rstrip("/") + "/")}
-            if ready["draw"] != member.draw:
-                member.record.update(status="failed", error="the entry's worker draws cells with other code than its "
-                                                            "cell's description names")
-            elif outside:
-                member.record.update(status="failed", error="loaded from outside the entry's bundle: " + ", ".join(
-                    f"{name} from {portable(path)}" for name, path in sorted(outside.items())))
+            member.record.update(cell_s=0.0, reset_s=0.0)
+            first = None
+            for process, worker in enumerate(member.workers):
+                began = time.perf_counter()
+                reply = worker.ask({"op": "setup", "id": member.at(process), "env": env, **member.setup},
+                                   member.record["id"])
+                took = time.perf_counter() - began
+                member.record["cell_s"] += took
+                split["cell"] += took
+                where = f"in process {process} of {len(member.workers)}: " if len(member.workers) > 1 else ""
+                if "failed" in reply:
+                    member.record.update(status="failed", error=where + portable(reply["failed"]))
+                    break
+                set_up.append((member, process))
+                ready = reply["ready"]
+                outside = {name: path for name, path in ready.get("loaded", {}).items()
+                           if member.bundle is not None and not path.startswith(member.bundle.rstrip("/") + "/")}
+                if ready["draw"] != member.draw:
+                    member.record.update(status="failed", error=where + "the entry's worker draws cells with other code "
+                                                                        "than its cell's description names")
+                    break
+                if outside:
+                    member.record.update(status="failed", error=where + "loaded from outside the entry's bundle: " +
+                                         ", ".join(f"{name} from {portable(path)}" for name, path in sorted(outside.items())))
+                    break
+                first = first or ready
             else:
-                member.record.update(status="ok", built=ready["built"], instrument=ready["instrument"])
+                #: set up in every process: the first process's build is the member's
+                member.record.update(status="ok", built=first["built"], instrument=first["instrument"])
                 if member.bundle is not None:
                     member.record["loaded"] = {name: os.path.relpath(path, member.bundle)
-                                               for name, path in sorted(ready.get("loaded", {}).items())}
-        #: THE BARRIER: every entry has set up before any timed call
-        live = [m for m in set_up if m.record["status"] == "ok"]
+                                               for name, path in sorted(first.get("loaded", {}).items())}
+        #: THE BARRIER: every entry has set up in every process before any timed call
+        live = [m for m in members if m.record.get("status") == "ok"]
         instruments = sorted({m.record["instrument"] for m in live})
         if len(instruments) > 1:
             raise Refused(f"one session, one stopwatch: its entries time with {instruments}")
 
-        def call(member: Member, what: str) -> float | None:
-            """One call, or None where the ENTRY failed it: that entry's domain failure, recorded and dropped from the
-            session while the rest are timed (a worker that DIES is the session's)."""
-            reply = member.worker.ask({"op": "call", "id": member.ident, "env": env}, what)
+        def call(member: Member, process: int, what: str, share: str) -> float | None:
+            """One call on one process, or None where the ENTRY failed it: that entry's domain failure, recorded and
+            dropped from the session while the rest are timed (a worker that DIES is the session's)."""
+            began = time.perf_counter()
+            reply = member.workers[process].ask({"op": "call", "id": member.at(process), "env": env}, what)
+            took = time.perf_counter() - began
             if "failed" in reply:
+                split[share] += took
                 member.record.update(status="failed", error=portable(reply["failed"]))
                 live.remove(member)
                 return None
+            reset_s = reply.get("reset_s", 0.0)
+            member.record["reset_s"] += reset_s
+            split["reset"] += reset_s
+            split[share] += took - reset_s
             return reply["ms"]
 
         for _ in range(warmup):
             for member in list(live):
-                call(member, "warmup")
+                for process in range(len(member.workers)):
+                    if member in live:
+                        call(member, process, "warmup", "warmup")
         rng, samples = random.Random(seed), []
         for rnd in range(rounds):
             for rep in range(reps):
                 for position, member in enumerate(rng.sample(live, len(live))):
-                    ms = call(member, member.record["id"])
+                    process = (rnd * reps + rep) % len(member.workers)
+                    ms = call(member, process, member.record["id"], "timed")
                     if ms is not None:
                         samples.append({"member": member.record["id"], "round": rnd, "rep": rep, "position": position,
-                                        "ms": ms})
+                                        "process": process, "ms": ms})
     finally:
-        for member in set_up:
-            if member.worker.alive:
-                member.worker.ask({"op": "drop", "id": member.ident}, "drop")
+        for member, process in set_up:
+            if member.workers[process].alive:
+                member.workers[process].ask({"op": "drop", "id": member.at(process)}, "drop")
+    for member in members:
+        if member.record.get("status") == "ok":
+            member.record["pooled"] = pooled([s for s in samples if s["member"] == member.record["id"]],
+                                             len(member.workers))
     return samples, instruments
 
 
-def check_shape(rounds: int, reps: int, warmup: int, what: str) -> None:
-    if warmup < WARMUP_FLOOR or reps % 2 == 0 or rounds < 1:
-        raise ValueError(f"{what}: warmup at least {WARMUP_FLOOR}, odd reps and a round, got {warmup}, {reps}, {rounds}")
+def pooled(samples: list[dict], processes: int) -> dict:
+    """A MEMBER'S POOLED TIME: the median over its timed calls in every process (`ms`), each process's median
+    (`processes`, in process order) and their spread, the largest less the smallest (`spread_ms`), None where fewer than
+    two processes timed it."""
+    by = [[s["ms"] for s in samples if s["process"] == process] for process in range(processes)]
+    medians = [statistics.median(ms) for ms in by if ms]
+    return {"ms": statistics.median([s["ms"] for s in samples]) if samples else None, "processes": medians,
+            "calls": [len(ms) for ms in by], "spread_ms": max(medians) - min(medians) if len(medians) > 1 else None}
+
+
+def check_shape(rounds: int, reps: int, warmup: int, what: str, processes: int = 1) -> None:
+    if warmup < WARMUP_FLOOR or reps % 2 == 0 or rounds < 1 or processes < 1:
+        raise ValueError(f"{what}: warmup at least {WARMUP_FLOOR}, odd reps, a round and a process a bundle, got "
+                         f"{warmup}, {reps}, {rounds}, {processes}")
 
 
 def seed_of(run: str) -> int:
@@ -174,10 +238,10 @@ def _read(runfiles: Path, path: str) -> dict:
     return json.loads((runfiles / path).read_text())
 
 
-def _worker(pool: Pool, runfiles: Path, entry: dict, instance: str = "") -> EntryWorker:
+def _worker(pool: Pool, runfiles: Path, entry: dict, process: int = 0) -> EntryWorker:
     root = str(runfiles / entry["bundle"]["root"])
     return pool.worker({"python": interpreter(runfiles, entry["bundle"]["venv"]), "cwd": root, "pythonpath": root,
-                        "instance": instance})
+                        "instance": process})
 
 
 def _portable(runfiles: Path) -> Callable[[str], str]:
@@ -193,53 +257,21 @@ def _portable(runfiles: Path) -> Callable[[str], str]:
     return portable
 
 
-def _members(entries: list[dict], runfiles: Path, pool: Pool, run: str, cells: dict, copies=("",)) -> list[Member]:
-    """One member an entry, a cell and a copy: a null gate's two copies of an entry are each in a worker of their own
-    (`#a`, `#b`), a session's one copy in its bundle's worker."""
+def _members(entries: list[dict], runfiles: Path, pool: Pool, run: str, cells: dict, processes: int) -> list[Member]:
+    """One member an entry and a cell, set up in each of its bundle's `processes` workers."""
     members = []
     for entry in entries:
-        for copy in copies:
-            worker = _worker(pool, runfiles, entry, copy)
-            for cell_path in entry["cells"]:
-                cell = cells.setdefault(cell_path, _read(runfiles, cell_path))
-                i = len(members)
-                members.append(Member(
-                    record={"id": f"m{i}", "owner": entry["owner"] + (f"#{copy}" if copy else ""), "cell": cell["name"],
-                            "executor": entry["executor"]},
-                    worker=worker, draw=cell["draw"], bundle=os.path.realpath(runfiles / entry["bundle"]["root"]),
-                    ident=f"{run}:{i}",
-                    setup={"executor": entry["executor"], "cell": {k: cell[k] for k in ("name", "data", "params")},
-                           "params": entry["params"], "binds": entry["binds"]}))
+        workers = [_worker(pool, runfiles, entry, process) for process in range(processes)]
+        for cell_path in entry["cells"]:
+            cell = cells.setdefault(cell_path, _read(runfiles, cell_path))
+            i = len(members)
+            members.append(Member(
+                record={"id": f"m{i}", "owner": entry["owner"], "cell": cell["name"], "executor": entry["executor"]},
+                workers=workers, draw=cell["draw"], bundle=os.path.realpath(runfiles / entry["bundle"]["root"]),
+                ident=f"{run}:{i}",
+                setup={"executor": entry["executor"], "cell": {k: cell[k] for k in ("name", "data", "params")},
+                       "params": entry["params"], "binds": entry["binds"]}))
     return members
-
-
-def _quartiles(values: list[float]) -> tuple[float, float, float]:
-    ordered = sorted(values)
-    return ordered[int(0.25 * len(ordered))], ordered[len(ordered) // 2], ordered[int(0.75 * len(ordered))]
-
-
-def null_gate(entries: list[dict], records: list[dict], samples: list[dict], rounds: int, reps: int) -> list[dict]:
-    """THE NULL GATE'S FINDING, one row an entry on a cell: its two copies' per-rep ratios (a over b), and `trusted`
-    where their interquartile range holds one -- a comparison across workers then carries no worker's bias; None where
-    a copy could not run, with its error."""
-    by = {(r["owner"], r["cell"]): r for r in records}
-    ms = {(s["member"], s["round"], s["rep"]): s["ms"] for s in samples}
-    rows = []
-    for owner, cell in sorted({(e["owner"], r["cell"]) for e in entries for r in records
-                               if r["owner"] == e["owner"] + "#a"}):
-        a, b = by[(owner + "#a", cell)], by[(owner + "#b", cell)]
-        if a["status"] != "ok" or b["status"] != "ok":
-            rows.append({"owner": owner, "cell": cell, "trusted": None, "error": a.get("error") or b.get("error")})
-            continue
-        ratios = [ms[(a["id"], r, k)] / ms[(b["id"], r, k)] for r in range(rounds) for k in range(reps)
-                  if (a["id"], r, k) in ms and ms.get((b["id"], r, k), 0) > 0]
-        if not ratios:
-            rows.append({"owner": owner, "cell": cell, "trusted": None, "error": "no rep timed both copies"})
-            continue
-        q1, median, q3 = _quartiles(ratios)
-        rows.append({"owner": owner, "cell": cell, "trusted": q1 <= 1.0 <= q3, "ratio_median": median, "ratio_q1": q1,
-                     "ratio_q3": q3})
-    return rows
 
 
 def _described(entry: dict, bundles: dict, cells: dict) -> dict:
@@ -258,18 +290,19 @@ def _nothing_set_up(name: str, records: list[dict]) -> Refused:
 
 def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
     """What the manifest declares, measured: `(output, semantics, provenance)`, the output written into `scratch`
-    (`session.json`; a memory pass's `memory.json`). A session, or its null gate (`mode` `null`: every member twice, in
-    two workers); a memory pass (`memory`). Raises `Refused` for what fails the run. It takes no lock: the clock it runs
-    at is the one its worker locked (`clock.locked`), or the card's own."""
+    (`session.json`; a memory pass's `memory.json`). A session, each member's calls spread over the
+    `processes_per_bundle` processes of its bundle and pooled; or a memory pass (`memory`). Raises `Refused` for what
+    fails the run. It takes no lock: the clock it runs at is the one its worker locked (`clock.locked`), or the card's
+    own."""
     p = manifest
     if p.get("mode") == "memory":
         return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices)
-    check_shape(p["rounds"], p["reps"], p["warmup"], p["session"])
+    processes = p.get("processes_per_bundle", 1)
+    check_shape(p["rounds"], p["reps"], p["warmup"], p["session"], processes)
     entries = [_read(runfiles, path) for path in p["entries"]]
     reader = _read(runfiles, p["clock"]) if p.get("clock") else None
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in [*entries, *([reader] if reader else [])]}
     portable = _portable(runfiles)
-    gate = p.get("mode") == "null"
 
     cfg = clock.locked()
     if cfg is None and p["claim"] == LOCKED:
@@ -277,7 +310,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
                       "`gpu_clock_lock`, which its worker's entrypoint takes")
     if cfg is not None and reader is None:
         raise Refused(f"the clock is locked at {cfg['mhz']} MHz and {p['session']} names no clock reader to prove it")
-    seed, pool = seed_of(run), Pool()
+    seed, pool, split = seed_of(run), Pool(), {}
+    began = time.perf_counter()
     try:
         facts = {"devices": read_devices()}
 
@@ -288,23 +322,25 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
                                                        "the clock reader")["ghz"]
 
         cells: dict = {}
-        members = _members(entries, runfiles, pool, run, cells, copies=("a", "b") if gate else ("",))
+        members = _members(entries, runfiles, pool, run, cells, processes)
         before = read_clock()
         if not clock.within(before, cfg):
             raise Refused(f"CLOCK: the device reads {before} GHz before the session, off the lock at {cfg['ghz']} GHz")
         samples, instruments = interleave(members, rounds=p["rounds"], reps=p["reps"], warmup=p["warmup"], seed=seed,
-                                          portable=portable)
+                                          portable=portable, split=split)
         after = read_clock()
     finally:
+        split["start"] = pool.start_s()
         pool.close()
+    split["wall"] = time.perf_counter() - began
+    split["other"] = split["wall"] - sum(split.get(share, 0.0) for share in SPLIT if share != "other")
     records = [m.record for m in members]
     session = {"session": p["session"], "run": run, "claim": p["claim"], "instrument": instruments[0] if instruments else None,
-               "rounds": p["rounds"], "reps": p["reps"], "warmup": p["warmup"], "seed": seed,
-               "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None,
-                         "mhz": cfg["mhz"] if cfg else None, "before": before, "after": after},
+               "rounds": p["rounds"], "reps": p["reps"], "warmup": p["warmup"], "processes_per_bundle": processes,
+               "seed": seed, "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None,
+                                       "mhz": cfg["mhz"] if cfg else None, "before": before, "after": after},
+               "split": {f"{share}_s": split.get(share, 0.0) for share in (*SPLIT, "wall")},
                "machine": facts, "bundles": bundles, "members": records, "samples": samples}
-    if gate:
-        session["null"] = null_gate(entries, records, samples, p["rounds"], p["reps"])
     scratch.mkdir(parents=True, exist_ok=True)
     (scratch / "session.json").write_text(json.dumps(session, sort_keys=True))
     if not any("built" in r for r in records):
@@ -312,20 +348,18 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     if not clock.within(after, cfg):
         raise Refused(f"CLOCK: the device reads {after} GHz after the session, off the lock at {cfg['ghz']} GHz")
     semantics = {"session": p["session"], "claim": p["claim"], "rounds": p["rounds"], "reps": p["reps"],
-                 "warmup": p["warmup"], "clock": LOCKED if cfg is not None else UNLOCKED,
-                 "clock_mhz": cfg["mhz"] if cfg else None, "machine": facts,
-                 "entries": [_described(e, bundles, cells) for e in entries],
+                 "warmup": p["warmup"], "processes_per_bundle": processes,
+                 "clock": LOCKED if cfg is not None else UNLOCKED, "clock_mhz": cfg["mhz"] if cfg else None,
+                 "machine": facts, "entries": [_described(e, bundles, cells) for e in entries],
                  "clock_reader": _described(reader, bundles, cells) if reader else None}
-    if gate:
-        semantics["null_gate"] = True
     provenance = {"run": run, "checkouts": {owner: bundle["stamp"] for owner, bundle in sorted(bundles.items())}}
     return session, semantics, provenance
 
 
 def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
     """THE MEMORY PASS: each entry on each cell alone (its worker holding what its needs name) -- the caching
-    allocator's peak over its `calls` (each after its reset), what stayed allocated, and the bytes it holds outside the
-    allocator. A member that cannot set up is that row's failure; none that ran fails the pass."""
+    allocator's peak over its `calls` (each after the reset of the call before), what stayed allocated, and the bytes
+    it holds outside the allocator. A member that cannot set up is that row's failure; none that ran fails the pass."""
     p = manifest
     entries = [_read(runfiles, path) for path in p["entries"]]
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in entries}
@@ -386,14 +420,16 @@ def main(argv: list[str]) -> int:
         for m in statuses:
             print(f"{m['id']} {m['owner']} on {m['cell']}: {m['status']}" + (f" -- {m['error'].splitlines()[-1]}"
                                                                              if m.get("error") else ""))
-        for row in out.get("null", ()):
-            print(f"null gate {row['owner']} on {row['cell']}: " + ("no finding" if row["trusted"] is None else
-                                                                   "trusted" if row["trusted"] else "A WORKER'S BIAS"))
+        for m in out["members"]:
+            if m.get("pooled", {}).get("spread_ms") is not None:
+                print(f"{m['id']} pooled {m['pooled']['ms']:.6g} ms over {out['processes_per_bundle']} processes, "
+                      f"spread {m['pooled']['spread_ms']:.6g} ms")
         mhz = out["clock"]["mhz"]
         ran_at = f"locked at {mhz} MHz" if mhz else "the card's own"
         print(f"{len(out['samples'])} samples, seed {out['seed']}, clock {ran_at}"
               f" ({out['clock']['before']} -> {out['clock']['after']} GHz)")
-        summary = {"members": statuses, "samples": len(out["samples"]), **({"null": out["null"]} if "null" in out else {})}
+        print("split: " + ", ".join(f"{share} {seconds:.1f} s" for share, seconds in out["split"].items()))
+        summary = {"members": statuses, "samples": len(out["samples"]), "split": out["split"]}
     from fsla_devtools.results.store_step import write_sample
 
     #: the host it ran on is the platform's, never the machine that stores it
@@ -407,5 +443,5 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["LOCKED", "Member", "Refused", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave", "measure",
-           "memory", "null_gate", "run_id", "seed_of"]
+__all__ = ["LOCKED", "SPLIT", "UNLOCKED", "WARMUP_FLOOR", "Member", "Refused", "check_shape", "devices", "interleave",
+           "measure", "memory", "pooled", "run_id", "seed_of"]

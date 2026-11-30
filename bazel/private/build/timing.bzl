@@ -2,8 +2,8 @@
 tag declares one of a central cell), the code a tree's entries run in (`timing_bundle`), a timed callable, the clock
 reader or a diff side on cells in a bundle (`timing_entry`, `diff_side`), one of those built in ANOTHER workspace by its
 own commit's pins (`exported_entry`, which the extension's `bundle` tag generates), an interleaved session over entries,
-its null gate or the entries' memory pass, each a device action stored by its store step (`device_session`), a tool's
-JSON over the files it reads (`instrument`), the comparison of two diff sides
+each entry's calls spread over the processes of its bundle, or the entries' memory pass, each a device action stored by
+its store step (`device_session`), a tool's JSON over the files it reads (`instrument`), the comparison of two diff sides
 (`diff_verdict`) and its gate (`diff_test`), the record of a build output that `bazel run` stores (`results_store`),
 and the workspace's stamp alone (`workspace_stamp`), for a program that stores what it measured itself. Every target
 that stores keys its samples by its own label, `@<workspace>//<package>:<name>` (`workspace`, the repository's module
@@ -14,7 +14,7 @@ name). Docs: README.md#timing, README.md#bundles, README.md#the-diff, README.md#
                  params = {"arm": "entmax_solve"}, cells = ["@fsla_cells//:<cell>"])
     device_session(name = "session_entmax", entries = [":entmax_solve_<cell>"], needs = ["sm_90a", "gpu_exclusive"],
                    clock = ":clock", venv = VENV)
-    device_session(name = "null_entmax", entries = [...], needs = [...], null_gate = True, venv = VENV)
+    device_session(name = "pooled_entmax", entries = [...], needs = [...], processes_per_bundle = 2, venv = VENV)
     device_session(name = "memory", entries = [...], needs = [...], memory = True, venv = VENV)
     diff_side(name = "side_oracle", bundle = ":side_bundle", executor = "tests.oracle.sides:oracle", cells = [...])
     diff_verdict(name = "diff_oracle", left = "@candidate//:side_oracle", right = "@reference//:side_oracle",

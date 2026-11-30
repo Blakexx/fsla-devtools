@@ -1,6 +1,7 @@
 """THE SESSIONS OVER ENTRIES, each a DEVICE ACTION (`device_session`; Blake, 2026-11-29: no session runs by hand): an
-interleaved timing session, its null gate, or the entries' memory pass, built on the platform its needs route it to,
-its worker holding what the needs name, and stored by the store step (store.bzl).
+interleaved timing session (each entry's calls spread over `processes_per_bundle` processes of its bundle and pooled)
+or the entries' memory pass, built on the platform its needs route it to, its worker holding what the needs name, and
+stored by the store step (store.bzl).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -49,15 +50,18 @@ def _session_program_impl(ctx):
         fields = {"session": session, "mode": "memory", "calls": ctx.attr.calls, "label": label,
                   "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries]}
         return _session_target(ctx, fields, ctx.attr.entries, "device_session")
+    if ctx.attr.processes_per_bundle < 1:
+        fail("%s: processes_per_bundle is at least 1, got %d" % (session, ctx.attr.processes_per_bundle))
     if ctx.attr.clock and ctx.attr.clock[TimingEntryInfo].kind != "clock":
         fail("%s: %s is not a clock reader" % (session, ctx.attr.clock.label))
     return _session_target(ctx, {
         "session": session,
-        "mode": "null" if ctx.attr.null_gate else "session",
+        "mode": "session",
         "claim": ctx.attr.claim,
         "rounds": ctx.attr.rounds,
         "reps": ctx.attr.reps,
         "warmup": ctx.attr.warmup,
+        "processes_per_bundle": ctx.attr.processes_per_bundle,
         "label": label,
         "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
         "clock": rlocation(ctx, ctx.attr.clock[TimingEntryInfo].description) if ctx.attr.clock else None,
@@ -74,7 +78,7 @@ _session_program = rule(
         "rounds": attr.int(default = 8),
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
-        "null_gate": attr.bool(),
+        "processes_per_bundle": attr.int(default = 1, doc = "the processes of each bundle an entry's calls are spread over"),
         "memory": attr.bool(),
         "calls": attr.int(default = 5),
         "claim": attr.string(),
@@ -110,9 +114,10 @@ _device_session = rule(
     },
 )
 
-def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", null_gate = False, memory = False,
-                   calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None, **kwargs):
-    """A SESSION, ITS NULL GATE OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
+def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", processes_per_bundle = 1,
+                   memory = False, calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None,
+                   **kwargs):
+    """A SESSION OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
     runs by hand): `bazel build` measures it on the first platform its `needs` route it to (gpu.bzl's `NEEDS`; the
     measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
     at the card's default or `clock_mhz`), its worker holding what the needs name, and stores the sample at the
@@ -120,18 +125,19 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     `TIMEOUT`).
 
     A session (`entries`, `clock` the reader that proves a locked clock, `rounds`, `reps`, `warmup`, `claim`: `locked`
-    runs only on a locked clock); its NULL GATE (`null_gate`: every member set up twice, in two workers, and the copies
-    timed as one session, so a worker's bias is found where their per-rep ratios put one outside their interquartile
-    range); or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what it holds
-    outside it). `workspace` the repository's module name (`native.module_name()` by default): the first part of the
-    stored label, `@<workspace>//<package>:<name>`. A machine that serves no platform for the needs, or mounts no store, refuses it by name; it is
-    `manual`, so only a build naming it measures."""
+    runs only on a locked clock, `processes_per_bundle` the processes of each bundle an entry's calls are spread over and
+    pooled, its record holding each entry's pooled time and its spread across them -- the bench's 2 and more, its
+    verdict refusing a difference under the spread); or a MEMORY PASS (`memory`: each member alone, the caching
+    allocator's peak over `calls` and what it holds outside it). `workspace` the repository's module name
+    (`native.module_name()` by default): the first part of the stored label, `@<workspace>//<package>:<name>`. A machine
+    that serves no platform for the needs, or mounts no store, refuses it by name; it is `manual`, so only a build naming
+    it measures."""
     _session_program(
         name = name + ".program",
         entries = entries,
         clock = clock,
         claim = claim,
-        null_gate = null_gate,
+        processes_per_bundle = processes_per_bundle,
         memory = memory,
         calls = calls,
         rounds = rounds,

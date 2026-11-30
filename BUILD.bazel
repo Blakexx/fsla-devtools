@@ -145,7 +145,7 @@ hermetic_test(
         ":tests",
         ":dev_slice",
         "//tests/rules:memory.program",
-        "//tests/rules:null.program",
+        "//tests/rules:pooled.program",
         "//tests/rules:planted_test",
         "//tests/rules:probe",
         "//tests/rules:session.program",

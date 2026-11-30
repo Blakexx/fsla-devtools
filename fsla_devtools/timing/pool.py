@@ -1,8 +1,9 @@
-"""A SESSION'S POOL: one entry worker per bundle, started on first use, stopped when the session ends.
+"""A SESSION'S POOL: the entry workers of each bundle, started on first use, stopped when the session ends.
 
-A bundle's worker is an interpreter, a directory and an import path; every entry of the bundle shares it, so a session
-holds one device context per bundle, whatever it times. A null gate's second copy names an `instance`, the one thing
-that starts a second worker for one bundle.
+A bundle's worker is an interpreter, a directory, an import path and its PROCESS, `instance` (`0` to the session's
+`processes_per_bundle` less one); every entry of the bundle shares each of them, so a session holds one device context
+per bundle and process, whatever it times. A worker is started when it answers its first `ping`, the seconds that took
+its `start_s` (the session's `start` share).
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import json
 import os
 import selectors
 import subprocess
+import time
 
 from ..process import stop_tree
 
@@ -18,6 +20,7 @@ from ..process import stop_tree
 class EntryWorker:
     def __init__(self, env: dict) -> None:
         self.env = env
+        self.start_s = 0.0
         vars_ = {k: v for k, v in (("PYTHONPATH", env.get("pythonpath")),) if v}
         self.process = subprocess.Popen([env["python"], "-m", "fsla_devtools.timing.entry_worker"], cwd=env["cwd"],
                                         env={**os.environ, **vars_}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -63,11 +66,18 @@ class Pool:
         self.workers: dict[tuple, EntryWorker] = {}
 
     def worker(self, env: dict) -> EntryWorker:
-        key = (env["python"], env["cwd"], env.get("pythonpath") or "", env.get("instance", ""))
+        key = (env["python"], env["cwd"], env.get("pythonpath") or "", env.get("instance", 0))
         worker = self.workers.get(key)
         if worker is None or not worker.alive:
+            began = time.perf_counter()
             worker = self.workers[key] = EntryWorker(env)
+            worker.ask({"op": "ping"}, "the entry worker's start")
+            worker.start_s = time.perf_counter() - began
         return worker
+
+    def start_s(self) -> float:
+        """The seconds every worker of the session took to start."""
+        return sum(worker.start_s for worker in self.workers.values())
 
     def close(self) -> None:
         for worker in self.workers.values():

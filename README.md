@@ -11,7 +11,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |
 | `fsla_devtools.cells` | the central cell registry: every input an FSLA measurement or test runs on (carry, layer, producer, QKV), its draw, its seed and the regime it proves, named once; bases and the cells derived from them; each cell's DESCRIPTION (its record and the digest of the code that draws it), a Bazel target (`@<cells>//:<cell>`), and its fields (`@<cells>//:cells.bzl`) |
-| `fsla_devtools.timing` | the timing system: the session program a Bazel run target starts (`fsla_devtools.timing.session`: interleaved, clock-locked, stored), over entries of one or several commits' bundles; its null gate and the memory pass; the entry workers |
+| `fsla_devtools.timing` | the timing system: the session program a device action runs (`fsla_devtools.timing.session`: interleaved, its calls spread over the processes of each bundle and pooled, stored), over entries of one or several commits' bundles; the memory pass; the entry workers |
 | `fsla_devtools.diff` | the diff: two sides over the same cells, each produced in its own bundle (`side`), compared under one rule (bit-identity, the per-slot clause rule, support equality) by a verdict (`verdict`), with a claim a gate can fail on -- a difference expected or refused |
 | `fsla_devtools.results` | the results store's code: one file a sample under its producing target's label, every sample kept, in the data repository (fsla-results); its index and views, the verdict (whether a candidate's timing is a regression against a reference timed in the same sessions) and the dashboard |
 | `fsla_devtools.instrument` | an instrument run: a tool over the files it reads, laid out as a tree of copies, its JSON (or its refusal) the output; what the `instrument` rule's action runs, and a store target's run for an instrument on the device |
@@ -130,7 +130,7 @@ up, call, reset, one stopwatch) in a bundle, on cells named as targets (`cell`, 
 `cells.bzl`, every cell's fields, so a macro selects cells by their facts). `kind = "clock"` is the in-kernel clock read
 that proves a session's lock. A SESSION is always a [device action](#device-actions) (Blake, 2026-11-29: no session runs
 by hand): `device_session(name, entries, needs, venv)` names entries, a clock reader (`clock`), `rounds`, `reps`,
-`warmup` and a `claim`, its `needs` (the measurements' rule: a timing session, its null gate and a memory pass
+`warmup`, `processes_per_bundle` and a `claim`, its `needs` (the measurements' rule: a timing session and a memory pass
 `[arch, "gpu_exclusive"]`, an ncu count `gpu_counters` beside them, a clock-locked session `gpu_clock_lock`, at the
 card's default level or the one `clock_mhz` states), and is stored at its own label (`@<workspace>//<package>:<name>`)
 by the [store step](#the-store-step):
@@ -150,7 +150,8 @@ readings before and after; a locked session names a clock reader, which proves t
 `locked` is refused where its worker locked none. It starts one entry worker per bundle, on the bundle's interpreter
 with the bundle's runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each
 worker reporting the digest of the code it draws cells with and the file each module the entry `binds` was loaded from
--- a foreign draw or a module loaded from outside the bundle is that member's failure; refuses two stopwatches; proves
+-- a foreign draw or a module loaded from outside the bundle, in any of its processes, is that member's failure;
+refuses two stopwatches; proves
 the clock where it is locked; warms each member past `WARMUP_FLOOR` calls and times rounds x reps in a fresh order each
 rep, seeded from the run's identity (the seed is stored); reads the clock again. A session in which no member set up
 fails, naming the first refusal. It writes its output and its SAMPLE DIRECTORY's `sample.json` into DIR, the action's
@@ -161,13 +162,20 @@ target's store step stores that sample, and a second build stores nothing (the s
 call captured once and replayed) is another executor over the same bundle and cells, declared as its own target, so its
 label is never its eager twin's.
 
-THE NULL GATE is `device_session(null_gate = True)`: the same session with every member set up twice, each copy in
-a worker of its own (`<owner>#a`, `<owner>#b`), stored at its own label with one row an entry on a cell -- the per-rep
-ratios of the copies, a over b, and `trusted` where their interquartile range holds one. A comparison across workers
-is read beside it: the verdict (`fsla_devtools.results.verdict`) reports each unit's gate, and does not judge a unit
-whose gate found a worker's bias. THE MEMORY PASS is `device_session(memory = True, calls = N)`: each member alone, the
-caching allocator's peak over its calls (each after its reset), what stayed allocated and what it holds outside the
-allocator, stored at its own label.
+PROCESSES PER BUNDLE (Blake, 2026-11-30): `device_session(processes_per_bundle = N)`, default 1, starts N workers of
+each bundle, each a process of its own, sets every member up in each, and SPREADS its timed calls over them (round r's
+rep k on process (r x reps + k) mod N, an equal share each) and POOLS them: each member's record holds `pooled` -- its
+median over every timed call, each process's median and their SPREAD, the largest less the smallest (none at N = 1) --
+and each sample its `process`. The verdict (`fsla_devtools.results.verdict`) refuses a difference between two bundles'
+members no larger than the larger of their spreads (`within_spread`): that difference is one the processes of one
+bundle show between themselves. The bench compares at 2 and more; a lab session at the default 1. THE RECORD SPLITS ITS
+TIME (`split`, seconds on the host's monotonic clock): `start` (the workers' starts), `cell` (the members' set-ups: the
+cell drawn, the entry built), `warmup`, `timed` (the timed calls), `reset` (the resets) and `other`, summing to `wall`;
+each member holds its own `cell_s` and `reset_s`. A RESET RESTORES ONLY WHAT A CALL CHANGED (`fsla_devtools.timing
+.Timed`): it runs, untimed, between two calls of its entry and never before the first, and restores the bytes the call
+wrote, never a fresh draw, build or allocation of the rest. THE MEMORY PASS is `device_session(memory = True, calls =
+N)`: each member alone, the caching allocator's peak over its calls (each after the reset of the call before), what
+stayed allocated and what it holds outside the allocator, stored at its own label.
 
 <a id="device-sessions"></a>(The device session is the one form: the `bazel run` session forms are gone, and no
 allowlist's `runs` names a session's program -- [bazel run](#bazel-run).)
@@ -392,11 +400,10 @@ repository's own index is a build output (`results_index`, `bazel/defs.bzl`), ne
 
 | view | from | one row per |
 |---|---|---|
-| `timing_members` | every session's samples (an output with `members` and `samples`, at its session's label) | member of a stored session: the run, the session, its entry (`owner`, a label; a registration in an older sample), the label and arm read from it, the cell, the LEVEL it prices (`kernel`, `op`, `layer`), whether it ran and why not, device, torch, the owner's commit and diff, the session's rounds, reps and clock reads |
-| `timing_samples` | `timing_members` | timed call, in the order taken: its member's label, arm and cell, its round, rep and position in the rep's random order, and its milliseconds |
+| `timing_members` | every session's samples (an output with `members` and `samples`, at its session's label) | member of a stored session: the run, the session, its entry (`owner`, a label; a registration in an older sample), the label and arm read from it, the cell, the LEVEL it prices (`kernel`, `op`, `layer`), whether it ran and why not, device, torch, the owner's commit and diff, the session's rounds, reps, processes per bundle, time split and clock reads, the member's pooled time and its spread across processes |
+| `timing_samples` | `timing_members` | timed call, in the order taken: its member's label, arm and cell, its round, rep and position in the rep's random order, the process that ran it, and its milliseconds |
 | `memory_rows` | every memory pass (`device_session(memory = True)`, at its label) | timing entry alone on a central cell: peak allocated and reserved bytes, what was allocated before the build and after the calls, bytes held outside the caching allocator and the totals with them, label, arm, commit |
 | `diff_cells` | every diff's samples (an output with `cells`, at its target's label) | cell and quantity of a stored diff: the claim and whether it `held`, the cell's status (`ok`, `unusable`, `refused`) and why, and the quantity's verdict with why it differs and its worst slot |
-| `null_gates` | every null gate (`device_session(null_gate = True)`, at its label) | entry on a cell of a null gate: the run, its owner, label and arm, whether its two workers agree, the ratio's median and quartiles, its commit |
 | `cells` | rented-box and local grids | stored grid cell: bench, config, cell, image or local checkouts, row |
 
 ```bash
@@ -747,7 +754,8 @@ variable (`{"@fsla_data//:records": "FSLA_DATA"}`, the pinned data). **The resul
 index as a build output (`results_index`), a data repository's.
 
 **The measurement rules** (`bazel/defs.bzl`): a cell's description (`cell`), a bundle (`timing_bundle`), a timing
-entry in it (`timing_entry`), an interleaved session over entries, its null gate or a memory pass, a device action
+entry in it (`timing_entry`), an interleaved session over entries (its calls spread over the processes of each
+bundle) or a memory pass, a device action
 stored by its store step (`device_session`), [above](#timing); another workspace's entry
 (`exported_entry`, the `bundle` tag's), [above](#bundles); a diff side, verdict and gate (`diff_side`, `diff_verdict`,
 `diff_test`), [above](#the-diff); an instrument (`instrument`) and a build output's record that `bazel build` stores
@@ -1681,7 +1689,8 @@ bazel test //:gate
 
 The gate is ruff, its blank-line family, the tests, the declaration check, the Bazel release check and the doc
 references, on the graph's own environment. `bazel test //...` also builds the measurement rules' own targets
-(`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, its null gate and a memory pass) and
+(`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, one at two processes a bundle and
+a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
 The merge queue (`fsla_devtools.merge_queue`) runs the whole graph on each landing, rebased onto master -- `bazel test
 --config=gate //...` (the config is `bazel/gate.bazelrc`, which the front door reads for every repository: the whole
