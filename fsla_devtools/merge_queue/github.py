@@ -1,33 +1,24 @@
 """THE MERGE QUEUE'S GITHUB (Blake, 2026-11-30: "review is decoupled from the merge queue, through real pull requests"):
 every submission is a pull request, and the queue lands only an approved one. The queue reads and writes PRs through
-`gh api` AS THE AGENTS' GITHUB APP (Blake, 2026-11-30: fsla-agent, so a PR is the App's and Blake can approve it):
-`IDENTITY_ENV` names the command that runs one `gh` as the App on a repository (it mints a short-lived token for that
-command alone; the queue never reads a key or a token), and where it is unset `gh` runs as the machine's own login. It
-opens a submission's PR or finds the open one, reads its reviews for the verdict at the commit submitted (`approval`),
-and comments on it -- every comment opening "[merge queue]", never worded as Blake's -- and closes it on landing. The
-workflow runs a red CI report reads (`runs`, `jobs`, `failed_log`) are read as the machine's login (the App reads no
-Actions).
+`gh api` as the machine's own `gh` login, BLAKE'S (Blake, 2026-11-30: "pull requests are Blake's own identity"; the
+queue reads no key or token): it opens a submission's PR or finds the open one, reads GitHub's verdict at the commit
+submitted (`approval`), and comments on it -- every comment opening "[merge queue]", never worded as Blake's -- and
+closes it on landing; it reads the workflow runs a red CI report needs (`runs`, `jobs`, `failed_log`).
 
 THE APPROVAL (`approval`) is GitHub's own verdict, the PR's `reviewDecision` at the submitted commit: the repository's
-ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`) or Blake's --
-dismisses a stale one on push, and asks the code owners' (Blake's) review of a PR that touches `.github/` or the
-review's prompt (CODEOWNERS), so a PR never approves a rewrite of its own reviewer. Blake's approval overrides the bot's
-blocks; it overrides the review only (the gate still runs).
+ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`; a PR is Blake's
+own, so he never approves it) -- dismisses a stale one on push, and asks the code owner's (Blake's) review of a PR that
+touches `.github/` or the review's prompt (CODEOWNERS), so a PR never approves a rewrite of its own reviewer. Blake
+overrides the bot's blocks, and lands what he owns, by his admin bypass (he merges by hand), never through the queue.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
-import shlex
 import subprocess
 from dataclasses import dataclass
 
 from fsla_devtools.merge_queue.review import COMMENT_MARK
-
-#: the command prefix that runs one `gh` as the agents' App on a repository, `{repo}` its name (`fsla-bench`):
-#: `<app.sh> gh {repo}`; unset, the machine's own `gh` login
-IDENTITY_ENV = "FSLA_MERGE_QUEUE_GH"
 
 #: the automated reviewer's login: the review workflow's `gh pr review` under the workflow's token
 BOT = "github-actions[bot]"
@@ -50,11 +41,9 @@ class GitHubError(RuntimeError):
     pass
 
 
-def gh(*args: str, env: dict | None = None, data: dict | None = None, repo: str | None = None) -> object:
-    """`gh api` with `args`, its JSON returned (None for an empty body); `data` is the request's JSON body. With `repo`
-    (`owner/name`) and `IDENTITY_ENV` set, it runs as the App on that repository."""
-    prefix = (env if env is not None else os.environ).get(IDENTITY_ENV)
-    argv = [*(shlex.split(prefix.format(repo=repo.split("/")[-1])) if prefix and repo else ["gh"]), "api", *args]
+def gh(*args: str, env: dict | None = None, data: dict | None = None) -> object:
+    """`gh api` with `args`, its JSON returned (None for an empty body); `data` is the request's JSON body."""
+    argv = ["gh", "api", *args]
     if data is not None:
         argv += ["--input", "-"]
     run = subprocess.run(argv, input=json.dumps(data) if data is not None else None, capture_output=True, text=True,
@@ -109,8 +98,7 @@ class Client:
         self.repo, self.env = repo, env
 
     def _api(self, *args: str, data: dict | None = None) -> object:
-        """As the App (`IDENTITY_ENV`)."""
-        return gh(*args, env=self.env, data=data, repo=self.repo)
+        return gh(*args, env=self.env, data=data)
 
     def pull(self, number: int) -> dict:
         return self._api(f"repos/{self.repo}/pulls/{number}")
@@ -156,18 +144,17 @@ class Client:
         self.edit(number, state="closed")
 
     def runs(self, sha: str) -> list[dict]:
-        """The workflow runs on commit `sha` (as the machine's login)."""
-        found = gh(f"repos/{self.repo}/actions/runs?head_sha={sha}&per_page=50", env=self.env) or {}
+        """The workflow runs on commit `sha`."""
+        found = self._api(f"repos/{self.repo}/actions/runs?head_sha={sha}&per_page=50") or {}
         return found.get("workflow_runs", [])
 
     def jobs(self, run: int) -> list[dict]:
-        return (gh(f"repos/{self.repo}/actions/runs/{run}/jobs?per_page=100", env=self.env) or {}).get("jobs", [])
+        return (self._api(f"repos/{self.repo}/actions/runs/{run}/jobs?per_page=100") or {}).get("jobs", [])
 
     def failed_log(self, run: int) -> str:
         """The failed steps' log of run `run` (`gh run view --log-failed`), or empty where it cannot be read."""
-        env = {k: v for k, v in (self.env if self.env is not None else os.environ).items() if k != IDENTITY_ENV}
         done = subprocess.run(["gh", "run", "view", str(run), "-R", self.repo, "--log-failed"], capture_output=True,
-                              text=True, env=env)
+                              text=True, env=self.env)
         return done.stdout if done.returncode == 0 else ""
 
 

@@ -75,7 +75,7 @@ class FakeHub:
     def open_pulls(self, prefix):
         return [p for p in self._open() if p["head"]["ref"].startswith(prefix)]
 
-    def add(self, branch, base, title, body, author="fsla-agent[bot]", sha=None):
+    def add(self, branch, base, title, body, author="Blakexx", sha=None):
         number = len(self.pulls) + 1
         self.pulls[number] = {"number": number, "title": title, "body": body, "state": "open",
                               "html_url": f"https://github.com/{self.repo}/pull/{number}", "user": {"login": author},
@@ -492,21 +492,6 @@ class Queue(unittest.TestCase):
         self.assertEqual(mq.github.slug("git@github.com:Blakexx/fsla.git"), "Blakexx/fsla")
         self.assertEqual(mq.github.slug("https://github.com/Blakexx/fsla-bench"), "Blakexx/fsla-bench")
         self.assertIsNone(mq.github.slug("/tmp/origin.git"))
-
-    def test_the_app_s_command_runs_each_pr_call_and_never_the_actions_reads(self):
-        calls = []
-
-        def run(argv, **kwargs):
-            calls.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "{}", "")
-
-        env = {mq.github.IDENTITY_ENV: "/x/app.sh gh {repo}"}
-        with mock.patch.object(mq.github.subprocess, "run", run):
-            hub = mq.github.Client("Blakexx/fsla-bench", env)
-            hub.comment(3, "landed")
-            hub.runs("abc")
-        self.assertEqual(calls[0][:5], ["/x/app.sh", "gh", "fsla-bench", "api", "-X"])
-        self.assertEqual(calls[1][:2], ["gh", "api"])
 
     def test_the_review_workflow_s_verdict_approves_unless_a_finding_blocks(self):
         from fsla_devtools.merge_queue import review
