@@ -7,8 +7,8 @@ only the queue pushes there. An agent commits freely on its own worktree and sub
 2. REVIEWS the whole rebased range against that branch once, by the queue's own reviewer against the repository's
    own standards (`fsla_devtools.merge_queue.review`: one prompt, each repository's rules) -- a `block` finding
    rejects it with the findings;
-3. GATES it (`bazel test //:gate` in the queue's worktree, through the front door and so the router) -- a failure
-   rejects it with the gate's log;
+3. GATES it (`GATE`: `bazel test //...` less every target that needs a device, in the queue's worktree, through the
+   front door and so the router) -- a failure rejects it with the gate's log;
 4. FAST-FORWARDS the remote's default branch to it (`git push <remote> HEAD:<default>` with `PUSH_ENV` set, the one
    push a repository's pre-push hook lets through to its default branch, by the queue's own deploy key where its
    `repos.json` entry names one); a remote that moved meanwhile takes it from 1.
@@ -47,8 +47,12 @@ STATE_ENV = "FSLA_MERGE_QUEUE_DIR"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "fsla-merge-queue"
 #: set on the queue's own push: each repository's pre-push hook refuses a push to its default branch without it
 PUSH_ENV = "FSLA_MERGE_QUEUE"
-#: the gate every FSLA repository holds, run in the queue's worktree through its front door
-GATE = ["bazel", "test", "--noshow_progress", "--test_output=errors", "--lockfile_mode=error", "//:gate"]
+#: THE LANDING GATE (Blake, 2026-11-30): the whole graph less what needs a device -- every target of the repository
+#: built and every test run (`//...`) where the CPU workers serve its needs, run in the queue's worktree through its
+#: front door: no need set is served (`platforms:served` empty), so a target that declares a device need is
+#: incompatible and skipped (it runs in a GPU session), and an unaffected target is a cache hit in the router's tiers
+GATE = ["bazel", "test", "--noshow_progress", "--test_output=errors", "--lockfile_mode=error", "--keep_going",
+        "--@fsla_devtools//platforms:served=", "--", "//..."]
 #: the checkout's venv where the repository has one (fsla's): remade when the module's pins change
 DEV_ENV = ["bazel", "run", "--noshow_progress", "//:dev_env"]
 #: how long the queue waits with nothing waiting before it exits, and how often it looks
