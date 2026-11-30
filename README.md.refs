@@ -24,7 +24,7 @@
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "f6f88dc267589f8d", "target": "README.md#the-one-worker"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "0f98f4446119aa6a", "target": "README.md#the-presence-rule"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "f2236cda01357a37", "target": "README.md#the-reach-table"}
-{"pinned_at": "8a762293a152", "reviewed": true, "sha256": "95d38dd6997c605b", "target": "README.md#the-router"}
+{"pinned_at": "ddf2dc93f6ee", "reviewed": true, "sha256": "cd28c670c9196aed", "target": "README.md#the-router"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "8a5997684006516c", "target": "README.md#the-routers-owner"}
 {"pinned_at": "1fba2a64ac9e", "reviewed": true, "sha256": "a1a3991c71a13ed0", "target": "README.md#the-starlark-layout"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "596929e5572090c4", "target": "README.md#the-store-step"}
