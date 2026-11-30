@@ -17,7 +17,7 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
   a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
   that holds the port (`listener`) -- and refuses naming the port's holder. What the supervisor runs is part of what a
-  restart answers (`running_code`, T190): a config that changed, a NativeLink release, the desk's image or workers'
+  restart answers (`running_code`): a config that changed, a NativeLink release, the desk's image or workers'
   settings, or the code itself -- the commit of the router's owner (`host.router.devtools`; the checkout's own HEAD where
   no owner is named) -- restarts it at the next command's `ensure`, so a moved owner pin runs the new code there.
 - THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed or a
@@ -1421,18 +1421,18 @@ def owner_checkout(router: dict) -> Path | None:
 
 
 def running_code(router: dict) -> str:
-    """The commit of the code a supervisor started here runs: the owner's (`host.router.devtools`; where it is named
-    this process is the owner's own, by `ensure`'s hand-on), else this checkout's HEAD ("" where it is no git
-    checkout): part of the restart digest, so moving the owner's pin restarts the supervisor on the new code."""
-    from fsla_devtools.graph import front_door
+    """What code a supervisor started here runs: the owner's commit (`host.router.devtools`; where it is named this process
+    is the owner's own, by `ensure`'s hand-on), else this checkout's state (its HEAD and uncommitted diff: `bundle.state`;
+    "" where it is no git checkout). Part of the restart digest, so moving the owner's pin restarts the supervisor."""
+    from fsla_devtools.graph import bundle, front_door
 
     if router.get("devtools"):
         return router["devtools"]
-    local = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True).stdout.split()
-    env = {k: v for k, v in os.environ.items() if k not in local}
-    done = subprocess.run(["git", "-C", str(front_door.CHECKOUT), "rev-parse", "HEAD"], env=env, capture_output=True,
-                          text=True)
-    return done.stdout.strip() if done.returncode == 0 else ""
+    try:
+        state = bundle.state(front_door.CHECKOUT)
+    except bundle.Refused:
+        return ""
+    return f"{state['commit']} {state['diff_sha256']}"
 
 
 def _stub():

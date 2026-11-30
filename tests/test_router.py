@@ -1050,7 +1050,7 @@ class Owner(Machine):
         self.assertIn(f"{router.OWNER_RUN}={OWNER}".encode(), environ)
 
     def test_a_moved_owner_pin_restarts_the_supervisor_and_the_same_pin_does_not(self):
-        #: T190: the digest covers the code the supervisor runs, so the next ensure after a pin move restarts it
+        #: the digest covers the code the supervisor runs, so the next ensure after a pin move restarts it
         moved = "fedcba9876543210fedcba9876543210fedcba98"
         self.owned()
         self.owned(moved)

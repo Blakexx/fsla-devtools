@@ -4,10 +4,11 @@ the machine config's pinned fsla-devtools commit, `host.router.devtools` -- its 
 (`devtools/<commit>`, fetched once and read-only by the front door stub's own `checkout`), never a worktree and never
 the code of whichever checkout asked. `checkout` is the one resolver of it (the router's owner, `router.owner_checkout`,
 is this checkout). Moving the machine's services to newer code is one machine config edit, which each takes up as
-follows: the router at its next start (a front door's `ensure` on the new config); the merge queue between landings
-(`stale`: a queue on other code exits once no lane is busy, never mid-push, and starts the pin's); the host agent at its
-next start -- one already running from other code serves until its idle exit (`host.agent_idle_secs`) or its retirement
-(`bazel --agent stop`), since an agent is replaced only where it lacks what a client needs. Unset (a test's or a
+follows: the router at the next command (a front door's `ensure`: the pin is part of its restart digest, so it
+restarts); the merge queue between landings (`stale`: a queue on other code exits once no lane is busy, never mid-push,
+and starts the pin's); the host agent at its next start -- one already running from other code serves until its idle exit
+(`host.agent_idle_secs`) or its retirement (`bazel --agent stop`), since an agent is replaced only where it lacks what a
+client needs. Unset (a test's or a
 scratch dev config), a service runs the code that starts it.
 """
 from __future__ import annotations
