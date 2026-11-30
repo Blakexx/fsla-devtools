@@ -79,6 +79,14 @@ class FrontDoor(unittest.TestCase):
     def test_the_machine_rc_names_the_machine_s_caches(self):
         text = front_door.machine_rc().read_text()
         self.assertIn(f"--disk_cache={self.root / 'cache' / 'bazel' / 'disk'}", text)
+        self.assertIn(f"--repository_cache={self.root / 'cache' / 'bazel' / 'repository'}", text)
+        self.assertNotIn("--repo_contents_cache=", text)
+
+    def test_a_repository_cache_of_its_own_holds_the_archives_and_the_contents_stay(self):
+        self._host(repository_cache=str(self.root / "slow"))
+        text = front_door.machine_rc().read_text()
+        self.assertIn(f"--repository_cache={self.root / 'slow'}", text)
+        self.assertIn(f"--repo_contents_cache={self.root / 'cache' / 'bazel' / 'repository' / 'contents'}", text)
 
     def test_the_machine_rc_hands_the_config_s_devices_to_the_repositories(self):
         text = front_door.machine_rc().read_text()

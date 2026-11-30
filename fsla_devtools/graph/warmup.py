@@ -185,8 +185,7 @@ def wheels(root: Path, module: str, facts: dict) -> list[dict]:
 
 def _cached(sha256: str) -> Path:
     """Bazel's repository cache's copy of a download by its digest (the machine's one `--repository_cache`)."""
-    return Path(config.machine("host.build_cache")) / "bazel" / "repository" / "content_addressable" / "sha256" / \
-        sha256 / "file"
+    return config.repository_cache() / "content_addressable" / "sha256" / sha256 / "file"
 
 
 def _manifest_of(pin: dict) -> dict | None:

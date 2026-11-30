@@ -899,8 +899,9 @@ override is an environment variable that says why: `DISK_FLOOR_OVERRIDE="<why>" 
 machine's memory guard reads for its own floor). Every other command -- `clean`, `shutdown`, `query`, the worktree
 tool -- runs under the floor, so a full disk can still be freed.
 
-**The download trim.** Bazel's repository cache (`host.build_cache`'s `bazel/repository`, the machine's one
-`--repository_cache`) keeps every archive a repository rule downloads, by the sha256 the rule pins it to, and deletes
+**The download trim.** Bazel's repository cache (`host.repository_cache`, by default `host.build_cache`'s
+`bazel/repository`: the machine's one `--repository_cache`, the archives cold and fit for a slower disk; the extracted
+`contents/` stay in `host.build_cache`'s `bazel/repository/contents`, passed as `--repo_contents_cache` when the key is set) keeps every archive a repository rule downloads, by the sha256 the rule pins it to, and deletes
 none. Every Bazel command through the front door deletes the downloads (`content_addressable/`) unused for
 `host.downloads_max_age_days` (30), at most once a day (a stamp's time is all it reads when none is due), under a lock
 a second trimmer does not wait for, and prints one line of what it deleted. A download is safe to delete: the next

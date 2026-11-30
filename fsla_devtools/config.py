@@ -106,6 +106,13 @@ MACHINE: dict[str, dict[str, Key]] = {
         "disk_cache_max_gb": Key("int?", 15, "the bound of Bazel's shared disk cache (`build_cache`'s `bazel/disk`) in "
                                  "GiB, `--experimental_disk_cache_gc_max_size`: Bazel collects it once a server has idled; "
                                  "null: unbounded"),
+        #: THE DOWNLOAD ARCHIVES MAY LIVE ON A SLOWER DISK (Blake, 2026-11-29: fast C:, slow E:): they are cold, the
+        #: extracted repositories (`bazel/repository/contents`, capped by `repo_contents_max_gb`) are hot and stay under
+        #: `build_cache`
+        "repository_cache": Key("path?", None, "where Bazel's repository cache keeps the archives a repository rule "
+                                "downloads (`--repository_cache`, its `content_addressable/`); null: `build_cache`'s "
+                                "`bazel/repository`. The extracted repositories (`contents/`) stay in "
+                                "`build_cache`'s `bazel/repository/contents` either way"),
         #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30): ten minutes for every checkout's server (the merge queue's lanes
         #: name 300 s of their own)
         "server_idle_secs": Key("int?", 600, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
@@ -190,8 +197,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                                   "null: Bazel's default, `~/.cache/bazel/_bazel_<user>`"),
         "free_floor_gb": Key("int", 30, "the free space in GiB each watched filesystem keeps: a build, test or run "
                              "through the front door is refused, before Bazel starts, while one has less"),
-        "downloads_max_age_days": Key("int?", 30, "a download in Bazel's repository cache (`build_cache`'s "
-                                      "`bazel/repository/content_addressable`) unused this many days is deleted by the "
+        "downloads_max_age_days": Key("int?", 30, "a download in Bazel's repository cache (`host.repository_cache`'s "
+                                      "`content_addressable/`) unused this many days is deleted by the "
                                       "front door, at most once a day; each is refetched by its pinned sha256 when a "
                                       "fetch needs it. Null: none is deleted"),
         "watched_filesystems": Key("paths?", None, "paths whose filesystems the free-space floor watches; null: the root "
@@ -321,9 +328,16 @@ def machine(dotted: str) -> Any:
     return _machine()[section][name][0]
 
 
+def repository_cache() -> Path:
+    """Bazel's repository cache, the archives' directory (`host.repository_cache`, else `host.build_cache`'s
+    `bazel/repository`)."""
+    own = machine("host.repository_cache")
+    return Path(own) if own else Path(machine("host.build_cache")) / "bazel" / "repository"
+
+
 def reload() -> None:
     """Forget what was read: a process that repoints `FSLA_DEV_CONFIG` reads the new directory next."""
     _machine.cache_clear()
 
 
-__all__ = ["MACHINE", "POINTER", "Key", "directory", "machine", "read", "reload"]
+__all__ = ["MACHINE", "POINTER", "Key", "directory", "machine", "read", "reload", "repository_cache"]
