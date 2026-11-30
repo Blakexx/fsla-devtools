@@ -23,15 +23,18 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 
+from fsla_devtools.merge_queue.review import COMMENT_MARK
+
 #: the command prefix that runs one `gh` as the agents' App on a repository, `{repo}` its name (`fsla-bench`):
 #: `<app.sh> gh {repo}`; unset, the machine's own `gh` login
 IDENTITY_ENV = "FSLA_MERGE_QUEUE_GH"
 
 #: the automated reviewer's login: the review workflow's `gh pr review` under the workflow's token
 BOT = "github-actions[bot]"
-#: what opens every comment the queue posts, and the review workflow's review that carries its blocks
+#: what opens every comment the queue posts; the review workflow's review that carries its blocks opens with review.py's
+#: own mark, the one its verdict writes
 MARK = "[merge queue]"
-REVIEW_MARK = "[automated review]"
+REVIEW_MARK = COMMENT_MARK
 #: the most of a comment's body GitHub takes (65536), less room for the mark
 COMMENT_LIMIT = 60_000
 _SLUG = re.compile(r"github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$")

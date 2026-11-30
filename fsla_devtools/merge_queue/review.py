@@ -214,7 +214,7 @@ def verdict(answer: dict, model: str, head: str) -> tuple[str, str, str]:
     blocks = [line for line, f in zip(lines, findings, strict=True) if f["severity"] == "block"]
     decision = "comment" if blocks else "approve"
     comment = (f"{COMMENT_MARK} by {model} (fsla-devtools `merge_queue/review.py`, prompt v{PROMPT_VERSION}) at "
-               f"{head[:12]}: {'changes requested' if blocks else 'approved'}\n\n{answer.get('summary', '').strip()}"
+               f"{head[:12]}: {f'{len(blocks)} block(s)' if blocks else 'approved'}\n\n{answer.get('summary', '').strip()}"
                + ("\n\n" + "\n".join(lines) if lines else "\n\nNo findings."))
     body = (f"{COMMENT_MARK} {len(blocks)} block(s) at {head[:12]}:\n\n" + "\n".join(blocks)) if blocks else ""
     return decision, comment, body

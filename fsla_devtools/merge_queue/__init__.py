@@ -4,14 +4,14 @@ only the queue pushes there. An agent commits freely on its own worktree and sub
 real pull requests"): `submit` pushes the HEAD to the queue's branch of its task on the repository's GitHub remote
 (`queue/<task>`, a plain push, never forced: a rebased HEAD takes a fresh branch, `queue/<task>-<n>`, and its PR
 supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
-(`submit --pr N`, a contributor's). The queue lands only an APPROVED PR (`github.approval`: approved at the submitted
-commit by the repository's review workflow, github-actions[bot], or by Blake, whose approval overrides); a request for
-changes at it rejects the submission with the review's blocks, and the reviews are read again right before the push
-(`recheck`: Blake's request for changes after the bot's approval stops the landing). The verdict is GitHub's own
-(`github.approval`: the PR's `reviewDecision` under the repository's ruleset, where a PR that touches its reviewer --
-`.github/`, the review's prompt -- needs its code owner's, Blake's, approval). Until a repository's review
-workflow is live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's
-own review (2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
+(`submit --pr N`, a contributor's). The queue lands only a PR GitHub's own verdict approves at the submitted commit
+(`github.approval`: the PR's `reviewDecision` under the repository's ruleset -- the review workflow's approval as
+github-actions[bot] or Blake's, his overriding the bot's blocks, and his alone as code owner for a PR that touches its
+reviewer, `.github/` or the review's prompt); the review workflow's blocks (a comment review) or Blake's request for
+changes reject the submission with their text, and the verdict is read again right before the push (`recheck`:
+Blake's request for changes after the bot's approval stops the landing). Until a repository's review workflow is
+live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review
+(2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
 side by side -- a repository's approved submissions land one at a time, oldest first, while another repository's land
 beside them (a repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's
 `lane`). For each:
@@ -637,6 +637,13 @@ def _verdict(record: dict) -> github.Approval:
     return github.approval(decision, head_now, record["sha"], hub.reviews(pr["number"]))
 
 
+def _why(verdict: github.Approval) -> str:
+    """What stops a PR, in words: the review workflow's blocks, a reviewer's request for changes, or a moved head."""
+    if verdict.state == "moved":
+        return "its head moved"
+    return "the automated review blocks it" if verdict.by == github.BOT else f"{verdict.by} requested changes"
+
+
 def recheck(record: dict) -> None:
     """GitHub's verdict read again at the submitted commit, the last step before the push: a request for changes posted
     while the submission waited or gated (Blake's after the bot's approval, say) rejects it, and so does an approval the
@@ -650,9 +657,8 @@ def recheck(record: dict) -> None:
     except github.GitHubError as error:
         raise Rejected("approval", f"PR #{pr['number']}'s reviews could not be read before the push: {error}") from None
     if verdict.state in ("changes", "moved"):
-        raise Rejected("approval", f"PR #{pr['number']}: {verdict.by or 'its head'} "
-                                   f"{'requested changes' if verdict.state == 'changes' else 'moved'} at "
-                                   f"{record['sha'][:12]} before the push", verdict.body.strip())
+        raise Rejected("approval", f"PR #{pr['number']}: {_why(verdict)} at {record['sha'][:12]} before the push",
+                       verdict.body.strip())
     if record.get("approval") and verdict.state != "approved":
         raise Rejected("approval", f"PR #{pr['number']}: the approval by {record['approval']['by']} at "
                                    f"{record['sha'][:12]} is gone (dismissed) before the push")
@@ -677,7 +683,7 @@ def ready(record: dict, settings: Settings) -> bool:
         return True
     reasons = None
     if verdict.state == "changes":
-        reasons = [f"PR #{pr['number']}: {verdict.by} requested changes at {record['sha'][:12]}", verdict.body.strip()]
+        reasons = [f"PR #{pr['number']}: {_why(verdict)} at {record['sha'][:12]}", verdict.body.strip()]
     elif verdict.state == "moved":
         reasons = [f"PR #{pr['number']}: {verdict.body}: submit again at the new head"]
     elif settings.review == "queue":
