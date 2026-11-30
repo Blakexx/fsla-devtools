@@ -76,6 +76,11 @@ MACHINE: dict[str, dict[str, Key]] = {
                                 "the builds. The builds' MemoryHigh (fsla-build.slice under \"machine\", each server's "
                                 "`--local_resources=memory`) is the machine's memory less it, their MemoryMax "
                                 "`MAX_ABOVE_MB` above. Null: a quarter of the machine's memory"),
+        "build_swap_gb": Key("float?", None, "GiB of the machine's swap the builds may take (fsla-build.slice's "
+                             "MemorySwapMax under \"machine\"): the router's MemoryLow holds only while a reclaim can "
+                             "still swap the builds' pages, and the kernel breaks it once swap is full, so the builds "
+                             "never take all of it -- past MemoryHigh they are throttled, and only a build is killed, "
+                             "past MemoryMax with its swap full. Null: a third of the machine's swap"),
         #: THE HOST AGENT (fsla_devtools.agent, Blake 2026-11-29: one agent serves every lock): the GPU lock, the quiet
         #: lock, the clock lock and the named file locks are its, over the one socket in this directory, a sandboxed
         #: action's one lock input

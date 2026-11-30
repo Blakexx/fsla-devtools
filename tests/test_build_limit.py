@@ -2,8 +2,9 @@
 a fake lock table and a fake cgroup tree, never a live slice (the live one is `fsla_devtools.graph.limit_trial`).
 
 - The budget is sized from the machine: its CPUs less the headroom, MemoryHigh its memory less the reserve (a quarter
-  where the machine names none), MemoryMax a little above; the slice's unit file and each server's `--local_resources`
-  say it, and a reserve that leaves the builds too little is refused.
+  where the machine names none), MemoryMax a little above, MemorySwapMax the swap cap (a third of the swap where it
+  names none, never past it); the slice's unit file and each server's `--local_resources` say it, and a reserve that
+  leaves the builds too little is refused.
 - The router's slice and the slice above it hold the router's MemoryLow; its supervisor starts in a scope of that slice
   holding it too under "machine" (refused where the user manager does not answer), and as it is under "server".
 - The slice's cgroup nests under the slice its name's prefix names; a workspace's scope is one leaf of it, which its
@@ -49,7 +50,7 @@ class Limit(unittest.TestCase):
         os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
         self.mode("server")
         self.meminfo = self.tmp / "meminfo"
-        self.meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\n")
+        self.meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\nSwapTotal:       6291456 kB\n")
         self.b = bl.budget(cpus=16, meminfo=self.meminfo)
 
     def mode(self, which: str, **host) -> None:
@@ -81,20 +82,28 @@ class Limit(unittest.TestCase):
 
 class Budget(Limit):
     def test_the_budget_is_the_machines_less_its_headroom(self):
-        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=19024, reserve_mb=6000))
+        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=19024, reserve_mb=6000, swap_mb=2048))
 
     def test_a_stated_reserve_is_what_the_builds_leave(self):
         self.mode("machine", build_reserve_gb=6.5)
         self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo),
                          bl.Budget(cpus=14, memory_mb=24000 - 6656, max_mb=24000 - 6656 + bl.MAX_ABOVE_MB,
-                                   reserve_mb=6656))
+                                   reserve_mb=6656, swap_mb=2048))
         self.mode("machine", build_reserve_gb=23.5)
         with self.assertRaisesRegex(SystemExit, "build_reserve_gb 23.5 leaves the builds"):
             bl.budget(cpus=16, meminfo=self.meminfo)
 
+    def test_a_stated_swap_cap_is_the_builds_never_past_the_machines_swap(self):
+        self.mode("machine", build_swap_gb=1.5)
+        self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo).swap_mb, 1536)
+        self.mode("machine", build_swap_gb=64)
+        self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo).swap_mb, 6144)
+        self.meminfo.write_text("MemTotal:       24576000 kB\n")
+        self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo).swap_mb, 0)
+
     def test_the_slices_unit_and_each_servers_share_say_it(self):
         unit = bl.slice_unit(self.b)
-        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=19024M", "CPUQuota=1400%"):
+        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=19024M", "MemorySwapMax=2048M", "CPUQuota=1400%"):
             self.assertIn(line + "\n", unit)
         self.assertEqual(bl.resources(self.b), ["--local_resources=cpu=14", "--local_resources=memory=18000",
                                                 "--local_resources=gpu=2"])
@@ -199,6 +208,7 @@ class Checks(Limit):
         group.mkdir(parents=True)
         (group / "memory.high").write_text(f"{18000 * 1024 * 1024}\n")
         (group / "memory.max").write_text(f"{19024 * 1024 * 1024}\n")
+        (group / "memory.swap.max").write_text(f"{2048 * 1024 * 1024}\n")
         (group / "cpu.max").write_text("1400000 100000\n")
         low = f"{bl.ROUTER_LOW_MB * 1024 * 1024}\n"
         for cgroup in [c for _, c in bl.ancestors()] + [bl.slice_cgroup(name=n) for n in (bl.PARENT, bl.ROUTER_SLICE)]:
@@ -245,7 +255,7 @@ class Checks(Limit):
     def test_a_missing_unit_and_absent_limits_name_dev_slice(self):
         paths = self.machine()
         paths["unit"].unlink()
-        for name in ("memory.high", "memory.max", "cpu.max"):
+        for name in ("memory.high", "memory.max", "memory.swap.max", "cpu.max"):
             (paths["sys_cgroup"] / bl.slice_cgroup().lstrip("/") / name).unlink()
         red = self.red(bl.checks(**paths))
         self.assertEqual(len(red), 2)
@@ -253,7 +263,7 @@ class Checks(Limit):
 
     def test_a_reserve_below_the_routers_memory_low_names_the_key(self):
         paths = self.machine()
-        paths["b"] = bl.Budget(cpus=14, memory_mb=23500, max_mb=24000, reserve_mb=500)
+        paths["b"] = bl.Budget(cpus=14, memory_mb=23500, max_mb=24000, reserve_mb=500, swap_mb=2048)
         paths["unit"].write_text(bl.slice_unit(paths["b"]))
         group = paths["sys_cgroup"] / bl.slice_cgroup().lstrip("/")
         (group / "memory.high").write_text(f"{23500 * 1024 * 1024}\n")

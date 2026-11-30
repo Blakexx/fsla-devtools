@@ -757,7 +757,9 @@ detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at
 (`host.build_reserve_gb`: what runs beside the builds -- the router, the host agent, the desk workers and the actions
 they run, the shells and agents driving the builds; null a quarter of the memory) and MemoryMax a GiB above it, the
 backstop (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel servers filled the desk's memory
-and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes).
+and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes). Their swap is capped too
+(`host.build_swap_gb`, MemorySwapMax; null a third of the machine's swap), so the builds never fill it: past
+MemoryHigh they are throttled, and only a build is killed, past MemoryMax with its swap full -- never the router.
 
 - **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
   told the budget (`--local_resources` cpu, memory, and `gpu` = `host.gpu_shared_slots`), and nothing is set up. A
@@ -786,7 +788,8 @@ and swap, the router's start hung in its stores' metadata scan and every build f
   machine, the router's scan metadata (175 MB at 128,000 files) went to 7-43 MB unprotected; with MemoryLow alone it
   stayed while the load could swap and went once the swap was full (the start 17.3 s against 1.6 s warm: the kernel
   breaks a MemoryLow rather than kill); with the builds held below the reserve it stayed in both (the start 1.65-1.9
-  s). The cap is the protection, MemoryLow the second line.
+  s). The cap is the protection, MemoryLow the second line, and the builds' swap cap keeps the swap MemoryLow
+  needs.
 
 Every compile declares what it takes (a repository's `resource_set`), and a device test takes the server's `gpu`
 resource (`resources:gpu:1`, `pytest_tier` and `device_lane`); the GPU lock holds the machine's device.

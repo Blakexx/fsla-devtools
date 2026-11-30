@@ -33,9 +33,11 @@ idle stop), the load for `--load-secs`, then the start that is measured, the loa
 (the load beside the router, nothing protected: the machine as it was), "after" (the load in a build cgroup whose
 MemoryHigh is the parent's less `--reserve-mb`, MemoryMax 256 MB above, and the router's cgroup and its run's
 MemoryLow `--low-mb`), "low only" (the load unbounded beside the router's MemoryLow: a load outside the build's
-slice). The parent is the reclaim's root, so its children's MemoryLow holds without one on the machine's own
-ancestors. One JSON document on stdout, a line an arm on stderr; refused on the live router's port, or where the
-machine lacks the room (`MemAvailable`, `SwapFree`).
+slice), "swap cap" ("after" with the load's swap capped at `--load-swap-mb`, the builds' MemorySwapMax). The
+parent is the reclaim's root, so its children's MemoryLow holds there without one on the machine's own ancestors;
+against a reclaim across the whole machine it holds only with `--slice fsla-router.slice` (the parent holding
+`--low-mb` itself, in the router's protected slice). One JSON document on stdout, a line an arm on stderr; refused
+on the live router's port, or where the machine lacks the room (`MemAvailable`, `SwapFree`).
 """
 from __future__ import annotations
 
@@ -258,8 +260,9 @@ LOAD = ("import sys, time\nmb = int(sys.argv[1])\nbuf = bytearray(mb * 1024 * 10
 #: set in the trial's own process inside its delegated scope
 INSIDE = "FSLA_LIMIT_TRIAL_INSIDE"
 #: each arm: whether the router's cgroup and its runs hold `--low-mb`, whether the load's holds the parent's less
-#: `--reserve-mb` as its MemoryHigh
-ARMS = {"before": (False, False), "after": (True, True), "low only": (True, False)}
+#: `--reserve-mb` as its MemoryHigh, and whether its swap is capped at `--load-swap-mb` (the builds' swap cap)
+ARMS = {"before": (False, False, False), "after": (True, True, False), "low only": (True, False, False),
+        "swap cap": (True, True, True)}
 #: the trial's store, filled inside the trial (in a leaf of the router's, removed after), so its metadata is charged
 #: there, as a router's own writes and scans charge it: `files` entries of the store's naming
 #: (`d2/<sha256>-<size>-<generation>`), 64 bytes each
@@ -358,11 +361,12 @@ def _one_start(tree: _Tree, run: str, low: str, binary: str, config: Path, a) ->
 
 
 def _start_arm(tree: _Tree, name: str, a, binary: str, config: Path) -> dict:
-    protect, bound = ARMS[name]
+    protect, bound, capped = ARMS[name]
     low = str(a.low_mb * 2**20) if protect else "0"
     high = (a.high_mb - a.reserve_mb) * 2**20
     tree.set("router", low=low)
     tree.set("load", high=str(high) if bound else "max", max=str(high + 256 * 2**20) if bound else "max")
+    (tree.top / "load" / "memory.swap.max").write_text(str(a.load_swap_mb * 2**20) if capped else "max")
     tag = name.replace(" ", "-")
     warm = _one_start(tree, f"{tag}-warm", low, binary, config, a)
     before = tree.counts("", "memory.events")
@@ -376,7 +380,9 @@ def _start_arm(tree: _Tree, name: str, a, binary: str, config: Path) -> dict:
     finally:
         _end(load)
     after = tree.counts("", "memory.events")
-    return {"arm": name, "router_low_mb": a.low_mb if protect else 0,
+    load_events = tree.counts("load", "memory.events")
+    return {"arm": name, "router_low_mb": a.low_mb if protect else 0, "load_swap_max_mb": a.load_swap_mb if capped else None,
+            "load_events": load_events,
             "load_high_mb": high // 2**20 if bound else None, "load_asks_mb": a.high_mb + a.over_mb,
             "parent_mb_under_load": parent_mb, "load_mb_under_load": load_mb, "load_lived": alive,
             "warm": warm, "measured": measured, "parent_events": {k: after[k] - before.get(k, 0) for k in after}}
@@ -397,8 +403,8 @@ def start(a) -> int:
                              f"needs {need}; SwapFree {info['SwapFree']} MB, needs {a.swap_mb + 1024})")
         if router.listener(a.port) is not None:
             raise SystemExit(f"start: refused -- port {a.port} is held by {router._holder(router.listener(a.port))}")
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={bl.SLICE}",
-               "--property=Delegate=yes", f"--property=MemoryHigh={a.high_mb}M",
+        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={a.slice}",
+               "--property=Delegate=yes", f"--property=MemoryLow={a.low_mb}M", f"--property=MemoryHigh={a.high_mb}M",
                f"--property=MemoryMax={a.high_mb + 256}M", f"--property=MemorySwapMax={a.swap_mb}M", "--",
                sys.executable, "-m", "fsla_devtools.graph.limit_trial", *sys.argv[1:]]
         return subprocess.run(cmd, env={**os.environ, INSIDE: "1"}).returncode
@@ -465,6 +471,10 @@ def main(argv: list[str]) -> int:
     s.add_argument("--swap-mb", type=int, default=1536)
     s.add_argument("--reserve-mb", type=int, default=1024, help="what the build cgroup leaves (the \"after\" arm)")
     s.add_argument("--low-mb", type=int, default=768, help="the router's MemoryLow (\"after\" and \"low only\")")
+    s.add_argument("--slice", default=bl.SLICE, choices=[bl.SLICE, bl.ROUTER_SLICE],
+                   help="where the parent runs: the router's slice gives the trial's router the machine's protection "
+                        "against a reclaim across the machine, the build's slice none")
+    s.add_argument("--load-swap-mb", type=int, default=512, help="the load's swap cap (the \"swap cap\" arm)")
     s.add_argument("--load-secs", type=float, default=30)
     s.add_argument("--cap-secs", type=float, default=600)
     s.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
