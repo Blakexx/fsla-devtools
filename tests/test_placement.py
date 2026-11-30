@@ -265,7 +265,7 @@ class Objective(_Placement):
         #: a fault teaches nothing of the step's run
         self.placer.handle({"op": "done", "operation": "op-9", "scheduler": "NEBIUS_1", "outcome": "fault",
                             "command_digest": "step-x", "duration_s": 1})
-        self.assertIsNone(self.placer.history.expected("step-x"))
+        self.assertNotIn("step-x", self.placer.history.data)
 
     def log(self) -> list[dict]:
         return [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
@@ -413,6 +413,27 @@ class ExpectedRun(_Placement):
         self.assertAlmostEqual(option.worst, self.fakes["nebius"].cost(30, 30))
         #: a step that fits by its timeout too is not cut
         self.assertEqual(self.placer.assess("NEBIUS_1", 300, "long", 30.0).cut_at, 0.0)
+
+    def test_a_warm_box_with_an_unseen_step_queued_wins_over_a_start(self):
+        """GPU session 4: the warm Nebius box had one unseen step placed (1200 s timeout) and the next step's options
+        were the box's queue behind it -- that step's whole timeout -- or a Modal start of 153 s; the start won. An unseen
+        GPU step's expected run is the GPU steps' median, so the box's queue is what such steps take."""
+        self.fakes["modal"]._credits = 0.0
+        self.configure(nebius={"minutes": 150})
+        self.warm("nebius", minutes=150, age=60)
+        for n in range(3):
+            self.learn(f"seen{n}", 40.0)
+        self.assertEqual(self.placer.history.expected("never-run"), 40.0)
+        #: the median never passes the step's own timeout
+        self.assertEqual(self.placer.history.expected("never-run", most=30.0), 30.0)
+        self.assertEqual(self.place(timeout=1200, operation="first", slots="8", command_digest="unseen-a"),
+                         {"scheduler": "NEBIUS_1"})
+        self.assertAlmostEqual(self.placer.reserved["first"].end - self.placer.reserved["first"].begin, 40.0)
+        chosen = self.place(timeout=1800, operation="second", slots="8", command_digest="unseen-b")
+        logged = [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+        self.assertEqual(chosen, {"scheduler": "NEBIUS_1"}, logged[-1]["options"])
+        nebius = next(o for o in logged[-1]["options"] if o["scheduler"] == "NEBIUS_1")
+        self.assertAlmostEqual(nebius["queue_wait"], 40.0)
 
     def test_the_queue_and_the_life_are_the_placed_steps_expected_runs(self):
         self.fakes["modal"]._credits = 0.0

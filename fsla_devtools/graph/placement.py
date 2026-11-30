@@ -139,6 +139,10 @@ REFUSED_EXIT = _server.REFUSED
 QUIET = "host_quiet"
 #: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
 CPU_CLASS = "cpu:"
+#: THE GPU STEPS' RUNS, the expected run of a GPU step with none of its own (GPU session 4: a warm box with one unseen
+#: step queued looked busy for that step's whole timeout, 1200 s, and a second box was started beside it): their median,
+#: never past the step's timeout; the timeout only with no GPU run recorded
+GPU_CLASS = "gpu:"
 #: a Unix socket's path is at most this long
 SOCKET_MAX = 107
 
@@ -318,8 +322,10 @@ class History:
             runs = ([r for r in whole if r.get("scheduler") == scheduler] or self.data.get(CPU_CLASS + (scheduler or ""))
                     or whole or self.data.get(CPU_CLASS, []))
         else:
-            runs = whole
+            runs = whole or self.data.get(GPU_CLASS, [])
         found = boxes.median([r["secs"] for r in runs]) if runs else None
+        if found is not None and not whole and most is not None:
+            found = min(found, most)
         cut = [r["secs"] for r in own if r.get("cut")]
         if not cut:
             return found
@@ -336,6 +342,8 @@ class History:
         if cpu and not cut:
             for key in (CPU_CLASS, CPU_CLASS + scheduler):
                 self.data[key] = [*self.data.get(key, []), entry][-self.CLASS_RUNS:]
+        elif not cut:
+            self.data[GPU_CLASS] = [*self.data.get(GPU_CLASS, []), entry][-self.CLASS_RUNS:]
         self.dirty = True
         if self.now() - self.written >= HISTORY_WRITE_SECS:
             self.flush()
@@ -1277,7 +1285,7 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     return server
 
 
-__all__ = ["BUILDBUDDY", "CPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History", "MAX_RETRIES", "Option",
+__all__ = ["BUILDBUDDY", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History", "MAX_RETRIES", "Option",
            "Placer", "Prices", "QUIET", "SOCKET", "Step", "TASK_HEADER", "TIME_VALUE_HEADER", "cold_medians",
            "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout", "task_flags", "task_of",
            "time_value", "urgency_flags"]
