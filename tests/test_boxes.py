@@ -116,6 +116,13 @@ class Book(_Box):
                                                       {"date": "2026-11-29T00:00Z", "dollars": 0.5}]}))
         self.assertEqual(boxes.Book(self.book).spent(), 3.5)
         self.assertEqual(boxes.Book(self.book).left(), 6.5)
+        #: GPU session 4: the destroy line said "$74.72 of the book's ceiling spent" beside a book of $96.87 booked;
+        #: the line reads both from the book, and how the spent figure is made
+        line = boxes.Book(self.book).summary()
+        self.assertIn("$2.50 booked; $3.50 spent of its $10.00 ceiling", line)
+        self.assertIn("billed $3.00 as of 2026-11-28T00:00Z + $0.50 booked since", line)
+        self.book.write_text(json.dumps({"ceiling": 10.0, "sessions": [{"date": "2026-11-27T00:00Z", "dollars": 2.0}]}))
+        self.assertIn("$2.00 booked; $2.00 spent of its $10.00 ceiling (nothing billed yet", boxes.Book(self.book).summary())
 
     def test_a_missing_book_refuses(self):
         with self.assertRaises(SystemExit):

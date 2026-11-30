@@ -1339,7 +1339,7 @@ def destroy(kind: str | None = None) -> int:
                              "delete them by hand")
         write_state(None, kind)
         print(f"gpu: {kind} box {box.id} gone (two reads), {minutes:.1f} min ({running:.1f} running), at most "
-              f"${dollars:.2f}; ${book.spent():.2f} of the book's ceiling spent")
+              f"${dollars:.2f}; {book.summary()}")
     return 0
 
 
@@ -1451,7 +1451,7 @@ def status(kind: str | None = None) -> int:
         print(f"gpu: worker {' '.join(worker.stdout.split())}")
         _log_egress(kind, settings, state, provider)
     book = boxes.book(kind, settings)
-    print(f"gpu: the book: ${book.spent():.2f} spent of ${book.read()['ceiling']:.2f}, ${book.month():.2f} this month")
+    print(f"gpu: {book.summary()}, ${book.month():.2f} this month")
     return 0
 
 

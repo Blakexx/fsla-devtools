@@ -480,6 +480,22 @@ class Book:
     def left(self) -> float:
         return round(self.read()["ceiling"] - self.spent(), 4)
 
+    def booked(self) -> float:
+        """Every session booked, at its cap prices (what boxwatch's "booked" reads), reconciled or not."""
+        return round(sum(s["dollars"] for s in self.read()["sessions"]), 4)
+
+    def summary(self) -> str:
+        """The book as one line, each figure read from it: what is booked, what is spent against the ceiling (the billed
+        total as of its reconciliation plus the sessions booked since), and the ceiling -- the two differ where a bill
+        came in below the cap prices the sessions were booked at (GPU session 4: "$74.72 of the ceiling spent" beside
+        a book of $96.87 booked)."""
+        book, spent = self.read(), self.spent()
+        billed = book.get("billed")
+        how = (f"billed ${billed['dollars']:.2f} as of {billed['as_of']} + ${spent - billed['dollars']:.2f} booked since"
+               if billed else "nothing billed yet: every session at its cap prices")
+        return (f"the book {self.path.name}: ${self.booked():.2f} booked; ${spent:.2f} spent of its "
+                f"${book['ceiling']:.2f} ceiling ({how})")
+
     def month(self, now: dt.datetime | None = None) -> float:
         """The calendar month's (UTC, of `now`) spend: its booked sessions, or, where the book is reconciled within the
         month, the billed total as of then plus the month's sessions since (a billed total that spans months only
