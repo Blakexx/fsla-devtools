@@ -1,8 +1,9 @@
 # THIS RUN'S TRANSFER: the bytes the build's machine sent and received, from Bazel's build event stream
 # (the gate config's `--build_event_json_file`): the remote cache's and executor's uploads and downloads and the
-# repositories' own fetches together. The proof bar of the CI gate records it.
+# repositories' own fetches together. The proof bar of the CI gate records it. It then prints where the time went: the
+# build's phases and critical path, read from the gate config's profile.
 name: this run's transfer
-description: the bytes the build sent and received, read from Bazel's build event stream
+description: the bytes the build sent and received, and where its time went, from its build event stream and profile
 runs:
   using: composite
   steps:
