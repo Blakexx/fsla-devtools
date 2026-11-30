@@ -36,8 +36,8 @@ driver and devices; each step run holding the agent's quiet lock, exclusive for 
 `host_quiet` and shared for every other, `boxes.QUIET_HOLD`), the pinned NativeLink, the host agent as a system service
 on every box (fsla_devtools.agent, root: the quiet lock, so a quiet host is the box's guarantee and not only the
 router's model), and what its platforms grant: the driver's counters open to every user at boot (`gpu_counters`), and
-the agent's clock lock (`gpu_clock_lock`; else its clock backend is none -- each step that needs it locks and unlocks it
-itself through the agent, fsla_devtools.locks.clock, and nothing locks it at boot; an earlier recipe's sudoers rule for
+the agent's clock lock (`gpu_clock_lock`; else its clock backend is none -- the worker's entrypoint locks it for each
+action that needs it, fsla_devtools.graph.worker, and nothing locks it at boot; an earlier recipe's sudoers rule for
 the clock is removed). An action never gets another
 privilege. THE BOX-SIDE IDLE GUARD (`fsla-box-idle.service`, `boxes.IDLE_GUARD`): the box powers itself off once no
 action is in flight and none began for its idle hold (written to the box at its start and at each change of it,
@@ -192,7 +192,7 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
             "work_directory": f"{BOX_ROOT}/work",
             "entrypoint": f"{one.LAYER}/bin/fsla-action",
             "max_action_timeout_s": lifetime,
-            "additional_environment": {**boxes.STEP_ENV, **router.GPU_MODE_ENV},
+            "additional_environment": {**boxes.STEP_ENV, **one.NEEDS_ENV},
             "platform_properties": router.worker_properties(provider),
             #: a box running CPU work runs its CPU slots beside its GPU slots, and no more
             **({"max_inflight_tasks": settings["cpu_slots"] + gpu_slots} if provider.get("cpu") else {}),
@@ -260,9 +260,15 @@ def sandbox_check_spec(image: str = "@IMAGE@"):
         "/bin/sh", "-c", SANDBOX_CHECK.replace("@LS@", f"{worker.LAYER}/bin/linux-sandbox")])
 
 
+#: A BOX'S CARD as its entrypoint names it: the machine's one card, by the uuid its host agent knows (a Modal sandbox's,
+#: a one-card box's), so its GPU lock is that card's as on the desk; every card where the box has several
+MACHINE_CARD = "machine"
+
+
 def worker_files(provider: dict) -> dict[str, str]:
     """The box worker's settings, written at each start beside its config: its entrypoint's (`worker.action_env`: its
-    provider's sandbox, every GPU, its slots, the idle marks) and its relays, the container's and the box's."""
+    provider's sandbox, its card (`MACHINE_CARD`), its slots, the idle marks) and its relays, the container's and the
+    box's."""
     from fsla_devtools.graph import router, worker
 
     slots = max((int(v["values"][0]) for k, v in router.worker_properties(provider).items() if k in router.CONSUMABLE),
@@ -271,7 +277,8 @@ def worker_files(provider: dict) -> dict[str, str]:
     expose = {BOX_OWN: BOX_OWN, BOX_HEALTH: BOX_HEALTH}
     remote = buildbuddy_remote(provider)
     return {f"{WORKER_ETC}/action.env": worker.action_env(f"{BOX_ROOT}/work", provider.get("sandbox", []),
-                                                          server_dir(), "all", slots, marks=True),
+                                                          server_dir(), MACHINE_CARD, slots, marks=True,
+                                                          name=f"the {provider['kind']} box"),
             f"{WORKER_ETC}/relays.json": worker.relays(SOCK, dial, expose, server_dir(), remote),
             HOST_RELAYS: worker.relays(SOCK, dial, expose, remote=remote)}
 

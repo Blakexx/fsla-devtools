@@ -2,21 +2,20 @@
 `bazel/defs.bzl` lays one out -- the session's manifest, each entry's description and bundle manifest, each cell's
 description, and the bundle the entries import from -- and the program run on it.
 
-- A host whose agent offers no clock lock is refused unless the session claims `unlocked`, and the record says which; a
-  locked host proves its clock before and after, each session locking and resetting it through the host agent.
+- The session takes no lock (its worker holds what its needs name): with no clock locked it runs at the card's own and
+  the record says so; a session claiming `locked` is refused where its worker locked none; on the level its worker
+  locked (`FSLA_GPU_CLOCK_MHZ`) it proves the clock before and after, the level recorded.
 - No member set up: the session fails, naming the first refusal, and keeps its file.
 - A bound module loaded from outside its entry's bundle, or a worker drawing with other code than its cell's
   description, is that member's failure.
 - The order's seed is the run's, stored; two runs walk different orders.
-- The session holds the GPU and the quiet lock exclusive, and its workers run at its own priority.
+- The session holds no lock of its own, and its workers run at its own priority.
 - A null gate times each member against a copy of itself in a second worker and finds a worker's bias; a copy that
   could not run is no finding, named. The memory pass takes each member alone, a member that cannot set up its row's
   failure.
-- Run as the launcher runs it, it stores ONE sample whose semantics name what ran and whose provenance names each
-  bundle's commit, and deletes its scratch; `--no-store` keeps the file and stores nothing.
-- As a device action (`--action DIR`) it is refused where the platform does not hold the device (this machine's own,
-  whose build holds the quiet lock); where it does, it takes none of this machine's locks, writes its output and its
-  sample directory into DIR and stores nothing; the store step stores that sample at the session's label, once.
+- As its device action runs it (`--action DIR`), it writes its output and its sample directory into DIR -- semantics
+  naming what ran, provenance each bundle's commit -- and stores nothing; the store step stores that sample at the
+  session's label, once.
 `python -m unittest tests.test_session`"""
 from __future__ import annotations
 
@@ -104,31 +103,31 @@ class SessionCase(unittest.TestCase):
 
 
 class Session(SessionCase):
-    def test_an_unlocked_host_is_refused_unless_the_session_claims_unlocked_and_the_record_says_which(self):
+    def test_with_no_clock_locked_it_runs_at_the_card_s_own_and_a_locked_claim_is_refused(self):
         fast = self.entry("fast", "fixed", params={"ms": 0.5})
-        with self.assertRaisesRegex(session.Refused, "offers no clock lock"):
-            self.measure(self.manifest([fast], claim=""))
-        doc, semantics, _provenance = self.measure(self.manifest([fast]))
-        self.assertEqual((doc["clock"]["locked"], doc["clock"]["declared"], semantics["clock"]), (False, None, "unlocked"))
+        doc, semantics, _provenance = self.measure(self.manifest([fast], claim=""))
+        self.assertEqual((doc["clock"]["locked"], doc["clock"]["mhz"], semantics["clock"], semantics["clock_mhz"]),
+                         (False, None, "unlocked", None))
         self.assertEqual(len(doc["samples"]), 2 * 3)
+        with self.assertRaisesRegex(session.Refused, "claims a locked clock and its worker locked none"):
+            self.measure(self.manifest([fast], claim="locked"))
 
-    def test_a_locked_host_proves_its_clock_before_and_after(self):
-        #: an agent whose (stub) backend locks the clock, at the card's default of 1500 MHz
-        self.agent.stop()
-        self.agent = fake_agent.Agent(self, self.short)
+    def test_on_the_level_its_worker_locked_it_proves_its_clock_before_and_after(self):
         fast = self.entry("fast", "fixed", params={"ms": 0.5})
         clock = self.entry("clock", "clock", cells=(), binds=(), kind="clock")
-        with self.assertRaisesRegex(session.Refused, "names no clock reader"):
+        saved = os.environ.get("FSLA_GPU_CLOCK_MHZ")
+        os.environ["FSLA_GPU_CLOCK_MHZ"] = "1500"
+        self.addCleanup(lambda: os.environ.pop("FSLA_GPU_CLOCK_MHZ") if saved is None else
+                        os.environ.__setitem__("FSLA_GPU_CLOCK_MHZ", saved))
+        with self.assertRaisesRegex(session.Refused, "locked at 1500 MHz and .* names no clock reader"):
             self.measure(self.manifest([fast], claim=""))
         os.environ["FAKE_CLOCK_GHZ"] = "1.2"
         with self.assertRaisesRegex(session.Refused, "CLOCK: .* before the session"):
             self.measure(self.manifest([fast], claim="", clock=clock))
         os.environ["FAKE_CLOCK_GHZ"] = "1.5"
-        doc, semantics, _provenance = self.measure(self.manifest([fast], claim="", clock=clock))
-        self.assertEqual((doc["clock"]["locked"], doc["clock"]["before"], doc["clock"]["after"], semantics["clock"]),
-                         (True, 1.5, 1.5, "locked"))
-        #: each session locked the clock and the last one out reset it
-        self.assertEqual(self.agent.lines(), ["lock 1500", "unlock"] * 3)
+        doc, semantics, _provenance = self.measure(self.manifest([fast], claim="locked", clock=clock))
+        self.assertEqual((doc["clock"]["locked"], doc["clock"]["mhz"], doc["clock"]["before"], doc["clock"]["after"],
+                          semantics["clock"], semantics["clock_mhz"]), (True, 1500, 1.5, 1.5, "locked", 1500))
 
     def test_a_session_in_which_nothing_set_up_fails_naming_the_first_refusal_and_keeps_its_file(self):
         unbuilt = self.entry("unbuilt", "unbuilt", cells=("t8", "t16"))
@@ -161,12 +160,15 @@ class Session(SessionCase):
             orders.append([s["member"] for s in doc["samples"]])
         self.assertNotEqual(*orders)
 
-    def test_the_session_holds_the_gpu_and_the_quiet_lock_and_its_workers_run_at_its_priority(self):
+    def test_the_session_holds_no_lock_of_its_own_and_its_workers_run_at_its_priority(self):
         probe = self.entry("probe", "probe")
         doc, _semantics, _provenance = self.measure(self.manifest([probe]))
         built = doc["members"][0]["built"]
-        self.assertTrue(built["gpu"] and built["host"])
+        self.assertEqual((built["gpu"], built["host"]), (None, None))
         self.assertEqual(built["nice"], os.nice(0))
+        conn = agent.connect(self.agent.dir / "agent.sock")
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.call("status")["connections"], 1, "the session asked the host agent for a lock")
 
     def test_two_stopwatches_fail_the_session(self):
         with self.assertRaisesRegex(session.Refused, "one stopwatch"):
@@ -203,50 +205,23 @@ class Session(SessionCase):
                               env={**os.environ, **(env or {}), "PYTHONPATH": os.pathsep.join(
                                   p for p in (str(ROOT), os.environ.get("PYTHONPATH")) if p)})
 
-    def test_the_program_stores_one_sample_naming_what_ran_and_each_bundles_commit(self):
-        from fsla_devtools.results import Store
-
-        records = self.tmp / "records"
-        done = self.run_program("--store-root", str(records))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        (sample,) = Store("@fsla//measure:session", records).samples()
-        semantics = sample["semantics"]
-        self.assertEqual([e["owner"] for e in semantics["entries"]], ["//measure:fast"])
-        self.assertEqual(semantics["entries"][0]["bundle"], {"digest": "d" * 64, "environment": "env0"})
-        self.assertEqual(semantics["entries"][0]["cells"][0]["name"], "t8")
-        self.assertEqual((semantics["clock"], semantics["rounds"], semantics["reps"]), ("unlocked", 2, 3))
-        self.assertEqual(sample["provenance"]["checkouts"], {"//measure:fast": STAMP})
-        self.assertEqual(sample["summary"]["samples"], 2 * 3)
-        stored = json.loads((Store("@fsla//measure:session", records).output(sample)).read_text())
-        self.assertEqual(stored["seed"], session.seed_of(sample["run"]))
-        self.assertEqual(list((self.tmp / "scratch" / "timing").iterdir()), [])
-
-    def test_no_store_keeps_the_session_and_stores_nothing(self):
-        done = self.run_program("--no-store", "--store-root", str(self.tmp / "records"))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        (kept,) = (self.tmp / "scratch" / "timing").glob("*/session.json")
-        self.assertEqual(len(json.loads(kept.read_text())["samples"]), 2 * 3)
-        self.assertFalse((self.tmp / "records").exists())
-
 
 class DeviceAction(SessionCase):
     def run_program(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         return Session.run_program(self, *args, env=env)
 
-    def test_a_device_action_is_refused_where_the_platform_does_not_hold_the_device(self):
-        done = self.run_program("--action", str(self.tmp / "measured"), env={session.HELD: ""})
-        self.assertEqual(done.returncode, 2, done.stderr)
-        self.assertIn("holds the device", done.stderr)
-        self.assertFalse((self.tmp / "measured").exists())
-
-    def test_a_held_device_action_takes_no_lock_writes_its_sample_and_the_store_step_stores_it_once(self):
+    def test_the_action_writes_its_sample_naming_what_ran_and_the_store_step_stores_it_once(self):
         from fsla_devtools.results import Store, store_step
 
         measured, records = self.tmp / "measured", self.tmp / "records"
-        done = self.run_program("--action", str(measured), env={session.HELD: "platform"})
+        done = self.run_program("--action", str(measured))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse((self.tmp / "locks").exists())
         sample = json.loads((measured / store_step.SAMPLE).read_text())
+        semantics = sample["semantics"]
+        self.assertEqual([e["owner"] for e in semantics["entries"]], ["//measure:fast"])
+        self.assertEqual(semantics["entries"][0]["bundle"], {"digest": "d" * 64, "environment": "env0"})
+        self.assertEqual((semantics["clock"], semantics["rounds"], semantics["reps"]), ("unlocked", 2, 3))
+        self.assertEqual(sample["provenance"]["checkouts"], {"//measure:fast": STAMP})
         self.assertEqual((sample["label"], sample["output"], sample["timing"]),
                          ("@fsla//measure:session", "session.json", True))
         self.assertIn("host", sample["provenance"])
@@ -261,18 +236,6 @@ class DeviceAction(SessionCase):
         self.assertEqual((one["run"], one["semantics"]), (sample["run"], sample["semantics"]))
         self.assertIn("summary", one)
         self.assertIn("already stored", stored.stdout)
-
-    def test_machine_locks_takes_the_gpu_and_quiet_locks_unless_the_platform_holds_the_device(self):
-        conn = agent.connect(self.agent.dir / "agent.sock")
-        self.addCleanup(conn.close)
-        held = {"exclusive": True, "shared": 0, "waiting": 0}
-        free = {"exclusive": False, "shared": 0, "waiting": 0}
-        with session.machine_locks("probe", held=True):
-            status = conn.call("status")
-            self.assertEqual((status["gpu"], status["quiet"]), (free, free))
-        with session.machine_locks("probe", held=False):
-            status = conn.call("status")
-            self.assertEqual((status["gpu"], status["quiet"]), (held, held))
 
 
 if __name__ == "__main__":

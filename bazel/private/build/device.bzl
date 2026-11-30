@@ -30,36 +30,45 @@ DEVICE_EXEC_GROUPS = {DEVICE: exec_group(toolchains = [BACKEND])}
 #: (`fsla_devtools.graph.router.TIMEOUT`, which its schedulers take as an ignored property)
 TIMEOUT = "action_timeout_s"
 
-#: THE MARK of a platform that holds the device for its action (an executor's: its resources admit the action, one at a
-#: time where it is exclusive), in the action's environment: a program there takes no lock of this machine's
-HELD = "FSLA_GPU_LOCK_HELD"
+#: THE STATED CLOCK LEVEL, MHz, of a device action that locks the clock (`gpu_clock_lock`): its `device` group's exec
+#: property, which its worker's entrypoint locks the card's clock at (fsla_devtools.graph.router.CLOCK_MHZ); none, the
+#: card's default level
+CLOCK_MHZ = "gpu_clock_mhz"
 
 #: A DEVICE ACTION'S HOME: a build action is given none (a test has its own, its `TEST_TMPDIR`), and a program on the
 #: device that reads the machine config expands `~` in its defaults; so every device action gets this one, inside the
 #: action's private /tmp (the hermetic sandbox's, an executor's container's), the same on every machine
 DEVICE_HOME = "/tmp/fsla-home"
 
-def device_routing(name, needs, timeout_s):
+def device_routing(name, needs, timeout_s, clock_mhz = None):
     """A device target's routing attributes: its needs as the `device` group's constraints, its compatibility (a
-    machine that serves none of its need set refuses it), and its stated timeout, seconds, as the group's exec property
-    `TIMEOUT`. A word that is no need is refused."""
+    machine that serves none of its need set refuses it), its stated timeout, seconds, as the group's exec property
+    `TIMEOUT`, and, under `gpu_clock_lock`, its stated clock level (`clock_mhz`, `CLOCK_MHZ`; none: the card's
+    default). A word that is no need is refused, and a level without the clock lock."""
     if not needs:
         fail("%s: a device action declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
     if type(timeout_s) != "int" or timeout_s < 1:
         fail("%s: a device action states its timeout, seconds (`timeout_s`), got %r" % (name, timeout_s))
+    properties = {"%s.%s" % (DEVICE, TIMEOUT): str(timeout_s)}
+    if clock_mhz != None:
+        if "gpu_clock_lock" not in needs:
+            fail("%s: a clock level (`clock_mhz`) is the clock lock's: add `gpu_clock_lock` to its needs" % name)
+        if type(clock_mhz) != "int" or clock_mhz < 100 or clock_mhz > 5000:
+            fail("%s: `clock_mhz` is a whole MHz in [100, 5000], got %r" % (name, clock_mhz))
+        properties["%s.%s" % (DEVICE, CLOCK_MHZ)] = str(clock_mhz)
     return {
         "exec_group_compatible_with": {DEVICE: needs_constraints(name, needs)},
         "target_compatible_with": needs_compatibility(needs),
-        "exec_properties": {"%s.%s" % (DEVICE, TIMEOUT): str(timeout_s)},
+        "exec_properties": properties,
     }
 
 def device_backend(ctx):
     """How the device action runs on the platform its group resolved (its backend toolchain's, as a device test's):
     `env` (the backend's environment, `HOME` a private one, `DEVICE_HOME`, and `FSLA_DEV_CONFIG` the directory of the
     dev config the backend hands it),
-    `inputs` (that config) and `held` (the platform holds the device, `HELD`: an executor's, never this machine's own,
-    whose programs take this machine's locks themselves). A backend gives no execution requirement (no device work opts
-    out of the sandbox or the executor), so an action names none; one that gives some is refused here."""
+    and `inputs` (that config); its worker holds what its needs name (fsla_devtools.graph.worker). A backend gives no
+    execution requirement (no device work opts out of the sandbox or the executor), so an action names none; one that
+    gives some is refused here."""
     info = ctx.exec_groups[DEVICE].toolchains[BACKEND]
     if info.requirements:
         fail("%s: its platform's backend gives the execution requirements %s, and a device action runs with none" % (
@@ -69,7 +78,7 @@ def device_backend(ctx):
     if info.config:
         env["FSLA_DEV_CONFIG"] = info.config.dirname
         inputs.append(info.config)
-    return struct(env = env, inputs = inputs, held = env.get(HELD) == "platform")
+    return struct(env = env, inputs = inputs)
 
 def device_jit(ctx):
     """A DEVICE PROGRAM'S JIT COMPILER, for a target that names the interpreter's headers (`python_headers`: Triton

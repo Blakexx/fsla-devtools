@@ -199,15 +199,13 @@ filegroup(name = "no_results_store")
 #: (`--extra_toolchains`) beside this machine's (`@host_platforms//:local_toolchain`, written with its platform, which runs
 #: a test here in Bazel's linux-sandbox: fsla_devtools.graph.platforms): on an executor's platform a test is that
 #: executor's action -- a worker's, on every provider (fsla_devtools.graph.worker) -- its platform's `exec_properties` its
-#: Command's, the step's entrypoint holding the host agent's GPU lock of its card itself, so the test takes no GPU lock of
-#: its own (`FSLA_GPU_LOCK_HELD`, fsla_devtools.locks.gpu's marker of a holder above it; the entrypoint sets it `step`)
-#: and reads the dev config's defaults
+#: Command's, the step's entrypoint holding every lock its needs name, so the test takes no lock of its own, and it reads
+#: the dev config's defaults
 toolchain_type(name = "backend")
 
 gpu_backend(
     name = "executor_backend",
     env = {
-        "FSLA_GPU_LOCK_HELD": "platform",
         #: the driver's libraries where the executor's container runtime puts them (the loader's directory): Triton's
         #: link finds libcuda there by this name, never by `ldconfig`
         "TRITON_LIBCUDA_PATH": "/usr/lib/x86_64-linux-gnu",

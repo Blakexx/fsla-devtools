@@ -155,5 +155,53 @@ class Hermetic(unittest.TestCase):
                 hermetic.merged([first, second])
 
 
+class Runs(unittest.TestCase):
+    """THE RUNS (Blake, 2026-11-29: `bazel run` gets the opt-outs' treatment): an entry names a target of the gate's by
+    label or rule kind, with why; one naming no target, and one whose target declares a need the terminal does not meet
+    (the one capability match, `fsla_devtools.needs`), are refused."""
+
+    ROWS = [{"owner": "@@//:dev_env", "kind": "py_environment", "needs": []},
+            {"owner": "@@//tools:lab", "kind": "_tool_run", "needs": []},
+            {"owner": "@@//measure:session.program", "kind": "_session_program",
+             "needs": ["@@fsla_devtools+//platforms:sm_90a", "@@fsla_devtools+//platforms:gpu_exclusive"]},
+            {"owner": "@@//tools:quiet", "kind": "_tool_run", "needs": ["@@fsla_devtools+//platforms:host_quiet"]}]
+
+    def test_an_entry_names_a_target_of_the_gate_s_that_needs_nothing(self):
+        allow = {"runs": {"//:dev_env": "writes the venv", "//tools:lab": "a page", "kind:_tool_run": "tools"}}
+        self.assertEqual(hermetic.runs(self.ROWS[:2], allow), [])
+        found = hermetic.runs(self.ROWS, {"runs": {"//measure:session.program": "x", "//:missing": "y", "rm -rf": "z",
+                                                   "//tools:quiet": "w"}})
+        self.assertEqual(len(found), 4, found)
+        self.assertIn("declares the needs ['sm_90a', 'gpu_exclusive']", " ".join(found))
+        self.assertIn("declares the needs ['host_quiet']", " ".join(found))
+        self.assertIn("//:missing, which no target under the gate's targets is", " ".join(found))
+        self.assertIn("'rm -rf', no target", " ".join(found))
+        #: a kind's entry is refused where a target of its kind needs anything
+        self.assertIn("declares the needs ['host_quiet']", " ".join(hermetic.runs(self.ROWS, {"runs": {
+            "kind:_tool_run": "tools"}})))
+
+    def test_an_entry_with_no_why_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp) / "a.json"
+            bare.write_text(json.dumps({"runs": {"//:dev_env": " "}}))
+            with self.assertRaisesRegex(SystemExit, "states no reason"):
+                hermetic.merged([bare])
+
+
+class Needs(unittest.TestCase):
+    """The one capability match's vocabulary is gpu.bzl's `NEEDS` and the platforms' architectures and grants."""
+
+    def test_the_vocabulary_is_the_rules_and_the_platforms(self):
+        from fsla_devtools import needs
+        from fsla_devtools.graph import platforms
+
+        #: gpu.bzl's `NEEDS` order: the architectures, a device of any of them, the grants
+        self.assertEqual(needs.VOCABULARY, (*platforms.ARCHS.values(), platforms.DEVICE_NEED, *platforms.GRANTS))
+        self.assertEqual(needs.unmet(["sm_90a", "gpu_device", "gpu_exclusive"], ["sm_90a", "gpu_exclusive"]), [])
+        self.assertEqual(needs.unmet(["gpu_device", "host_quiet"], needs.TERMINAL), ["gpu_device", "host_quiet"])
+        self.assertEqual(needs.needs_of(["@@fsla_devtools+//platforms:sm_86", "//platforms:serves_sm_86", "//x:y"]),
+                         ["sm_86"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,18 +1,18 @@
-"""THE SESSIONS OVER ENTRIES that `bazel run` starts and stores: an interleaved timing session or its null gate
-(`interleaved_timing`) and the entries' memory pass (`measure_memory`); and a session as a DEVICE ACTION
-(`device_session`), built on the platform its needs route it to and stored by the store step (store.bzl).
+"""THE SESSIONS OVER ENTRIES, each a DEVICE ACTION (`device_session`; Blake, 2026-11-29: no session runs by hand): an
+interleaved timing session, its null gate, or the entries' memory pass, built on the platform its needs route it to,
+its worker holding what the needs name, and stored by the store step (store.bzl).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load(":common.bzl", "VENV_ATTR", "WORKSPACE_ATTR", "environment", "label_owner", "rlocation", "store_label")
+load(":common.bzl", "VENV_ATTR", "WORKSPACE_ATTR", "environment", "label_owner", "rlocation")
 load(":device.bzl", "DEVICE", "DEVICE_EXEC_GROUPS", "device_backend", "device_routing")
 load(":store.bzl", "STORE_ATTRS", "STORE_EXEC_GROUPS", "store_action", "store_routing")
 load(":timing.bzl", "TimingEntryInfo")
 
 _SESSION = """\
 #!/bin/bash
-# a timing session (fsla_devtools' {rule}): the session program on the environment's store venv, which carries the
-# store; each entry's worker runs on its bundle's interpreter, its bundle its whole import path
+# a timing session's program (fsla_devtools' {rule}), on the environment's store venv, which writes the sample; each
+# entry's worker runs on its bundle's interpreter, its bundle its whole import path
 set -euo pipefail
 runfiles="${{RUNFILES_DIR:-$(realpath -s "$0").runfiles}}"
 venv="$(dirname "$runfiles/{venv}")"
@@ -40,63 +40,48 @@ def _timed_only(ctx, entries):
             fail("%s: %s is named twice" % (ctx.label, owner))
         seen[owner] = True
 
-def _interleaved_timing_impl(ctx):
+def _session_program_impl(ctx):
     _timed_only(ctx, ctx.attr.entries)
+    owner = label_owner(ctx.label)
+    session = owner[:owner.rfind(":") + 1] + ctx.attr.stored_as
+    label = "@%s//%s:%s" % (ctx.attr.workspace, ctx.label.package, ctx.attr.stored_as)
+    if ctx.attr.memory:
+        fields = {"session": session, "mode": "memory", "calls": ctx.attr.calls, "label": label,
+                  "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries]}
+        return _session_target(ctx, fields, ctx.attr.entries, "device_session")
     if ctx.attr.clock and ctx.attr.clock[TimingEntryInfo].kind != "clock":
-        fail("%s: %s is not a clock reader" % (ctx.label, ctx.attr.clock.label))
+        fail("%s: %s is not a clock reader" % (session, ctx.attr.clock.label))
     return _session_target(ctx, {
-        "session": label_owner(ctx.label),
+        "session": session,
         "mode": "null" if ctx.attr.null_gate else "session",
         "claim": ctx.attr.claim,
         "rounds": ctx.attr.rounds,
         "reps": ctx.attr.reps,
         "warmup": ctx.attr.warmup,
-        "label": store_label(ctx),
+        "label": label,
         "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
         "clock": rlocation(ctx, ctx.attr.clock[TimingEntryInfo].description) if ctx.attr.clock else None,
-    }, ctx.attr.entries + ([ctx.attr.clock] if ctx.attr.clock else []), "interleaved_timing")
+    }, ctx.attr.entries + ([ctx.attr.clock] if ctx.attr.clock else []), "device_session")
 
-interleaved_timing = rule(
-    implementation = _interleaved_timing_impl,
+#: THE SESSION PROGRAM a device session's action runs, over its entries: never a target of its own to `bazel run` (the
+#: front door refuses it: no allowlist's `runs` names it), its manifest stored at the device session's label
+_session_program = rule(
+    implementation = _session_program_impl,
     executable = True,
     attrs = {
         "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
-        "clock": attr.label(providers = [TimingEntryInfo], doc = "the clock reader that proves the host's lock"),
+        "clock": attr.label(providers = [TimingEntryInfo], doc = "the clock reader that proves a locked clock"),
         "rounds": attr.int(default = 8),
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
-        "null_gate": attr.bool(doc = "THE NULL GATE: each member set up twice, in two workers of its bundle, and the two " +
-                                     "copies timed as one session, so a worker's bias is found where their per-rep " +
-                                     "ratios put one outside their interquartile range"),
-        "workspace": WORKSPACE_ATTR,
-        "claim": attr.string(doc = "what the session claims of itself; `unlocked` admits a host with no clock lock"),
-        "venv": VENV_ATTR,
-    },
-    doc = "An interleaved timing session over entries, or their null gate: `bazel run` measures and stores it " +
-          "(`-- --no-store`, `--scratch DIR`, `--store-root DIR`).",
-)
-
-def _measure_memory_impl(ctx):
-    _timed_only(ctx, ctx.attr.entries)
-    return _session_target(ctx, {
-        "session": label_owner(ctx.label),
-        "mode": "memory",
-        "calls": ctx.attr.calls,
-        "label": store_label(ctx),
-        "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
-    }, ctx.attr.entries, "measure_memory")
-
-measure_memory = rule(
-    implementation = _measure_memory_impl,
-    executable = True,
-    attrs = {
-        "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
-        "calls": attr.int(default = 5, doc = "the calls each member's peak is read over"),
+        "null_gate": attr.bool(),
+        "memory": attr.bool(),
+        "calls": attr.int(default = 5),
+        "claim": attr.string(),
+        "stored_as": attr.string(mandatory = True, doc = "the device session's name: the label it is stored at"),
         "workspace": WORKSPACE_ATTR,
         "venv": VENV_ATTR,
     },
-    doc = "A MEMORY PASS over entries: each member alone, the caching allocator's peak over its calls and what it holds " +
-          "outside it; `bazel run` measures and stores it.",
 )
 
 def _device_session_impl(ctx):
@@ -120,19 +105,45 @@ _device_session = rule(
     exec_groups = DEVICE_EXEC_GROUPS | STORE_EXEC_GROUPS,
     attrs = STORE_ATTRS | {
         "session": attr.label(mandatory = True, executable = True, cfg = config.exec(DEVICE),
-                              doc = "the session (`interleaved_timing`, `measure_memory`) the action runs"),
+                              doc = "the session program the action runs (`_session_program`)"),
         "venv": VENV_ATTR,
     },
 )
 
-def device_session(name, session, needs, venv, timeout_s = 1800, **kwargs):
-    """A SESSION AS A DEVICE ACTION: `bazel build` measures `session` on the first platform its `needs` route it to
-    (gpu.bzl's `NEEDS`; the measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`),
-    only one that holds the device for it (an executor's), and stores the sample at the session's own label through the
-    store step (store.bzl), once; `timeout_s` its stated timeout (`device.bzl`'s `TIMEOUT`). A machine that serves no
-    platform for the needs, or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures."""
-    routing = device_routing(name, needs, timeout_s)
+def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", null_gate = False, memory = False,
+                   calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None, **kwargs):
+    """A SESSION, ITS NULL GATE OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
+    runs by hand): `bazel build` measures it on the first platform its `needs` route it to (gpu.bzl's `NEEDS`; the
+    measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
+    at the card's default or `clock_mhz`), its worker holding what the needs name, and stores the sample at the
+    session's own label through the store step (store.bzl), once; `timeout_s` its stated timeout (`device.bzl`'s
+    `TIMEOUT`).
+
+    A session (`entries`, `clock` the reader that proves a locked clock, `rounds`, `reps`, `warmup`, `claim`: `locked`
+    runs only on a locked clock); its NULL GATE (`null_gate`: every member set up twice, in two workers, and the copies
+    timed as one session, so a worker's bias is found where their per-rep ratios put one outside their interquartile
+    range); or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what it holds
+    outside it). `workspace` the repository's module name (`native.module_name()` by default): the first part of the
+    stored label, `@<workspace>//<package>:<name>`. A machine that serves no platform for the needs, or mounts no store, refuses it by name; it is
+    `manual`, so only a build naming it measures."""
+    _session_program(
+        name = name + ".program",
+        entries = entries,
+        clock = clock,
+        claim = claim,
+        null_gate = null_gate,
+        memory = memory,
+        calls = calls,
+        rounds = rounds,
+        reps = reps,
+        warmup = warmup,
+        stored_as = name,
+        workspace = workspace or native.module_name(),
+        venv = venv,
+        tags = ["manual"],
+    )
+    routing = device_routing(name, needs, timeout_s, clock_mhz)
     stored = store_routing(kwargs)
-    _device_session(name = name, session = session, venv = venv, **(routing | stored | {
+    _device_session(name = name, session = ":%s.program" % name, venv = venv, **(routing | stored | {
         "target_compatible_with": routing["target_compatible_with"] + stored["target_compatible_with"],
     }))

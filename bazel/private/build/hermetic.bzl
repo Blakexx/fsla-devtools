@@ -3,8 +3,9 @@ workspace's gate targets. An aspect reads every action under them -- its mnemoni
 file's text and the repositories its inputs come from -- and the test reads those, the workspace's `MODULE.bazel.lock`
 (what Bazel records of every module extension's inputs), its `.bazelrc` and the Starlark of its tree and of this module
 (the tools repository rules run, which no lockfile records), against the allowlists: this module's default
-(`//bazel:hermetic.json`, each entry with why the machine gives it) and the workspace's own. A workspace's gate holds it, so a
-tool the graph does not pin cannot land unseen.
+(`//bazel:hermetic.json`, each entry with why the machine gives it) and the workspace's own. A workspace's gate holds it,
+so a tool the graph does not pin cannot land unseen, nor a `runs` entry that names no target of the gate's or one that
+needs what only a worker grants (each run target one of the check's `targets`, so its needs are read).
 
     hermetic_test(name = "hermetic", targets = [":library", "//tests:lab"], allowlist = "hermetic.json", venv = VENV)
 
@@ -28,9 +29,23 @@ _OPT_OUTS = ("no-sandbox", "local", "requires-network", "no-remote-exec", "exter
 _NO_ARGV = ("SymlinkTree", "SourceSymlinkManifest", "RepoMappingManifest", "RunfilesTree", "Symlink",
             "ExecutableSymlink", "SolibSymlink", "UnresolvedSymlink", "TranslateBuildInfo")
 
-def _row(target, action, kind, tags):
+def _needs(ctx):
+    """The constraints the target asks of its execution platforms (its own and its exec groups'): a device need is one of
+    `@fsla_devtools//platforms` (gpu.bzl's `NEEDS`), which the check reads for a `runs` entry's target."""
+    out = []
+    own = getattr(ctx.rule.attr, "exec_compatible_with", None)
+    groups = getattr(ctx.rule.attr, "exec_group_compatible_with", None)
+    for value in ([own] if type(own) == "list" else []) + (groups.values() if type(groups) == "dict" else []):
+        for c in value:
+            if type(c) == "Target":
+                out.append(str(c.label))
+            elif type(c) == "Label":
+                out.append(str(c))
+    return sorted(out)
+
+def _row(target, action, kind, tags, needs):
     row = {"owner": str(target.label), "mnemonic": action.mnemonic, "argv": action.argv or [], "env": action.env or {},
-           "kind": kind, "tags": tags}
+           "kind": kind, "tags": tags, "needs": needs}
     if action.argv == None and action.mnemonic not in _NO_ARGV + ("FileWrite", "TemplateExpand"):
         #: an action Starlark cannot read is a finding of its own, never a silent pass
         row["argv"] = ["<no command line exposed to Starlark>"]
@@ -52,14 +67,20 @@ def _hermetic_aspect_impl(target, ctx):
             if type(dep) == "Target" and HermeticInfo in dep:
                 under.append(dep[HermeticInfo].rows)
     own = []
-    if target.actions:
+    #: an executable target with no action of its own (a run target) still has its row: the `runs` check reads its needs
+    executable = DefaultInfo in target and target[DefaultInfo].files_to_run.executable != None
+    if target.actions or executable:
         #: one file a target and configuration: a target built in two (a transition's) has two runfiles paths
         rows = ctx.actions.declare_file("%s.%d.hermetic.json" % (target.label.name, hash(ctx.bin_dir.path) & 0xffffffff))
         #: the target's opt-out tags, which its actions carry as execution requirements and the check reads, and the
         #: opt-outs its own `ExecutionInfo` gives (a routed device test's backend: README.md#gpu-routing)
         given = target[testing.ExecutionInfo].requirements if testing.ExecutionInfo in target else {}
         tags = [t for t in getattr(ctx.rule.attr, "tags", []) if t in _OPT_OUTS] + sorted([t for t in given if t in _OPT_OUTS])
-        ctx.actions.write(rows, json.encode([_row(target, a, ctx.rule.kind, tags) for a in target.actions]))
+        needs = _needs(ctx)
+        written = [_row(target, a, ctx.rule.kind, tags, needs) for a in target.actions] or [
+            {"owner": str(target.label), "mnemonic": "(no action)", "argv": [], "env": {}, "kind": ctx.rule.kind,
+             "tags": tags, "needs": needs, "repositories": []}]
+        ctx.actions.write(rows, json.encode(written))
         own.append(rows)
     return [HermeticInfo(rows = depset(own, transitive = under))]
 

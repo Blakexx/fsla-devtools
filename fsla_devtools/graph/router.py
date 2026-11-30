@@ -78,7 +78,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fsla_devtools import config, pinned
+from fsla_devtools import config, needs, pinned
 from fsla_devtools.graph import cache_reach, placement, platforms
 
 PIN = "nativelink"
@@ -117,6 +117,10 @@ CONSUMABLE = (SLOTS,)
 #: never of a platform, so a provider's scheduler takes it and matches no worker by it (`ignore`); placement by it is the
 #: router's
 TIMEOUT = "action_timeout_s"
+#: A DEVICE ACTION'S STATED CLOCK LEVEL, MHz (device.bzl's `CLOCK_MHZ`, under `gpu_clock_lock`): an exec property of the
+#: action like its timeout, matched by no worker (`ignore`); the worker's entrypoint locks the card's clock at it
+#: (fsla_devtools.graph.worker.NEEDS_ENV), the card's default where the action states none
+CLOCK_MHZ = "gpu_clock_mhz"
 #: THE ROUTING PROPERTIES of a need set beside its architecture and grants: the image its actions run in (a provider's
 #: platform: the pinned devbox_base every box runs its actions in, `box_image`) and its card model, where a measurement
 #: names one (a `host.gpu_platforms` entry's `card`; served only by a provider entry whose `card` is the same)
@@ -208,6 +212,13 @@ def _provider_invalid(kind: str, value: Any) -> str | None:
     why = worker.invalid_sandbox(value["sandbox"]) if "sandbox" in value else None
     if why:
         return f"{kind}: {why}"
+    from fsla_devtools.graph import boxes as box_kinds
+
+    held = box_kinds.sandbox_holds(kind)
+    false = [f for f in value.get("sandbox", []) if f not in held]
+    if false:
+        return (f"{kind}: sandbox names {false}, which its actions cannot hold (it holds {list(held) or 'none'}): a "
+                "declared feature is a guarantee")
     value = {k: v for k, v in value.items() if k != "sandbox"}
     loose = sorted(k for k, v in value.items() if isinstance(v, bool) or not isinstance(v, (str, int, float))
                    or v == "")
@@ -373,10 +384,11 @@ def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
     """The desk's GPU workers (`DESK_GPU_PORT_OFFSET`), where the desk runs steps: one a card of `host.devices`, in its
     order -- `index`, `scheduler`, `worker_port`, `device` (the config's), `uuid` (its CUDA_VISIBLE_DEVICES and docker's
     `--gpus device=`), `arch` (`platforms.ARCHS` of its compute capability; None for one the vocabulary lacks: it
-    serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default `gpu_exclusive`, and
-    `gpu_clock_lock` exactly where this machine's host agent offers its clock lock: `offered` stands in for its offer;
-    never `host_quiet`, every build here holding the quiet lock shared) and `slots` (the GPU lock's shared holders,
-    `host.gpu_shared_slots`: an exclusive step asks every one)."""
+    serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default `gpu_exclusive`, then the
+    locks this machine's host agent offers -- `gpu_clock_lock` where it offers its clock lock and `host_quiet` where it
+    offers its quiet lock: `offered` stands in for its offer; Blake, 2026-11-29: locks are per machine, offered per
+    provider through its platforms, and every worker takes each its action needs) and `slots` (the GPU lock's shared
+    holders, `host.gpu_shared_slots`: an exclusive step asks every one)."""
     from fsla_devtools.graph import devices
 
     found = devices.configured()
@@ -388,8 +400,10 @@ def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
         offered = agent.offers()
     declared = config.machine("host.device_grants")
     grants = list(declared) if declared is not None else ["gpu_exclusive"]
-    if "lock_clock" in offered:
+    if "lock_clock" in offered and platforms.AGENT_GRANT not in grants:
         grants.append(platforms.AGENT_GRANT)
+    if "quiet_lock" in offered and platforms.QUIET not in grants:
+        grants.append(platforms.QUIET)
     slots = int(config.machine("host.gpu_shared_slots"))
     return [{"index": i, "scheduler": f"{DESK_GPU_SCHEDULER}_{i}", "worker_port": router["port"] + DESK_GPU_PORT_OFFSET + i,
              "device": d, "uuid": d["uuid"], "arch": platforms.ARCHS.get(d["compute_cap"]), "card": card_name(d),
@@ -398,8 +412,8 @@ def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
 
 def card_serves(card: dict, platform: dict) -> str | None:
     """Why a desk card (`desk_gpus`' entry) does not serve a need set (a `host.gpu_platforms` entry, or the properties of
-    a step on one: `routing_properties`'), or None: its architecture is the need set's, it grants every grant asked, and
-    it is the card the need set names, if one."""
+    a step on one: `routing_properties`'), or None: its architecture is the need set's, it grants every grant asked (the
+    one capability match, `fsla_devtools.needs.unmet`), and it is the card the need set names, if one."""
     props = platform.get("properties")
     if props is None:
         arch, asked, named = platform.get("arch"), list(platform.get("grants", [])), platform.get("card")
@@ -409,7 +423,7 @@ def card_serves(card: dict, platform: dict) -> str | None:
     if arch != card["arch"]:
         return f"its card ({card['device']['name']}) is {card['arch'] or 'of no architecture of the vocabulary'}, the " \
                f"step needs {arch}"
-    lacking = [g for g in asked if g not in card["grants"]]
+    lacking = needs.unmet(asked, card["grants"])
     if lacking:
         return f"its card offers no {', '.join(lacking)} (it grants {', '.join(card['grants']) or 'nothing'})"
     if named and named != card["card"]:
@@ -421,9 +435,11 @@ def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms:
     """THE NEED SETS THE DESK'S CARDS SERVE that no `host.gpu_platforms` entry declares (`desk_gpus`), each a platform
     of its own beside the declared ones, so a machine whose cards are the router's still has a platform for every device
     test: for each card kind (its architecture and grants) the shared need set (its architecture and its grants but
-    `gpu_exclusive` and what needs it, `platforms.REQUIRES`) and, where it grants `gpu_exclusive`, the exclusive one
-    (every grant) -- one action at a time on the card, a step there taking the GPU lock exclusive. A need set, never the
-    desk's: named by its needs (`platforms.need_set`, `+` as `_`), served by any provider whose entry names it."""
+    `gpu_exclusive`, what needs it, `platforms.REQUIRES`, and a quiet host) and, where it grants `gpu_exclusive`, the
+    exclusive one (every grant but a quiet host) -- one action at a time on the card, a step there taking the GPU lock
+    exclusive -- and, where it grants `host_quiet`, the quiet one (every grant: the machine's quiet lock exclusive
+    besides). A need set, never the desk's: named by its needs (`platforms.need_set`, `+` as `_`), served by any
+    provider whose entry names it."""
     cards = desk_gpus(router) if cards is None else cards
     declared = config.machine("host.gpu_platforms") if gpu_platforms is None else gpu_platforms
     have = {(p["arch"], frozenset(p.get("grants", []))) for p in declared or []
@@ -434,8 +450,11 @@ def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms:
         if not card["arch"]:
             continue
         exclusive = [g for g in card["grants"] if g == "gpu_exclusive" or platforms.REQUIRES.get(g) == "gpu_exclusive"]
-        sets = [[g for g in card["grants"] if g not in exclusive]]
+        alone = [g for g in card["grants"] if g != platforms.QUIET]
+        sets = [[g for g in alone if g not in exclusive]]
         if "gpu_exclusive" in card["grants"]:
+            sets.append(alone)
+        if platforms.QUIET in card["grants"]:
             sets.append(list(card["grants"]))
         for grants in sets:
             ordered = [g for g in platforms.GRANTS if g in grants]
@@ -676,8 +695,8 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
 
 
 #: EACH PROVIDER'S SANDBOX by default (amendment 6: `sandbox` in its entry): a box both features, as the desk; Modal
-#: `filesystem` alone (linux-sandbox's own network namespace mounts a sysfs its gVisor runtime refuses: T52's check)
-PROVIDER_SANDBOX = {"nebius": ["filesystem", "network"], "modal": ["filesystem"]}
+#: none (under its gVisor runtime neither holds: `box_modal.Provider.sandbox_holds`)
+PROVIDER_SANDBOX = {"nebius": ["filesystem", "network"], "modal": []}
 
 
 def direct(router: dict, kind: str) -> dict | None:
@@ -928,7 +947,8 @@ def nativelink_config(router: dict) -> dict:
             keys = {k for p in box["platforms"] for k in p["properties"]}
             host = dict.fromkeys(host_properties(), "ignore") if box.get("cpu") else {}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
-                **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore"},
+                **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore",
+                CLOCK_MHZ: "ignore"},
                 **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
@@ -951,7 +971,7 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
     XML spawn, and a card the steps its card serves, `card_serves`) and its server on 127.0.0.1 -- the worker API, the
     desk's CAS (its reach's chain), the router's AC -- which its worker, NativeLink in a container of its own
     (fsla_devtools.graph.worker), dials through its relays."""
-    keys = set(host_properties()) | {TIMEOUT, QUIET}
+    keys = set(host_properties()) | {TIMEOUT, CLOCK_MHZ, QUIET}
     for box in boxes:
         for p in box["platforms"]:
             keys |= set(p["properties"])
@@ -971,15 +991,9 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
                                      "capabilities": [{"instance_name": ""}]}})
 
 
-#: THE STEP'S GPU MODE as a GPU worker's entrypoint reads it (fsla_devtools.graph.worker.ACTION): the properties that ask
-#: the card to
-#: itself -- its platform's `gpu_exclusive` grant (one action at a time on the device) or `gpu_slots` of every slot
-GPU_MODE_ENV = {"FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"}, "FSLA_GPU_SLOTS": {"property": SLOTS}}
-
-
 #: A QUIET HOST, a need (fsla_devtools.graph.platforms.QUIET): its exec property, by which the placer drains the executor
-#: for the step and holds it full while it runs; never the desk's (every build here holds the quiet lock shared, so a
-#: quiet step here is no action: README.md#the-host-agent)
+#: for the step and holds it full while it runs -- a desk card's, the whole desk -- and its worker's entrypoint holds
+#: the machine's quiet lock exclusive (fsla_devtools.graph.worker)
 QUIET = platforms.QUIET
 
 
@@ -1060,7 +1074,7 @@ def desk_worker_config(router: dict, w: dict) -> dict:
             "entrypoint": f"{worker.LAYER}/bin/fsla-action",
             "max_action_timeout_s": DESK_MAX_STEP_SECS,
             "max_inflight_tasks": w["slots"],
-            "additional_environment": {**box_kinds.STEP_ENV, **GPU_MODE_ENV},
+            "additional_environment": {**box_kinds.STEP_ENV, **worker.NEEDS_ENV},
             "platform_properties": {},
         }}],
         "servers": [{"name": "own", "listener": {"http": {"socket_address": f"127.0.0.1:{worker.OWN_PORT}"}},
@@ -1106,7 +1120,7 @@ def write_desk(router: dict) -> None:
         files = {
             "etc/worker.json": json.dumps(desk_worker_config(router, w), indent=1, sort_keys=True) + "\n",
             "etc/action.env": worker.action_env(f"{WORKER_STATE}/work", w["sandbox"], agent_dir, w["gpu"],
-                                                w["slots"] if w["gpu"] else 1),
+                                                w["slots"] if w["gpu"] else 1, name=f"the desk's {w['name']} worker"),
             "etc/relays.json": worker.relays(f"{WORKER_STATE}/sock", [w["worker_port"]], {worker.OWN_PORT: w["own_port"]},
                                              agent_dir),
             "host-relays.json": worker.relays(str(root / "state" / "sock"), [w["worker_port"]],

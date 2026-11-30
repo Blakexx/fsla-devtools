@@ -1,4 +1,4 @@
--- Every member of every stored timing session (fsla-devtools' `interleaved_timing`, stored at its session's label,
+-- Every member of every stored timing session (fsla-devtools' `device_session`, stored at its session's label,
 -- `target`): one row per (session sample, member). `owner` is the entry that made the member: a Bazel label
 -- (`@candidate//:entmax_solve_<cell>`, `//measure:flash_<cell>`), whose `label` is its repository or package
 -- (`@candidate`, `//measure`) and `arm` its target's name; or, in a sample of the declared build system the session

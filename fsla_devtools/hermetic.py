@@ -36,6 +36,15 @@ It reads, and refuses:
   module's default allowlist names its own files the same in every workspace (`file:@fsla_devtools//...`, which in
   this module's own workspace is the main repository's file). The flags live in the workspace's own rc, never the front
   door's: a bundle builds a commit by its own pins.
+- THE RUNS (Blake, 2026-11-29: `bazel run` gets the opt-outs' treatment -- a program it starts escapes the worker, the
+  sandbox and the router): an allowlist's `runs` names each target `bazel run` may start, by its label or its rule's kind
+  (`kind:<rule>`), with why (the checkout's venv and git config written, the source tree formatted, stored records read),
+  so everything that computes a result goes through the router as an action (refusing a run at the command is the
+  machine scheduler's, T168). The check refuses an entry that
+  names no target (no label or kind, or none the gate's targets hold: a run target is one of them) and one whose target
+  declares a need the terminal does not meet -- its exec groups' and its own constraints of `@fsla_devtools//platforms`
+  matched against the terminal's capabilities, none (`fsla_devtools.needs.unmet`, the router's one
+  capability match: a GPU, a quiet host, a clock lock, whatever only a worker grants).
 """
 from __future__ import annotations
 
@@ -45,6 +54,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import needs
 from .results.store import machine_paths
 
 #: an absolute path under the machine's own directories, as a word or inside one (`PATH=/bin:/usr/bin`, `#!/bin/bash`),
@@ -58,7 +68,10 @@ _EXECUTE = re.compile(r"\b(?:rctx|repository_ctx|mctx|module_ctx)\.execute\(\s*\
 #: the setting that keeps rules_cc from detecting the machine's compiler
 _NO_DETECT = re.compile(r"^\s*(?:common|build)\s+--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1\s*$", re.M)
 #: an allowlist's sections, each `{entry: why}`
-SECTIONS = ("machine", "repositories", "environment", "tools", "mounts", "opt_outs")
+SECTIONS = ("machine", "repositories", "environment", "tools", "mounts", "opt_outs", "runs")
+#: A RUNS ENTRY: a target's label (`//pkg:name`, `@repo//pkg:name`) or a rule's kind (`kind:<rule>`)
+RUN_ENTRY = re.compile(r"(?:@[\w.+~-]*)?//[\w./+-]*(?::[\w./+=,@~-]+)?|kind:[A-Za-z_][\w]*")
+
 #: THE HERMETIC SANDBOX, every flag of it a workspace's `.bazelrc` holds (`--sandbox`)
 SANDBOX_FLAGS = ("--spawn_strategy=remote,local",)
 #: THE PLAIN SANDBOX'S FLAGS, gone with it (a line holding one is refused)
@@ -150,6 +163,37 @@ def sandbox(bazelrc: str, rows: list[dict], allow: dict) -> list[str]:
                 found.append(f"{owner} ({row.get('kind')}): `{tag}` takes it out of the hermetic sandbox; no `opt_outs` "
                              f"entry names it -- drop the tag, or name `{owner}` or `{kind}` there with why")
     return sorted(set(found))
+
+
+def runs(rows: list[dict], allow: dict) -> list[str]:
+    """The `runs` entries' findings: one naming no target (no label or kind, or none the gate's targets hold), and one
+    whose target declares any need (a row's `needs`, its constraints of `@fsla_devtools//platforms`)."""
+    found = []
+    owners = {}
+    for row in rows:
+        owners.setdefault(row["owner"].lstrip("@"), []).append(row)
+    for entry in sorted(allow.get("runs", {})):
+        if not RUN_ENTRY.fullmatch(entry):
+            found.append(f"`runs` names {entry!r}, no target: an entry is a target's label (//pkg:name) or a rule's "
+                         "kind (kind:<rule>)")
+            continue
+        if entry.startswith("kind:"):
+            matched = [r for r in rows if f"kind:{r.get('kind')}" == entry]
+        else:
+            label = entry if ":" in entry.split("//", 1)[1] else f"{entry}:{entry.rstrip('/').rsplit('/', 1)[-1]}"
+            matched = owners.get(label.lstrip("@"), [])
+        if not matched and not entry.startswith("kind:"):
+            found.append(f"`runs` names {entry}, which no target under the gate's targets is: a run target is one of "
+                         "the hermetic check's `targets`, so its needs are read")
+            continue
+        if not matched:
+            continue
+        lacking = needs.unmet(needs.needs_of(n for r in matched for n in r.get("needs") or []), needs.TERMINAL)
+        if lacking:
+            found.append(f"`runs` names {entry}, which declares the needs {lacking}: the terminal `bazel run` starts its "
+                         "program on offers none of them (no worker to grant them) -- it is an action, routed by its "
+                         "needs: build its action form")
+    return found
 
 
 def _literal(text: str, start: int) -> str | None:
@@ -247,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     allow = merged(a.allowlist)
     rows = [row for listed in a.rows.read_text().split() for row in json.loads(Path(listed).read_text())]
     starlark = [Path(f) for f in a.sources.read_text().split()]
-    found = actions(rows, allow) + lockfile(json.loads(a.lock.read_text()), allow) + sources(starlark, allow)
+    found = actions(rows, allow) + lockfile(json.loads(a.lock.read_text()), allow) + sources(starlark, allow) + \
+        runs(rows, allow)
     if a.cc and not _NO_DETECT.search(a.bazelrc.read_text()):
         found.append(".bazelrc: the machine's C++ toolchain is detectable: keep "
                      "`common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1`, the one C++ toolchain is the pinned one")

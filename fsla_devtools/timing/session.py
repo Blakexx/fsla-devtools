@@ -1,52 +1,46 @@
-"""THE TIMING SESSION PROGRAM: one interleaved session over timing entries, started by a Bazel run target and stored.
+"""THE TIMING SESSION PROGRAM: one interleaved session over timing entries, measured as a DEVICE ACTION and stored by
+its store step (`device_session`, bazel/private/build/session.bzl: no session runs by hand, Blake 2026-11-29).
 
-    bazel run //measure:session_entmax [-- --scratch DIR] [--no-store] [--store-root DIR]
-    bazel run //measure:null_<group>_<arms>  # a null gate (fsla-bench declares them)
-    bazel run //measure:memory               # a memory pass
-    python -m fsla_devtools.timing.session --runfiles DIR --manifest PATH [...]   # what the target's launcher runs
-    bazel build //measure:session_entmax.store      # a device session (`device_session`): measured on the platform its
-                                                    # needs route it to (`--action DIR`), stored by the store step
+    bazel build //measure:session_entmax     # measured on the platform its needs route it to, stored by the store step
+    python -m fsla_devtools.timing.session --runfiles DIR --manifest PATH --action DIR   # what the action runs
 
-`bazel/defs.bzl`'s `interleaved_timing` builds everything a session needs -- each entry's BUNDLE (its code, its
-library, its build's facts, its stamped commit), each cell's description, and the session's manifest -- and its launcher
-starts this program on them. Nothing outlives the run: the program starts one entry worker per bundle
-(`fsla_devtools.timing.entry_worker`, on the bundle's interpreter, with the bundle's runfiles as its whole import path),
-holds the machine's locks for the session, and stops every worker before it stores.
+`device_session` builds everything a session needs -- each entry's BUNDLE (its code, its library, its build's facts, its
+stamped commit), each cell's description, and the session's manifest -- and its action starts this program on them.
+Nothing outlives the run: the program starts one entry worker per bundle (`fsla_devtools.timing.entry_worker`, on the
+bundle's interpreter, with the bundle's runfiles as its whole import path), and stops every worker before it writes.
 
-In order, it: takes the GPU lock exclusive, then the quiet lock exclusive (no build runs during a session, and nothing lowers
-its priority), then the machine's clock lock (the host agent's, at the card's default); refuses a host whose agent offers no
-clock lock unless the session's claim says
-`unlocked`, and a locked host whose session names no clock reader; reads the machine's devices; sets every entry up on
-every cell it takes BEHIND A BARRIER, each worker reporting the digest of the code it draws cells with and the file each
-bound module was loaded from -- an entry drawing with other code than its cell's description names, or loading a bound
-module from outside its bundle, is that member's failure; refuses two stopwatches; FAILS when no member set up, naming the
-first refusal; reads the clock and proves it on the lock; warms each member past `WARMUP_FLOOR` calls; then times
-rounds x reps, every rep in a fresh random order SEEDED FROM THE RUN'S ID (the seed is stored), each call preceded by the
-entry's untimed reset; reads the clock again. It writes `session.json` into its scratch directory and stores it as ONE
-sample at the session's own label (the manifest's `label`, `@fsla//measure:session_entmax`): the semantics are what
-ran -- every entry's description, its bundle's content digest and environment, the cells, rounds, reps and warm-up,
-whether the clock was locked, and the machine's devices -- and the provenance is each bundle's stamped commit. Exit 0
-is stored. A refusal, a clock off the lock, two stopwatches, a worker lost or nothing set up exits non-zero and stores
-nothing; samples already taken stay in the scratch directory, named.
+IT TAKES NO LOCK (Blake, 2026-11-29: the worker enforces each action's declared needs, in one place): its worker's
+entrypoint holds what the session's needs name for the whole action -- its card to itself (`gpu_exclusive`), the
+machine quiet (`host_quiet`), the clock locked (`gpu_clock_lock`, at the card's default or its stated level) --
+before the program starts. THE CLOCK IT RAN AT IS RECORDED: the level the worker locked (`fsla_devtools.locks.clock
+.locked`), or none -- the card's own clocks (Blake, 2026-11-27: real-world performance is measured at the card's own
+clocks, a locked clock kept for isolation work) -- and the clock reader's readings before and after. A locked session
+names a clock reader, which proves the lock (`clock.within`); a session claiming `locked` runs only where its worker
+locked the clock.
 
-A DEVICE SESSION (`device_session`, bazel/private/build/session.bzl) runs this program as a build action routed by its
-needs (`--action DIR`): only where the platform holds the device (`HELD`, an executor's), taking none of this machine's
-locks -- on this machine's own platform the build holds the quiet lock shared, which a session takes exclusive, so it is
-refused there and the session runs as itself -- and it writes its output and its sample directory into DIR, the
-action's output (`fsla_devtools.results.store_step`'s `sample.json`: the label, semantics, provenance and run, a timing);
-the target's store step stores it, once.
+In order, it: reads the machine's devices; sets every entry up on every cell it takes BEHIND A BARRIER, each worker
+reporting the digest of the code it draws cells with and the file each bound module was loaded from -- an entry drawing
+with other code than its cell's description names, or loading a bound module from outside its bundle, is that member's
+failure; refuses two stopwatches; FAILS when no member set up, naming the first refusal; reads the clock (and proves it
+on the lock where one is held); warms each member past `WARMUP_FLOOR` calls; then times rounds x reps, every rep in a
+fresh random order SEEDED FROM THE RUN'S ID (the seed is stored), each call preceded by the entry's untimed reset; reads
+the clock again. It writes `session.json` and its sample directory into DIR, the action's output
+(`fsla_devtools.results.store_step`'s `sample.json`: the label, semantics, provenance and run, a timing); the target's
+store step stores it, once. The semantics are what ran -- every entry's description, its bundle's content digest and
+environment, the cells, rounds, reps and warm-up, the clock it ran at, and the machine's devices -- and the provenance is
+each bundle's stamped commit. A refusal, a clock off the lock, two stopwatches, a worker lost or nothing set up exits
+non-zero and writes no sample.
 
-THE NULL GATE (`interleaved_timing(null_gate = True)`, manifest `mode` `null`, stored at its own label) is the same
+THE NULL GATE (`device_session(null_gate = True)`, manifest `mode` `null`, stored at its own label) is the same
 session with every member set up TWICE, each copy in a worker of its own (`<owner>#a`, `<owner>#b`): per entry and
 cell, the per-rep ratios of the two copies, a over b, and `trusted` where their interquartile range holds one, so a
 comparison across workers is read beside what the gate found (`fsla_devtools.results.verdict`). THE MEMORY PASS
-(`measure_memory`, `mode` `memory`, stored at its own label) takes each entry on each cell alone under the GPU lock
-and the quiet lock: the caching allocator's peak over its calls and what it holds outside it, `memory.json`.
+(`device_session(memory = True)`, `mode` `memory`, stored at its own label) takes each entry on each cell alone: the
+caching allocator's peak over its calls and what it holds outside it, `memory.json`.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -59,17 +53,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import machine
-from ..locks import clock, host
-from ..locks.gpu import gpu_lock, visible_card
+from ..locks import clock
 from ..results.store import run_id
 from . import interpreter
 from .pool import EntryWorker, Pool
 
 #: launches of each entry discarded before any is recorded: the first build schedules and warm caches
 WARMUP_FLOOR = 10
-#: the claim that admits a host with no clock lock
+#: the clock a session ran at where its worker locked none: the card's own
 UNLOCKED = "unlocked"
+#: the claim of a session that runs only on a locked clock (its needs name `gpu_clock_lock`)
+LOCKED = "locked"
 
 
 class Refused(RuntimeError):
@@ -153,23 +147,6 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
     return samples, instruments
 
 
-#: THE MARK a device action's platform sets where it holds the device for the action (`bazel/private/build/device.bzl`'s
-#: `HELD`): an executor's, whose resources admit the action alone where it is exclusive
-HELD = "FSLA_GPU_LOCK_HELD"
-
-
-@contextlib.contextmanager
-def machine_locks(label: str, held: bool):
-    """This machine's GPU lock exclusive -- of the one card the session sees (`visible_card`), else of every card --
-    then its quiet lock exclusive, or neither where the platform holds the device (`held`): a box running one action at a
-    time has no build beside it and no other holder of its card."""
-    if held:
-        yield
-        return
-    with gpu_lock(mode="exclusive", card=visible_card()), host.quiet(exclusive=True, label=label):
-        yield
-
-
 def check_shape(rounds: int, reps: int, warmup: int, what: str) -> None:
     if warmup < WARMUP_FLOOR or reps % 2 == 0 or rounds < 1:
         raise ValueError(f"{what}: warmup at least {WARMUP_FLOOR}, odd reps and a round, got {warmup}, {reps}, {rounds}")
@@ -191,15 +168,6 @@ def devices() -> list[dict]:
         raise Refused(f"nvidia-smi could not name the machine's devices (exit {done.returncode}): {done.stderr.strip()}")
     return [dict(zip(("name", "driver", "compute_cap"), (f.strip() for f in line.split(",")), strict=True))
             for line in done.stdout.splitlines() if line.strip()]
-
-
-def _store(label: str, root: str | None, semantics: dict, session_file: Path, provenance: dict, run: str,
-           summary: dict) -> dict:
-    """ONE sample of the session at its own label, a timing (it names its commits). The one import of the store's code."""
-    from fsla_devtools.results import Store
-
-    return Store(label, root).put(semantics, output_file=session_file, provenance=provenance, run=run, timing=True,
-                                  summary=summary)
 
 
 def _read(runfiles: Path, path: str) -> dict:
@@ -288,15 +256,14 @@ def _nothing_set_up(name: str, records: list[dict]) -> Refused:
                    f"{name} has no member: its entries take no cell")
 
 
-def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices,
-            held: bool = False) -> tuple[dict, dict, dict]:
+def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
     """What the manifest declares, measured: `(output, semantics, provenance)`, the output written into `scratch`
     (`session.json`; a memory pass's `memory.json`). A session, or its null gate (`mode` `null`: every member twice, in
-    two workers); a memory pass (`memory`). Raises `Refused` for what fails the run. `held`: the platform holds the
-    device (a device action's, `HELD`), so this machine's GPU and quiet locks are not taken (`machine_locks`)."""
+    two workers); a memory pass (`memory`). Raises `Refused` for what fails the run. It takes no lock: the clock it runs
+    at is the one its worker locked (`clock.locked`), or the card's own."""
     p = manifest
     if p.get("mode") == "memory":
-        return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices, held=held)
+        return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices)
     check_shape(p["rounds"], p["reps"], p["warmup"], p["session"])
     entries = [_read(runfiles, path) for path in p["entries"]]
     reader = _read(runfiles, p["clock"]) if p.get("clock") else None
@@ -304,36 +271,37 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     portable = _portable(runfiles)
     gate = p.get("mode") == "null"
 
+    cfg = clock.locked()
+    if cfg is None and p["claim"] == LOCKED:
+        raise Refused(f"{p['session']} claims a locked clock and its worker locked none: its needs name "
+                      "`gpu_clock_lock`, which its worker's entrypoint takes")
+    if cfg is not None and reader is None:
+        raise Refused(f"the clock is locked at {cfg['mhz']} MHz and {p['session']} names no clock reader to prove it")
     seed, pool = seed_of(run), Pool()
     try:
-        with machine_locks(f"timing session {p['session']}", held), clock.held(card=visible_card()) as cfg:
-            if cfg is None and p["claim"] != UNLOCKED:
-                raise Refused(f"this host's agent offers no clock lock (`bazel --agent status` says why): a session "
-                              f"here is measured only under the claim {UNLOCKED!r}, which {p['session']} does not make")
-            if cfg is not None and reader is None:
-                raise Refused(f"this host locks its clock and {p['session']} names no clock reader to prove it")
-            facts = {"devices": read_devices()}
+        facts = {"devices": read_devices()}
 
-            def read_clock() -> float | None:
-                if reader is None:
-                    return None
-                return _worker(pool, runfiles, reader).ask({"op": "clock", "executor": reader["executor"]},
-                                                           "the clock reader")["ghz"]
+        def read_clock() -> float | None:
+            if reader is None:
+                return None
+            return _worker(pool, runfiles, reader).ask({"op": "clock", "executor": reader["executor"]},
+                                                       "the clock reader")["ghz"]
 
-            cells: dict = {}
-            members = _members(entries, runfiles, pool, run, cells, copies=("a", "b") if gate else ("",))
-            before = read_clock()
-            if not clock.within(before, cfg):
-                raise Refused(f"CLOCK: the device reads {before} GHz before the session, off the lock at {cfg['ghz']} GHz")
-            samples, instruments = interleave(members, rounds=p["rounds"], reps=p["reps"], warmup=p["warmup"], seed=seed,
-                                              portable=portable)
-            after = read_clock()
+        cells: dict = {}
+        members = _members(entries, runfiles, pool, run, cells, copies=("a", "b") if gate else ("",))
+        before = read_clock()
+        if not clock.within(before, cfg):
+            raise Refused(f"CLOCK: the device reads {before} GHz before the session, off the lock at {cfg['ghz']} GHz")
+        samples, instruments = interleave(members, rounds=p["rounds"], reps=p["reps"], warmup=p["warmup"], seed=seed,
+                                          portable=portable)
+        after = read_clock()
     finally:
         pool.close()
     records = [m.record for m in members]
     session = {"session": p["session"], "run": run, "claim": p["claim"], "instrument": instruments[0] if instruments else None,
                "rounds": p["rounds"], "reps": p["reps"], "warmup": p["warmup"], "seed": seed,
-               "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None, "before": before, "after": after},
+               "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None,
+                         "mhz": cfg["mhz"] if cfg else None, "before": before, "after": after},
                "machine": facts, "bundles": bundles, "members": records, "samples": samples}
     if gate:
         session["null"] = null_gate(entries, records, samples, p["rounds"], p["reps"])
@@ -344,7 +312,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     if not clock.within(after, cfg):
         raise Refused(f"CLOCK: the device reads {after} GHz after the session, off the lock at {cfg['ghz']} GHz")
     semantics = {"session": p["session"], "claim": p["claim"], "rounds": p["rounds"], "reps": p["reps"],
-                 "warmup": p["warmup"], "clock": "locked" if cfg is not None else UNLOCKED, "machine": facts,
+                 "warmup": p["warmup"], "clock": LOCKED if cfg is not None else UNLOCKED,
+                 "clock_mhz": cfg["mhz"] if cfg else None, "machine": facts,
                  "entries": [_described(e, bundles, cells) for e in entries],
                  "clock_reader": _described(reader, bundles, cells) if reader else None}
     if gate:
@@ -353,9 +322,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     return session, semantics, provenance
 
 
-def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices,
-           held: bool = False) -> tuple[dict, dict, dict]:
-    """THE MEMORY PASS: each entry on each cell alone, under the GPU lock and the quiet lock -- the caching
+def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
+    """THE MEMORY PASS: each entry on each cell alone (its worker holding what its needs name) -- the caching
     allocator's peak over its `calls` (each after its reset), what stayed allocated, and the bytes it holds outside the
     allocator. A member that cannot set up is that row's failure; none that ran fails the pass."""
     p = manifest
@@ -363,19 +331,18 @@ def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devi
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in entries}
     portable, pool, cells, rows = _portable(runfiles), Pool(), {}, []
     try:
-        with machine_locks(f"memory pass {p['session']}", held):
-            facts = {"devices": read_devices()}
-            for entry in entries:
-                worker = _worker(pool, runfiles, entry)
-                for cell_path in entry["cells"]:
-                    cell = cells.setdefault(cell_path, _read(runfiles, cell_path))
-                    reply = worker.ask({"op": "memory", "executor": entry["executor"], "params": entry["params"],
-                                        "cell": {k: cell[k] for k in ("name", "data", "params")}, "calls": p["calls"]},
-                                       f"{entry['owner']} on {cell['name']}")
-                    row = {"owner": entry["owner"], "cell": cell["name"], "executor": entry["executor"]}
-                    row.update({"status": "failed", "error": portable(reply["failed"])} if "failed" in reply
-                               else {"status": "ok", **reply["memory"]})
-                    rows.append(row)
+        facts = {"devices": read_devices()}
+        for entry in entries:
+            worker = _worker(pool, runfiles, entry)
+            for cell_path in entry["cells"]:
+                cell = cells.setdefault(cell_path, _read(runfiles, cell_path))
+                reply = worker.ask({"op": "memory", "executor": entry["executor"], "params": entry["params"],
+                                    "cell": {k: cell[k] for k in ("name", "data", "params")}, "calls": p["calls"]},
+                                   f"{entry['owner']} on {cell['name']}")
+                row = {"owner": entry["owner"], "cell": cell["name"], "executor": entry["executor"]}
+                row.update({"status": "failed", "error": portable(reply["failed"])} if "failed" in reply
+                           else {"status": "ok", **reply["memory"]})
+                rows.append(row)
     finally:
         pool.close()
     out = {"session": p["session"], "run": run, "calls": p["calls"], "machine": facts, "bundles": bundles, "rows": rows}
@@ -391,30 +358,18 @@ def memory(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devi
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m fsla_devtools.timing.session")
-    ap.add_argument("--runfiles", help="the run target's runfiles directory")
-    ap.add_argument("--manifest", help="the session's manifest, by its path in the runfiles")
-    ap.add_argument("--scratch", help="where the output is written (default: the dev config's host.scratch)")
-    ap.add_argument("--no-store", action="store_true", help="measure and keep the output, store nothing")
-    ap.add_argument("--store-root", help="the store's records directory (default: the store's own)")
-    ap.add_argument("--action", metavar="DIR", help="run as a device action (a session's `.store` target's build): "
-                    "measure where the platform holds the device, write the output and its sample directory into DIR, "
-                    "store nothing")
+    ap.add_argument("--runfiles", required=True, help="the session program's runfiles directory")
+    ap.add_argument("--manifest", required=True, help="the session's manifest, by its path in the runfiles")
+    ap.add_argument("--action", metavar="DIR", required=True, help="the device action's output: the output and its "
+                    "sample directory are written into DIR, which the target's store step stores")
     a = ap.parse_args(argv)
-    if not (a.runfiles and a.manifest):
-        ap.error("a session names its --runfiles and its --manifest")
     runfiles = Path(a.runfiles).absolute()
     manifest = _read(runfiles, a.manifest)
     run = run_id()
     name = "memory.json" if manifest.get("mode") == "memory" else "session.json"
-    if a.action and os.environ.get(HELD) != "platform":
-        print(f"SESSION REFUSED: {manifest['session']} as a device action runs only on a platform that holds the device "
-              "(an executor's); on this machine's own platform the build holds the quiet lock a session takes, so run "
-              "the session itself: `bazel run` of its target", file=sys.stderr)
-        return 2
-    scratch = Path(a.action) if a.action else Path(a.scratch) if a.scratch else \
-        Path(machine("host.scratch")) / "timing" / run
+    scratch = Path(a.action)
     try:
-        out, semantics, provenance = measure(manifest, runfiles, run=run, scratch=scratch, held=bool(a.action))
+        out, semantics, provenance = measure(manifest, runfiles, run=run, scratch=scratch)
     except RuntimeError as ex:  #: a refusal, or a worker lost (`pool.EntryWorker.ask`)
         kept = scratch / name
         print(f"SESSION FAILED: {ex}" + (f"\nits samples are kept in {kept} and stored by nothing" if kept.exists() else ""),
@@ -434,23 +389,17 @@ def main(argv: list[str]) -> int:
         for row in out.get("null", ()):
             print(f"null gate {row['owner']} on {row['cell']}: " + ("no finding" if row["trusted"] is None else
                                                                    "trusted" if row["trusted"] else "A WORKER'S BIAS"))
-        print(f"{len(out['samples'])} samples, seed {out['seed']}, clock {semantics['clock']}"
+        mhz = out["clock"]["mhz"]
+        ran_at = f"locked at {mhz} MHz" if mhz else "the card's own"
+        print(f"{len(out['samples'])} samples, seed {out['seed']}, clock {ran_at}"
               f" ({out['clock']['before']} -> {out['clock']['after']} GHz)")
         summary = {"members": statuses, "samples": len(out["samples"]), **({"null": out["null"]} if "null" in out else {})}
-    if a.action:
-        from fsla_devtools.results.store_step import write_sample
+    from fsla_devtools.results.store_step import write_sample
 
-        #: the host it ran on is the platform's, never the machine that stores it
-        write_sample(scratch, label=manifest["label"], semantics=semantics, output=name, run=run, timing=True,
-                     provenance={"host": platform.node(), **provenance}, extra={"summary": summary})
-        print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's store step")
-        return 0
-    if a.no_store:
-        print(f"not stored: {scratch / name}")
-        return 0
-    sample = _store(manifest["label"], a.store_root, semantics, scratch / name, provenance, run, summary)
-    shutil.rmtree(scratch, ignore_errors=True)
-    print(f"stored: {manifest['label']} sample {sample['run']}")
+    #: the host it ran on is the platform's, never the machine that stores it
+    write_sample(scratch, label=manifest["label"], semantics=semantics, output=name, run=run, timing=True,
+                 provenance={"host": platform.node(), **provenance}, extra={"summary": summary})
+    print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's store step")
     return 0
 
 
@@ -458,5 +407,5 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["HELD", "Member", "Refused", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave",
-           "machine_locks", "measure", "memory", "null_gate", "run_id", "seed_of"]
+__all__ = ["LOCKED", "Member", "Refused", "UNLOCKED", "WARMUP_FLOOR", "check_shape", "devices", "interleave", "measure",
+           "memory", "null_gate", "run_id", "seed_of"]

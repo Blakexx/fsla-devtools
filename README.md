@@ -16,11 +16,11 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.record` | the record of a build output: the action of a `results_store` target that writes each output file as a sample directory, which its store step stores unless the store already holds it |
 | `fsla_devtools.process` | `subprocess.run` for a command that starts processes of its own: a timeout or an interrupt stops the whole tree |
 | `fsla_devtools.hermetic` | the hermetic check every workspace's gate runs (`hermetic_test`), [below](#the-hermetic-check) |
-| `fsla_devtools.graph.worker` | THE ONE WORKER: the one image (the pinned action environment and a thin layer: NativeLink, Bazel's linux-sandbox, the host agent's file, every action's entrypoint) and one long-lived hardened container a worker -- the desk's CPU worker and each card's, a box's, Modal's sandbox -- each action under linux-sandbox with its provider's `sandbox` features, [below](#the-one-worker) |
+| `fsla_devtools.graph.worker` | THE ONE WORKER: the one image (the pinned action environment and a thin layer: NativeLink, Bazel's linux-sandbox, the host agent's file, every action's entrypoint) and one long-lived hardened container a worker -- the desk's CPU worker and each card's, a box's, Modal's sandbox -- each action holding the locks its declared needs name, under linux-sandbox with its provider's `sandbox` features, [below](#the-one-worker) |
 | `fsla_devtools.graph.container` | the container-runtime interface (`host.container_runtime`): what starts a worker's container on the desk and on a box; Docker its one implementation, and nothing else names it |
 | `fsla_devtools.config` | the dev config reader: one directory of JSON files a section, every key declared; the machine's `host`, `clock` and `store` sections every repository shares |
 | `fsla_devtools.locks` | the machine's locks, each the host agent's: the GPU lock (one a card, exclusive or shared; a holder naming no card holds every card's), the quiet lock (builds shared, a measurement exclusive), the SM clock lock (a card's where nvidia-smi locks one card, else the machine's; counted by its holders) and the named file locks of the machine's own tools |
-| `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box, whose actions hold its quiet lock) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock -- the sandbox's one lock input, on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
+| `fsla_devtools.agent` | the host agent: one small process a machine (root on a desk through one sudoers rule, a system service on every box) offering a fixed list of operations over a unix socket -- every lock: the GPU lock, the quiet lock and the SM clock lock, which every action's worker takes as its action's needs name -- on every machine that builds (CI as its user); `bazel --agent`, [below](#the-host-agent) |
 | `fsla_devtools.graph` | the build graph's shared machinery: the front door every repository's Bazel runs through, the router it starts and the credential helper it names (`router`, `credentials`: [the router](#the-router)), the reach table every store chain of the router and of a box is derived from (`cache_reach`: [the reach table](#the-reach-table)), the router's placer of every step, CPU and GPU, among the desk, its cards, BuildBuddy and the boxes (`placement`: [placement](#placement)), the GPU box behind a provider (`boxes`, `box_modal`, `box_nebius`, `box_sandbox`, `gpu`: [GPU boxes](#gpu-boxes)), the provider's warm-up of its own store from the workspaces' pinned archives (`warmup`, and `warm_store` run on the provider: [the warm-up](#the-warm-up)), the machine's devices from the dev config (`devices`: the `host_gpu` identity, the machine check's row), the bundles as their own cached builds (`bundle`: built by the front door, read by the `bundle` tag), the test tiers' sharding plugin, the unittest runner that fails a suite that ran no test (`suite`), the nightly reproducibility check (`repro`: two clean builds' executed outputs compared by path and digest) |
 | `fsla_devtools.pinned` | the pinned releases a machine installs outside the graph (`host.tools_dir`, each by its pin's digest: the router's NativeLink among them), and the bootstrap: `python3 bazel/bazel --bootstrap`, the machine's one step before `bazel` exists, installs the pinned bazelisk and links `bazel` to it (`host.bazel`); a repository's own setup installs its developer tools through it ([below](#the-bootstrap)) |
 | `fsla_devtools.disk` | the machine's disk, held by the front door: the cap on live worktrees and their removal with their output bases (`bazel --worktree`), the free-space floor under every build, the trim of the repository cache's unused downloads, the cap of its extracted repositories |
@@ -120,62 +120,49 @@ refused), the digest of every file the bundle holds, and its environment. A `tim
 up, call, reset, one stopwatch) in a bundle, on cells named as targets (`cell`, which the environment extension's
 `cells` tag declares one of for every central cell: its description, never its tensors; the same tag writes
 `cells.bzl`, every cell's fields, so a macro selects cells by their facts). `kind = "clock"` is the in-kernel clock read
-that proves a session's lock. An `interleaved_timing` names entries, a clock reader, `rounds`, `reps`, `warmup`, its
-`workspace` (the session is stored at its own label, `@<workspace>//<package>:<name>`) and a `claim`, and `bazel run`
-starts the SESSION PROGRAM (`python -m fsla_devtools.timing.session`, on the environment, `venv`) on its
-manifest:
+that proves a session's lock. A SESSION is always a [device action](#device-actions) (Blake, 2026-11-29: no session runs
+by hand): `device_session(name, entries, needs, venv)` names entries, a clock reader (`clock`), `rounds`, `reps`,
+`warmup` and a `claim`, its `needs` (the measurements' rule: a timing session, its null gate and a memory pass
+`[arch, "gpu_exclusive"]`, an ncu count `gpu_counters` beside them, a clock-locked session `gpu_clock_lock`, at the
+card's default level or the one `clock_mhz` states), and is stored at its own label (`@<workspace>//<package>:<name>`)
+by the [store step](#the-store-step):
 
 ```bash
-bazel run //measure:session_entmax                     # measure, store one sample at @fsla//measure:session_entmax
-bazel run //measure:session_entmax -- --no-store       # measure, keep session.json in the scratch, store nothing
-bazel run //measure:session_entmax -- --store-root DIR --scratch DIR
+bazel build //measure:session_entmax    # measure on the platform the needs route it to (cached for its inputs), then
+                                        # store its sample at @fsla//measure:session_entmax, once
 ```
 
-A session run so, on this machine's own platform, is THE ONE WRITER OF THE STORE OUTSIDE THE [STORE STEP](#the-store-step):
-it takes the quiet lock exclusive, which every build holds shared, so here it cannot be an action and stores from its
-run; a [device session](#device-sessions) is measured by an action and stored by the store step.
+Its action runs the SESSION PROGRAM (`python -m fsla_devtools.timing.session --action DIR`, on the environment,
+`venv`) on its manifest. THE PROGRAM TAKES NO LOCK: its worker's entrypoint holds what the session's needs name for the
+whole action ([the one worker](#the-one-worker)) -- the card to itself under `gpu_exclusive`, the machine quiet under
+`host_quiet`, the clock locked under `gpu_clock_lock` -- and the program RECORDS THE CLOCK IT RAN AT: the level its
+worker locked (`fsla_devtools.locks.clock.locked`), or none, the card's own clocks (Blake, 2026-11-27: real-world
+performance is measured at the card's own clocks, a locked clock kept for isolation work), with its clock reader's
+readings before and after; a locked session names a clock reader, which proves the lock, and a session claiming
+`locked` is refused where its worker locked none. It starts one entry worker per bundle, on the bundle's interpreter
+with the bundle's runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each
+worker reporting the digest of the code it draws cells with and the file each module the entry `binds` was loaded from
+-- a foreign draw or a module loaded from outside the bundle is that member's failure; refuses two stopwatches; proves
+the clock where it is locked; warms each member past `WARMUP_FLOOR` calls and times rounds x reps in a fresh order each
+rep, seeded from the run's identity (the seed is stored); reads the clock again. A session in which no member set up
+fails, naming the first refusal. It writes its output and its SAMPLE DIRECTORY's `sample.json` into DIR, the action's
+output: the semantics are what ran (each entry's executor, parameters, cells, bundle digest and environment, the timing
+parameters, the clock it ran at, the machine's devices), the provenance each bundle's stamp and the host it ran on; the
+target's store step stores that sample, and a second build stores nothing (the store holds its run). The target is
+`manual` and is compatible only where the machine serves its needs and mounts a store. A second form of an entry (one
+call captured once and replayed) is another executor over the same bundle and cells, declared as its own target, so its
+label is never its eager twin's.
 
-The program takes the GPU lock exclusive, then the quiet lock exclusive (no build beside it), then the machine's clock lock (the
-host agent's, at the card's default level), and lowers no
-priority; refuses a host whose agent offers no clock lock unless the claim is `unlocked`, and a locked host's
-session without a clock reader; starts one entry worker per bundle, on the bundle's interpreter with the bundle's
-runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each worker reporting the
-digest of the code it draws cells with and the file each module the entry `binds` was loaded from -- a foreign draw or
-a module loaded from outside the bundle is that member's failure; refuses two stopwatches; proves the clock; warms each
-member past `WARMUP_FLOOR` calls and times rounds x reps in a fresh order each rep, seeded from the run's identity (the
-seed is stored); reads the clock again. A session in which no member set up fails, naming the first refusal. It stores
-ONE sample: the semantics are what ran (each entry's executor, parameters, cells, bundle digest and environment, the
-timing parameters, whether the clock was locked, the machine's devices), the provenance each bundle's stamp. A failed
-session stores nothing and keeps its samples in the scratch directory, named. A second form of an entry (one call
-captured once and replayed) is another executor over the same bundle and cells, declared as its own target, so its label
-is never its eager twin's.
-
-THE NULL GATE is `interleaved_timing(null_gate = True)`: the same session with every member set up twice, each copy in
+THE NULL GATE is `device_session(null_gate = True)`: the same session with every member set up twice, each copy in
 a worker of its own (`<owner>#a`, `<owner>#b`), stored at its own label with one row an entry on a cell -- the per-rep
 ratios of the copies, a over b, and `trusted` where their interquartile range holds one. A comparison across workers
 is read beside it: the verdict (`fsla_devtools.results.verdict`) reports each unit's gate, and does not judge a unit
-whose gate found a worker's bias. THE MEMORY PASS is `measure_memory(entries, calls)`: each member alone under the GPU
-lock and the quiet lock, the caching allocator's peak over its calls (each after its reset), what stayed allocated
-and what it holds outside the allocator, stored at its own label.
+whose gate found a worker's bias. THE MEMORY PASS is `device_session(memory = True, calls = N)`: each member alone, the
+caching allocator's peak over its calls (each after its reset), what stayed allocated and what it holds outside the
+allocator, stored at its own label.
 
-<a id="device-sessions"></a>A DEVICE SESSION is `device_session(name, session, needs, venv)`: a session (any of the
-three) run as a [device action](#device-actions) on the first platform its `needs` route it to -- the measurements'
-needs (Blake, 2026-11-29): a timing session, its null gate and a memory pass `[arch, "gpu_exclusive"]`, an ncu count
-`gpu_counters` beside them, a clock-locked step `gpu_clock_lock` -- and stored by the [store step](#the-store-step):
-
-```bash
-bazel build //measure:session_entmax.store    # measure on the platform the needs route it to (cached for its inputs),
-                                              # then store its sample at @fsla//measure:session_entmax, once
-```
-
-The action runs the session program with `--action DIR`: only where the platform holds the device for it (an
-executor's, whose resources admit it alone where it is exclusive: the program takes none of this machine's locks, since
-a box running one action has no build beside it); on this machine's own platform it is refused, since the build holds
-the quiet lock shared that a session takes exclusive, and the session runs as itself (`bazel run //measure:session_entmax`).
-It writes its output and its SAMPLE DIRECTORY's `sample.json` (the label, semantics, provenance -- the host it ran on
-among it -- and run, a timing) into DIR, an ordinary output; the target's store step stores that sample, and a second
-build stores nothing (the store holds its run). The target is `manual` and is compatible only where the machine serves
-its needs and mounts a store.
+<a id="device-sessions"></a>(The device session is the one form: the `bazel run` session forms are gone, and no
+allowlist's `runs` names a session's program -- [bazel run](#bazel-run).)
 
 ## <a id="bundles"></a>Bundles: another commit in the same session
 
@@ -193,7 +180,7 @@ environment.bundle(name = "candidate", worktree_env = "FSLA_CANDIDATE", environm
 ```sh
 bazel --bundle candidate PATH      # build the candidate's bundle from the checkout at PATH, and point this checkout at it
 bazel --bundle reference           # build the reference commit's
-bazel run //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the candidate's bundle first, then runs
+bazel build //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the candidate's bundle first, then measures
 ```
 
 **The build** (the front door's `--bundle NAME [PATH]`). A commit is checked out once under the cache
@@ -308,8 +295,8 @@ starts `fsla_devtools.diff.side` for each side on the side's bundle's interprete
 produced. Over host sides it is an action, cached on both bundles and the comparing environment, its sides at
 `threads` torch threads; over a side on the device it is a DEVICE ACTION (`diff_verdict(needs = ["sm_90a"], timeout_s
 = ...)`, [GPU routing](#gpu-routing)): routed by its needs to a platform that holds the device, its verdict a build
-output keyed on that platform and recording the devices it ran on, refused by name where no platform serves its needs,
-and refused where the platform is this machine's own (whose build holds the quiet lock a device comparison takes).
+output keyed on that platform and recording the devices it ran on, its worker holding what its needs name, refused by
+name where no platform serves its needs.
 `diff_test` is its gate: a claim not held fails it, or, with
 `on_difference = "record"`, is printed and passes; `results_store` records the verdict.
 
@@ -398,9 +385,9 @@ repository's own index is a build output (`results_index`, `bazel/defs.bzl`), ne
 |---|---|---|
 | `timing_members` | every session's samples (an output with `members` and `samples`, at its session's label) | member of a stored session: the run, the session, its entry (`owner`, a label; a registration in an older sample), the label and arm read from it, the cell, the LEVEL it prices (`kernel`, `op`, `layer`), whether it ran and why not, device, torch, the owner's commit and diff, the session's rounds, reps and clock reads |
 | `timing_samples` | `timing_members` | timed call, in the order taken: its member's label, arm and cell, its round, rep and position in the rep's random order, and its milliseconds |
-| `memory_rows` | every memory pass (`measure_memory`, at its label) | timing entry alone on a central cell: peak allocated and reserved bytes, what was allocated before the build and after the calls, bytes held outside the caching allocator and the totals with them, label, arm, commit |
+| `memory_rows` | every memory pass (`device_session(memory = True)`, at its label) | timing entry alone on a central cell: peak allocated and reserved bytes, what was allocated before the build and after the calls, bytes held outside the caching allocator and the totals with them, label, arm, commit |
 | `diff_cells` | every diff's samples (an output with `cells`, at its target's label) | cell and quantity of a stored diff: the claim and whether it `held`, the cell's status (`ok`, `unusable`, `refused`) and why, and the quantity's verdict with why it differs and its worst slot |
-| `null_gates` | every null gate (`interleaved_timing(null_gate = True)`, at its label) | entry on a cell of a null gate: the run, its owner, label and arm, whether its two workers agree, the ratio's median and quartiles, its commit |
+| `null_gates` | every null gate (`device_session(null_gate = True)`, at its label) | entry on a cell of a null gate: the run, its owner, label and arm, whether its two workers agree, the ratio's median and quartiles, its commit |
 | `cells` | rented-box and local grids | stored grid cell: bench, config, cell, image or local checkouts, row |
 
 ```bash
@@ -477,54 +464,50 @@ host agent) and `store` (`root`, the data repository's checkout the results stor
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
 `read(schema, owns_directory=True)`, which also refuses a file no section declares.
 
-The locks read only those sections, and the GPU, quiet and clock locks are the host agent's, so one host and its
-containers share one of each:
+THE WORKER ENFORCES EACH ACTION'S DECLARED NEEDS, IN ONE PLACE (Blake, 2026-11-29): the GPU, quiet and clock locks
+are the host agent's, one of each a machine, and NO ACTION TAKES ONE -- not a timing session, a lab row, the sanitizer
+or a test tier. Before an action runs, its worker's entrypoint reads the needs in the action's own exec properties
+and takes exactly those locks of its own machine's agent for the whole action ([the one worker](#the-one-worker)):
 
-```python
-from fsla_devtools.locks.gpu import gpu_lock, visible_card
-from fsla_devtools.locks import host
+| need (exec property) | the lock the worker takes |
+|---|---|
+| every action | the quiet lock, shared |
+| `host_quiet` | the quiet lock, exclusive: no other action of ours beside it on its machine |
+| a GPU platform's step (`gpu_arch`) | its card's GPU lock, shared by up to `host.gpu_shared_slots` |
+| `gpu_exclusive` (or every slot) | its card's GPU lock, exclusive |
+| `gpu_clock_lock` [, `gpu_clock_mhz`] | the card's SM clock, at its default level (`clock.levels`) or the stated one |
 
-with gpu_lock(card=visible_card()):   # a measurement: its card to itself (mode="shared" for a correctness run)
-    with host.quiet(exclusive=True):  # ...and the host: it waits for every build phase, and none starts beside it
-        ...
-with host.quiet(label="tidy"):        # a CPU-heavy tool, as a build: never beside a measurement
-    ...
-```
+LOCKS ARE PER MACHINE, OFFERED PER PROVIDER (Blake, 2026-11-29): each provider's platforms grant only the locks its
+machines offer -- the desk's cards and a Nebius box the GPU lock, the quiet lock and the clock lock where their agent
+can lock the clock; a Modal sandbox the GPU and quiet locks, no clock; BuildBuddy none -- and the router places a step
+only where its needs are offered ([placement](#placement): the one capability match, `fsla_devtools.needs.unmet`). So
+nothing locks a machine an action does not run on: the front door takes no lock of its own for a build. A lock another
+holds WAITS, the wait naming its holder (the worker and the action, as `hold --holder` names them); a need the worker's
+machine can never grant (a GPU on a CPU worker, a clock lock its agent does not offer, a card it does not have) is
+REFUSED at once with its reason (exit `fsla_devtools.agent.server.REFUSED`), and the router's placer logs it as a
+ROUTING BUG (the action, the executor, the need it lacks) -- the router the first layer, the worker the second, so a
+routing mistake is a refused action, never a quietly wrong result. The clock it ran at is what an action records
+(`FSLA_GPU_CLOCK_MHZ`, `fsla_devtools.locks.clock.locked`; none, the card's own clocks), proved by its own reading
+(`within`). No GPU program runs by hand: what computes a result is an action ([bazel run](#bazel-run)).
 
-Every lock is a request to the host agent ([below](#the-host-agent); Blake, 2026-11-29: one agent serves every lock),
-held by the holder's own connection, so a holder that dies releases it with its connection. The GPU lock is ONE A CARD,
-keyed by the card's uuid (nvidia-smi's `GPU-...`; T138, the agent's protocol 2): exclusive for a measurement, shared by
-up to `host.gpu_shared_slots` correctness runs on the card, a pending exclusive request holding back new shared ones on
-its card alone, so a step on one card of a desk waits on no other card's. A holder names its card (`gpu_lock(card=)`,
-`python -m fsla_devtools.locks.gpu --card <uuid>`, `fsla-host-agent hold --gpu MODE --card <uuid>`): a desk card's
-step names its own, a timing session the one card its process sees (`visible_card()`: CUDA_VISIBLE_DEVICES naming one
-uuid). A holder naming no card -- an older client, an fsla tool, a process that sees every card -- holds every card's lock
-at once, the whole machine's, as before: it waits for each card's holders and holds back what comes after it on each;
-a card the agent does not know is refused, naming the ones it does.
-
-The quiet lock counts nothing: held shared by every other step -- every build phase (the front door), a CPU tier's
-shard, a shared GPU holder (a device test, the sanitizer: after the GPU, on the same connection), the CLI's command --
-any number at once, exclusive by the quiet step, a measurement, after the GPU, an exclusive request holding back new
-shared holders while it waits (Blake, 2026-11-29: the quiet step exclusive, every other step shared). The order is the
-GPU, then the quiet lock, for every holder of both. A sandboxed CPU tier takes it through the agent's directory, the
-sandbox's one lock input; a test on an executor (Bazel's test environment and no agent's directory: the executor shares
-its host with no measurement here) holds nothing. How much CPU and memory the builds take is the build's limit
+Every lock is a request to the host agent ([below](#the-host-agent)), held by the holder's own connection, so a holder
+that dies releases it with its connection. The GPU lock is ONE A CARD, keyed by the card's uuid (nvidia-smi's `GPU-...`;
+T138, the agent's protocol 2): exclusive for a measurement, shared by correctness runs on the card, a pending exclusive
+request holding back new shared ones on its card alone, so a step on one card of a desk waits on no other card's. A
+desk card's worker names its card; a box's names the machine's one card as its agent knows it (`hold --card machine`:
+a Modal sandbox's, a one-card box's), every card where it has several. A holder naming no card -- an older client --
+holds every card's lock at once, the whole machine's. The quiet lock counts nothing: shared by every action, any number
+at once, exclusive by a quiet host's, an exclusive request holding back new shared holders while it waits. The order is
+the GPU, the quiet lock, then the clock, for every holder. The clock lock is counted by its holders: the first locks, a
+second at the same level joins, one at another level waits for them, and the last one out resets it (`-rgc`) -- also
+when the last holder's connection closes holding it, so no step runs on a clock a dead one left locked; no host keeps
+its clock locked between actions. How much CPU and memory the builds take is the build's limit
 ([below](#the-builds-limit)). The named file locks are the agent's too: one exclusive holder of a name at a time, the
-machine's own tools' mutual exclusion over one shared file each (`file_lock(name)`: the router's and a box's state, the
-worktree census, a Bazel server's start), which starts the agent where none answers; no lock directory remains. `python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy
-command that is not a Bazel action as a build runs (the quiet lock shared, niced, inside the slice under "machine"), and
-`python -m fsla_devtools.locks.gpu [--shared] -- <command...>` one under the GPU lock (a binary with no `gpu_lock()` of
-its own: `cuda-gdb`, `ncu` by hand). A nested
-acquire in the same process or a child is a no-op, so an outer tool that locks can start an inner tool that locks. A
-shared GPU holder and the quiet lock's CLI command lower their own priority (`host.nice`); an exclusive holder, a
-measurement, never does. `with fsla_devtools.locks.clock.held(mhz=None, card=None) as cfg:` holds the clock lock of
-`card` (none: every card) through the host agent, at `mhz` or the card's default (`clock.levels`), and yields the level locked (`{"mhz", "ghz"}`), or None
-where the agent offers no clock lock (the host runs unlocked, which the caller states); the caller proves the lock with
-the device's own reading (`within`). Each step that needs a fixed clock takes it itself, on every platform, and no host
-keeps its clock locked between steps (Blake, 2026-11-29). The agent counts the holders: the first locks, a second at the
-same level joins, one at another level is refused while the clock is held, and the last one out resets it (`-rgc`) --
-also when the last holder's connection closes holding it, so no step runs on a clock a dead one left locked. A lock the
-host refuses fails the step naming why.
+machine's own tools' mutual exclusion over one shared file each (`fsla_devtools.locks.host.file_lock(name)`: the
+router's and a box's state, the worktree census, a Bazel server's start), which starts the agent where none answers.
+`python -m fsla_devtools.locks.host [--exclusive] -- <command...>` runs a CPU-heavy command that is not a Bazel action
+(a census compile, a clang-tidy translation unit) as an action runs: the quiet lock shared, niced, inside the slice
+under "machine".
 
 ## <a id="the-host-agent"></a>The host agent
 
@@ -540,14 +523,15 @@ and whose every GPU request is the whole machine's -- so an older client still w
 and an agent of protocol 1 is replaced like one lacking a lock (`agent.lacking`). The agent learns the machine's cards at
 its start from nvidia-smi (`--query-gpu=uuid,name`; a test's `--uuid`, never under sudo); one that knows none (no
 driver: CI) has the machine's one GPU lock, and a request naming a card is refused there. A new privileged operation is a new listed function, never a general shell, and
-nothing a config names is run. Its file is also a client, `fsla-host-agent hold [--gpu MODE [--card UUID]] --quiet shared|exclusive -- COMMAND`
-(never under sudo: it runs a command), by which a box's action entrypoint, where no fsla_devtools is installed, holds the
-box's quiet lock for its step (the quiet lock alone: a box's worker holds its card for the step by the platform's
-resources), and a caller of the GPU lock without fsla_devtools holds a card's (or, naming none, every card's) first. That socket is the sandbox's one lock input: this machine's sandbox mounts the agent's
-directory at itself on every machine (`host:/var/tmp/fsla-agent` in `bazel/hermetic.json`; Bazel 9.3.1 mounts a pair
-writable, so it is the directory's owner that keeps a test from writing it: root's, 0755, under the sudoers rule), where
-a CPU tier's shard takes the quiet lock and a device test the GPU lock (with the quiet lock shared) and the clock lock, and a box's action container
-mounts it read-only; no lock directory is mounted.
+nothing a config names is run. Its file is also EVERY ACTION'S CLIENT, `fsla-host-agent hold [--gpu MODE [--card
+UUID|machine]] --quiet shared|exclusive [--clock default|MHZ] [--holder NAME] -- COMMAND` (never under sudo: it runs a
+command), the worker layer's `bin/fsla-host-agent`, by which every action's entrypoint, where no fsla_devtools is
+installed, holds the locks its action's needs name ([the machine's locks](#the-dev-config-and-the-machines-locks)): a
+lock another holds waits, the agent telling the waiter what it waits for and who holds it (a request's `holder`, its
+`report_wait`; a clock request's `wait`, where an older client's is refused); a need the agent can never grant is
+refused at once, exit `server.REFUSED`, a routing bug; the command sees the clock's level (`FSLA_GPU_CLOCK_MHZ`). That
+socket is an action's one lock input: the worker's container mounts the agent's directory, and its sandbox reaches it
+through the worker's door ([the one worker](#the-one-worker)); `status` names each lock's holders.
 
 **Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU, quiet and file locks and
 drops its clock hold; the last clock holder's end resets the clock at once. An agent that dies holding the clock leaves its mark
@@ -608,9 +592,20 @@ written against. It hands Bazel the machine's settings from the
 dev config (the shared caches and the bundle cache, build without the bytes and the remote executor,
 [below](#remote)), stamps the build with this checkout's `bazel/status.sh` (the one stamp script of every repository, `--workspace_status_command`) and overrides the repository's pin of this module with the
 checkout it runs from (an rc file of the workspace's own) -- the pinned commit's, or the dev config's
-`workspace.devtools`, so a change made there is the one the graph runs -- holds the quiet lock shared around each build
-phase and holds the build's limit ([below](#the-builds-limit)). Every action runs on the router's workers
+`workspace.devtools`, so a change made there is the one the graph runs -- takes no lock of the machine's for a command
+(every action's worker takes its own: [the machine's locks](#the-dev-config-and-the-machines-locks)) and holds the
+build's limit ([below](#the-builds-limit)). Every action runs on the router's workers
 ([the one worker](#the-one-worker)); there is no plain local sandbox and no shell layer.
+
+<a id="bazel-run"></a>**`bazel run` gets the opt-outs' treatment** (Blake, 2026-11-29): a program it starts escapes the
+worker, the sandbox and the router, so everything that computes a result is an action instead. An allowlist's `runs`
+names each target `bazel run` may start, by its label or its rule's kind, with why -- the module's default
+(`bazel/hermetic.json`: the doc references' commands) and the workspace's own (`//:dev_env` writes the checkout's venv
+and git config, a formatter edits the source tree, a page reads stored records) -- and the gate's hermetic check holds
+the list (`fsla_devtools.hermetic.runs`): an entry with no why, one naming no target (a run target is one of the check's
+`targets`, so its needs are read), and one whose target declares a need the terminal does not meet (its constraints of
+`@fsla_devtools//platforms` matched against the terminal's capabilities, none: `fsla_devtools.needs.unmet`, the
+router's own capability match) are refused. Refusing a run at the command is the machine scheduler's (T168).
 
 <a id="the-stub"></a>**The stub.** Every repository's `bazel/bazel` is a copy of this repository's (`bazel/bazel`,
 standard library only, since it runs before any environment exists). It reads the checkout's pin -- its `MODULE.bazel`'s
@@ -735,8 +730,8 @@ variable (`{"@fsla_data//:records": "FSLA_DATA"}`, the pinned data). **The resul
 index as a build output (`results_index`), a data repository's.
 
 **The measurement rules** (`bazel/defs.bzl`): a cell's description (`cell`), a bundle (`timing_bundle`), a timing
-entry in it (`timing_entry`), an interleaved session over entries or its null gate that `bazel run` measures and stores
-(`interleaved_timing`) and a memory pass (`measure_memory`), [above](#timing); another workspace's entry
+entry in it (`timing_entry`), an interleaved session over entries, its null gate or a memory pass, a device action
+stored by its store step (`device_session`), [above](#timing); another workspace's entry
 (`exported_entry`, the `bundle` tag's), [above](#bundles); a diff side, verdict and gate (`diff_side`, `diff_verdict`,
 `diff_test`), [above](#the-diff); an instrument (`instrument`) and a build output's record that `bazel build` stores
 (`results_store`), [above](#instruments); the store step over any targets' sample directories (`store_samples`, and
@@ -953,7 +948,7 @@ under `host.tools_dir` by
 |---|---|
 | `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
 | `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (the default's) the desk runs steps on [its workers](#the-desk-executor) -- `slots` (the CPU worker's actions at once, by default half the cores), `work_gb` (each worker's own disk, 10), `sandbox` (the features every action of the desk's runs under, by default `["filesystem", "network"]`: [the one worker](#the-one-worker)), `cpus` and `memory_gb` (the CPU worker's container's limit: its slots and half the memory by default), `gpu_cpus` and `gpu_memory_gb` (each card's: 4 and 16) -- and each card of `host.devices` is a provider of its own, [the desk's cards](#the-desk-s-cards) |
-| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}` -- each provider's settings may name its `sandbox` features (`router.PROVIDER_SANDBOX`: Nebius `["filesystem", "network"]`, Modal `["filesystem"]`) -- which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
+| `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}` -- each provider's settings may name its `sandbox` features (`router.PROVIDER_SANDBOX`: Nebius `["filesystem", "network"]`, Modal `[]`) -- which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 | `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
 | `devtools` | the fsla-devtools commit (40 hex digits) whose code runs the router: [the router's owner](#the-routers-owner) |
@@ -1093,7 +1088,7 @@ architecture and its grants but `gpu_exclusive` and what needs it, `sm_86`; and 
 `sm_86_gpu_clock_lock_gpu_exclusive`), so a machine whose cards are the router's keeps a platform for every device test.
 `local` then holds no device ([GPU routing](#gpu-routing)); a desk that runs no step keeps its device there. The GPU
 lock is one a card (T138), so on a machine of several cards an exclusive step on one card holds back no other card's
-steps; a holder naming no card (a measurement by hand, an fsla tool) waits for every card's.
+steps; a holder naming no card (an older client) waits for every card's.
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
@@ -1152,15 +1147,19 @@ machine, one a port it dials (the router's worker API and CAS, a box's tunnels) 
 carried by `fsla-worker run` in the container and `fsla-worker host` beside it -- its own resource limit, the seccomp
 profile that lets linux-sandbox make its namespaces (`fsla_devtools.graph.box_sandbox`, no capability added), and the
 image's own user. EVERY ACTION (`worker.ACTION`) gets a fresh HOME and TMPDIR inside its own directory, runs in a process
-group of its own, killed whole at its end, under its step's timeout and a box's end, holding the host agent's quiet lock
-and, on a GPU worker, its card's GPU lock (`FSLA_GPU_LOCK_HELD=step`: a tool's own lock inside it opens nothing) -- on
-the desk, a box and Modal alike, the agent's directory mounted at its own path -- inside linux-sandbox with EXACTLY THE
+group of its own, killed whole at its end, under its step's timeout and a box's end, holding EVERY LOCK ITS DECLARED
+NEEDS NAME ([the machine's locks](#the-dev-config-and-the-machines-locks): the quiet lock, shared or under `host_quiet`
+exclusive; on a GPU worker its card's GPU lock; the clock lock under `gpu_clock_lock`; a need it can never grant refused
+at once, a routing bug) -- on the desk, a box and Modal alike, the agent's directory mounted at its own path -- inside
+linux-sandbox with EXACTLY THE
 FEATURES ITS PROVIDER'S ENTRY NAMES (amendment 6, `sandbox`): `filesystem`, linux-sandbox's mount namespace (the
 action's directory, which holds its declared inputs, the image's `/bin`, `/usr`, `/lib`, `/lib64` and user database,
 the agent's directory, a GPU worker's device nodes; nothing else of the container), and `network`, its own network
-namespace; `[]`, the hardened container alone. The desk and a box run both; Modal `["filesystem"]` (T52's check: in
-Modal's gVisor linux-sandbox runs, but its own network namespace mounts a sysfs gVisor refuses, and the sandbox's own
-network is cut but for its loopback and the tunnels). Measured on the desk (2026-11-29, WSL, Docker Desktop): an action
+namespace; `[]`, the hardened container alone. The desk and a box run both; Modal `[]` -- under its gVisor runtime
+neither holds (T166's live proof, 2026-11-29: an action wrote `/usr`, linux-sandbox's read-only binds not holding and the
+sandbox's root not read-only; T52's check: its own network namespace mounts a sysfs gVisor refuses), so its actions run
+in the hardened sandbox alone, its firewall holding it to the router and BuildBuddy. A provider's entry names only the
+features its actions hold (`sandbox_holds`; an entry naming another is refused): a declared feature is a guarantee. Measured on the desk (2026-11-29, WSL, Docker Desktop): an action
 under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0.7 s for a container an action.
 
 ## <a id="gpu-routing"></a>GPU routing: execution platforms
@@ -1215,8 +1214,8 @@ actions run in the sandbox alone and never on the executor: its strategies are `
 (`--allowed_strategies_by_exec_platform=@@+local_repository+host_platforms//:local=linux-sandbox`; Bazel 9.3.1 takes the
 injected repository's canonical name only, and ignores `@host_platforms//:local` silently), so a sandbox Bazel cannot
 make fails the test loudly instead of falling back to `local`, as the workspace's `linux-sandbox,local` would. On an
-executor's platform the device is held by the platform's resources: the test starts with the GPU lock held
-(`FSLA_GPU_LOCK_HELD=platform`, the executor backend's environment) and reads the dev config's defaults.
+executor's platform the test is a worker's action, its worker holding what its needs name, and reads the dev config's
+defaults.
 
 **A device test's JIT compiles with the graph's tools.** Triton compiles its driver's C when a kernel first runs, with the
 compiler it finds, against the interpreter's `Python.h` and the driver's libcuda; the sandbox has none of the three where
@@ -1325,13 +1324,13 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 3. **nothing left**: the router refuses the step at dispatch, naming each executor's reason, and Bazel reports it.
 
 **A quiet host** (Blake, 2026-11-29: a declared need, result-changing, in the cache key): `host_quiet` is a need and a
-platform's grant ([GPU routing](#gpu-routing): its exec property `host_quiet=granted`, so its pass's key), granted by a
-rented box's platform and never this machine's (every build here holds the quiet lock shared, so a quiet step here is no
-action: [the host agent](#the-host-agent)). The router models it: a quiet step asks every slot of its executor, so its
-wait is the executor's drain, and while it runs the executor counts as full and other steps go elsewhere; the host
-agent's quiet lock is the machine's own guarantee -- on every box its agent runs, and each action's entrypoint holds the
-quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), exclusive for a step whose platform grants `host_quiet`
-(`FSLA_HOST_QUIET`, the worker's environment from the property) and shared for every other.
+platform's grant ([GPU routing](#gpu-routing): its exec property `host_quiet=granted`, so its pass's key), granted by
+the platforms of every machine whose host agent offers its quiet lock -- a rented box's, the desk's cards' -- and never
+BuildBuddy's. The router models it: a quiet step asks every slot of its executor -- on a desk card, the whole desk's
+(its CPU worker's and every card's steps) -- so its wait is the machine's drain, and while it runs the executor counts
+as full and other steps go elsewhere; the host agent's quiet lock is the machine's own guarantee: each action's
+entrypoint holds the quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), exclusive for a step that needs
+`host_quiet` (`FSLA_HOST_QUIET`, the worker's environment from the property) and shared for every other.
 
 **The settings follow the machine config**: the placer looks at `host.json` at most every half second and, where it
 changed, reads it again (`Placer.reload`: whole first, a config it refuses leaving the one in use) -- a provider's

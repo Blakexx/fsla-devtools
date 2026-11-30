@@ -41,6 +41,8 @@ What a provider may add (fsla_devtools.graph.gpu reads each where it is present)
   (`WORKER`, systemd's, by default);
 - `volume`: a path on the box whose filesystem outlives the box, the worker's CAS tier between its disk and the router;
 - `withholds`: the grants its boxes cannot offer (Modal's: `gpu_clock_lock`), refused on a platform it serves;
+- `sandbox_holds`: the sandbox features its actions can hold (every one by default; Modal's none), an entry naming
+  another refused;
 - `ends_idle`: the box ends itself after the idle hold (Modal's sandbox), else this machine's minder stops it
   (fsla_devtools.graph.gpu.mind).
 
@@ -258,16 +260,14 @@ ACTION_MARKS = f"""(mkdir -p {MARKS}; touch {MARKS}/last-action
 #: `FSLA_STEP_TIMEOUT_S` (`STEP_ENV`): the step runs under `timeout`, and one that ran past it is reported to the worker
 #: as a timeout through its side channel (`FSLA_SIDE_CHANNEL`), so it is the step's result (DeadlineExceeded), never a
 #: fault placed again. The worker's own most is the box's lifetime (fsla_devtools.graph.gpu.worker_config)
-STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file",
-            "FSLA_HOST_QUIET": {"property": "host_quiet"}}
-#: A BOX'S QUIET LOCK (Blake, 2026-11-29: a quiet host is a declared need the host agent's quiet lock guarantees on the
-#: machine, the quiet step exclusive and every other step shared): an action's entrypoint runs its step under the box's
-#: host agent's quiet lock (`fsla-host-agent hold`, fsla_devtools.agent.server), exclusive where its platform grants
-#: `host_quiet` (`FSLA_HOST_QUIET`, `STEP_ENV`), shared else; bash, `@AGENT@` the agent's installed path
+STEP_ENV = {"FSLA_STEP_TIMEOUT_S": {"property": "action_timeout_s"}, "FSLA_SIDE_CHANNEL": "side_channel_file"}
+#: THE QUIET LOCK'S MODE (Blake, 2026-11-29: a quiet host is a declared need the host agent's quiet lock guarantees on
+#: the machine, the quiet step exclusive and every other step shared): every action's entrypoint holds its machine's
+#: quiet lock (fsla_devtools.graph.worker), exclusive where the action needs `host_quiet` (`FSLA_HOST_QUIET`,
+#: fsla_devtools.graph.worker.NEEDS_ENV), shared else; bash
 QUIET_HOLD = """quiet_mode=shared
 if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi
 """
-QUIET_LOCK = '@AGENT@ hold --quiet "$quiet_mode" -- '
 
 STEP_TIMEOUT = """step_timeout=()
 if [ -z "${FSLA_STEP_TIMEOUT_S:-}" ] && [[ "${1:-}" == */@XML@ ]]; then FSLA_STEP_TIMEOUT_S=@XML_SECS@; fi
@@ -405,6 +405,14 @@ def schemas() -> dict[str, dict[str, Setting]]:
     """Each provider kind's settings, with every provider's idle hold's (`HOLD_SETTINGS`)."""
     return {kind: settings | HOLD_SETTINGS | BOOK_SETTINGS | PLACEMENT_SETTINGS
             for kind, (settings, _) in _modules().items()}
+
+
+def sandbox_holds(kind: str) -> tuple[str, ...]:
+    """The sandbox features (fsla_devtools.graph.worker.SANDBOX) a provider kind's actions can hold (its `sandbox_holds`,
+    every one by default): an entry naming another is refused, so a declared feature is a guarantee."""
+    from fsla_devtools.graph import worker
+
+    return tuple(getattr(_modules().get(kind, (None, None))[1], "sandbox_holds", worker.SANDBOX))
 
 
 def withheld(kind: str) -> tuple[str, ...]:

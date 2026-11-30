@@ -5,12 +5,10 @@ over a verdict (a failure, or a recorded outcome). `python -m unittest tests.tes
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import torch
 
@@ -115,15 +113,10 @@ class Verdict(unittest.TestCase):
         self.assertNotIn("file", json.dumps(out["cells"]))
         self.assertEqual(out["sides"]["left"]["bundle"], "left" * 8)
 
-    def test_a_verdict_over_a_side_on_the_device_is_refused_where_the_platform_does_not_hold_it(self):
-        with mock.patch.dict(os.environ, {"FSLA_GPU_LOCK_HELD": ""}), self.assertRaises(SystemExit) as refused:
-            self.run_verdict(self.side("a", "left", device=True), self.side("b", "right"))
-        self.assertIn("holds the device", str(refused.exception))
-
-    def test_a_held_device_verdict_takes_no_lock_and_records_the_devices_it_ran_on(self):
+    def test_a_device_verdict_takes_no_lock_and_records_the_devices_it_ran_on(self):
+        """Its worker holds what its needs name; the verdict takes no lock of its own."""
         named = [{"name": "NVIDIA H100", "compute_cap": "9.0"}]
-        with mock.patch.dict(os.environ, {"FSLA_GPU_LOCK_HELD": "platform"}):
-            out = self.run_verdict(self.side("a", "left", device=True), self.side("b", "right"), read_devices=lambda: named)
+        out = self.run_verdict(self.side("a", "left", device=True), self.side("b", "right"), read_devices=lambda: named)
         self.assertTrue(out["held"])
         self.assertEqual(out["devices"], named)
         self.assertNotIn("devices", self.run_verdict(self.side("a", "left"), self.side("b", "right")))

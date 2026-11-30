@@ -1,18 +1,18 @@
 """THE MEASUREMENT RULES ON THEIR OWN TARGETS (bazel/private/build/, through bazel/defs.bzl), so this workspace's gate builds each one: a bundle of
 the stub sides and entries (tests/fake_sides.py, tests/fake_entries.py), two diff sides over central cells, the verdict
 between them -- an action, its tool producing each side on the bundle's interpreter and comparing them -- and its gate,
-which must see the planted difference; a timing entry, a session, its null gate and a memory pass, built (their run
-needs the device and the machine's locks); a CPU instrument and its record, which a build naming it stores."""
+which must see the planted difference; a timing entry, a session, its null gate and a memory pass, each a device
+session (`device_session`) whose program is built (its action needs the device: a build naming it measures); a CPU
+instrument and its record, which a build naming it stores."""
 
 load("@devtools_env//:flags.bzl", "VENV")
 load(
     "//bazel:defs.bzl",
     "diff_side",
     "diff_test",
+    "device_session",
     "diff_verdict",
     "instrument",
-    "interleaved_timing",
-    "measure_memory",
     "results_store",
     "timing_bundle",
     "timing_entry",
@@ -110,30 +110,32 @@ timing_entry(
     kind = "clock",
 )
 
-interleaved_timing(
+#: THE DEVICE SESSIONS' NEEDS: a device to themselves
+NEEDS = ["gpu_device", "gpu_exclusive"]
+
+device_session(
     name = "session",
-    claim = "unlocked",
     clock = ":clock",
     entries = [":fixed"],
+    needs = NEEDS,
     venv = VENV,
-    workspace = module_name(),
 )
 
-interleaved_timing(
+device_session(
     name = "null",
-    claim = "unlocked",
     clock = ":clock",
     entries = [":fixed"],
+    needs = NEEDS,
     null_gate = True,
     venv = VENV,
-    workspace = module_name(),
 )
 
-measure_memory(
+device_session(
     name = "memory",
     entries = [":fixed"],
+    memory = True,
+    needs = NEEDS,
     venv = VENV,
-    workspace = module_name(),
 )
 
 #: A CPU INSTRUMENT AND ITS RECORD: the stub tool's JSON over one file, a build output, and its store target, which

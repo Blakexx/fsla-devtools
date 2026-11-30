@@ -7,14 +7,14 @@ never the driver), its holders small child processes that hold a lock and wait t
 - The GPU lock: shared holders share a fixed pool; an exclusive request waits for every shared holder and holds back a
   shared one queued behind it; a holder that dies releases the lock with its connection. The quiet lock, the same
   queue with no pool: tests/test_locks.py; the two are apart, a holder of one holding back no request of the other.
-- A shared holder lowers its priority, so a child it starts runs at nice 10, unless `host.nice` is false; an
-  exclusive holder (a measurement) never does; the command form runs a command its children see under the lock.
+- Every lock is taken through `hold`, every action's entrypoint (fsla_devtools.graph.worker): a waiter is told what it
+  waits for and who holds it (each holder by the name its request gives).
 - The clock lock: the first holder locks at the card's default (`--level`), a second joins at that level and one at
-  another is refused while it is held, a holder leaving does not unlock under another, the last one out does; a
-  holder that dies holding is reset at once; an agent that dies holding leaves its mark and the next agent resets the
-  clock before it serves; a lock the backend refuses fails the step and leaves nothing held.
-- With no clock backend `clock.held()` holds nothing (None); a platform that holds the device on a machine with no
-  agent runs unlocked; elsewhere an absent agent fails naming `bazel --agent start`.
+  another waits while it is held (an older client's request asking no wait is refused), a holder leaving does not
+  unlock under another, the last one out does; a holder that dies holding is reset at once; an agent that dies holding
+  leaves its mark and the next agent resets the clock before it serves; the step sees the level it was locked at.
+- A need the agent can never grant -- no clock backend, no default level, a lock the backend refuses -- is refused at
+  once, exit `REFUSED`, a routing bug.
 - The agent exits after its idle bound with no connection and stays while one is open; a retirement is refused while
   something is held. `ensure` starts one where none answers.
 `python -m unittest tests.test_agent`"""
@@ -39,27 +39,11 @@ TIMEOUT_S = 10.0
 ROOT = os.geteuid() == 0
 WHO = "root" if ROOT else "unprivileged"
 
-#: holds the GPU lock in argv[1]'s mode (of argv[2]'s card, else every card), announces it, and blocks on stdin until
-#: told to let go
-HOLD_GPU_LOCK = ("import sys\n"
-                 "from fsla_devtools.locks.gpu import gpu_lock\n"
-                 "with gpu_lock(mode=sys.argv[1], card=sys.argv[2] if sys.argv[2:] else None):\n"
-                 "    print('ACQUIRED', flush=True)\n"
-                 "    sys.stdin.readline()\n")
-#: the same for the clock lock, at argv[1]'s level ('' the default), printing what it holds
-HOLD_CLOCK = ("import json, sys\n"
-              "from fsla_devtools.locks import clock\n"
-              "with clock.held(int(sys.argv[1]) if sys.argv[1:] and sys.argv[1] else None) as cfg:\n"
-              "    print('ACQUIRED', json.dumps(cfg), flush=True)\n"
-              "    sys.stdin.readline()\n")
-READ_NICE = ("import pathlib, sys\n"
-             "raw = pathlib.Path('/proc/self/stat').read_text()\n"
-             "sys.stdout.write(raw[raw.rindex(')') + 2:].split()[19 - 3])\n")
-NICE_UNDER_GPU_LOCK = ("import subprocess, sys\n"
-                       "from fsla_devtools.locks.gpu import gpu_lock\n"
-                       "with gpu_lock(mode=sys.argv[1]):\n"
-                       f"    sys.stdout.write(subprocess.run([sys.executable, '-c', {READ_NICE!r}], capture_output=True, "
-                       "text=True, check=True).stdout)\n")
+#: a step that announces it holds and blocks on stdin until told to let go, printing the clock it was locked at
+HELD = ("import json, os, sys\n"
+        "mhz = os.environ.get('FSLA_GPU_CLOCK_MHZ')\n"
+        "print('ACQUIRED' + (' ' + json.dumps({'mhz': int(mhz), 'ghz': int(mhz) / 1000}) if mhz else ''), flush=True)\n"
+        "sys.stdin.readline()\n")
 
 
 class AgentCase(unittest.TestCase):
@@ -84,6 +68,22 @@ class AgentCase(unittest.TestCase):
         self.addCleanup(self.reap, proc)
         return proc
 
+    def hold(self, *flags: str, quiet: str = "shared", holder: str | None = None, run: str = HELD) -> subprocess.Popen:
+        """A step under `fsla-host-agent hold` (every action's entrypoint): `flags` its locks, then the quiet lock in
+        `quiet`'s mode, running `run` until told to end."""
+        proc = subprocess.Popen([sys.executable, "-I", str(server.__file__), "hold", "--dir", str(self.root / "agent"),
+                                 *(["--holder", holder] if holder else []), *flags, "--quiet", quiet, "--",
+                                 sys.executable, "-c", run], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(self.reap, proc)
+        return proc
+
+    def gpu(self, mode: str, card: str | None = None, **kw) -> subprocess.Popen:
+        return self.hold("--gpu", mode, *(["--card", card] if card else []), **kw)
+
+    def clock(self, level: str = "default", **kw) -> subprocess.Popen:
+        return self.hold("--clock", level, **kw)
+
     @staticmethod
     def reap(proc: subprocess.Popen) -> None:
         if proc.poll() is None:
@@ -98,10 +98,13 @@ class AgentCase(unittest.TestCase):
         ready, _, _ = select.select([proc.stdout], [], [], timeout)
         return proc.stdout.readline() if ready else None
 
-    def release(self, proc: subprocess.Popen) -> None:
+    def release(self, proc: subprocess.Popen) -> str:
+        """The step told to end, its exit 0; its stderr."""
         proc.stdin.write("\n")
         proc.stdin.close()
-        self.assertEqual(proc.wait(timeout=TIMEOUT_S), 0, proc.stderr.read())
+        code, err = proc.wait(timeout=TIMEOUT_S), proc.stderr.read()
+        self.assertEqual(code, 0, err)
+        return err
 
     def connect(self) -> agent.Connection:
         conn = agent.connect(self.root / "agent" / server.SOCKET)
@@ -150,11 +153,10 @@ class Protocol(AgentCase):
 class GpuLock(AgentCase):
     def test_the_shared_pool_admits_two_and_blocks_a_third(self):
         self.agent(slots=2)
-        env = self.env()
-        a, b = (self.spawn(HOLD_GPU_LOCK, env, "shared") for _ in range(2))
+        a, b = (self.gpu("shared") for _ in range(2))
         self.assertEqual(self.line(a, TIMEOUT_S), "ACQUIRED\n")
         self.assertEqual(self.line(b, TIMEOUT_S), "ACQUIRED\n")
-        c = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        c = self.gpu("shared")
         self.assertIsNone(self.line(c, 1.0))
         self.release(a)
         self.assertEqual(self.line(c, TIMEOUT_S), "ACQUIRED\n")
@@ -163,12 +165,11 @@ class GpuLock(AgentCase):
 
     def test_exclusive_waits_for_every_shared_holder_and_a_queued_exclusive_holds_back_shared(self):
         self.agent(slots=2)
-        env = self.env()
-        shared = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        shared = self.gpu("shared")
         self.assertEqual(self.line(shared, TIMEOUT_S), "ACQUIRED\n")
-        exclusive = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        exclusive = self.gpu("exclusive")
         self.assertIsNone(self.line(exclusive, 1.0))
-        other = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        other = self.gpu("shared")
         self.assertIsNone(self.line(other, 1.0), "a shared request walked past a pending exclusive one")
         self.release(shared)
         self.assertEqual(self.line(exclusive, TIMEOUT_S), "ACQUIRED\n")
@@ -179,10 +180,9 @@ class GpuLock(AgentCase):
 
     def test_a_holder_that_dies_releases_the_lock_with_its_connection(self):
         self.agent()
-        env = self.env()
-        dead = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        dead = self.gpu("exclusive")
         self.assertEqual(self.line(dead, TIMEOUT_S), "ACQUIRED\n")
-        waiting = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        waiting = self.gpu("exclusive")
         self.assertIsNone(self.line(waiting, 0.5))
         dead.kill()
         self.assertEqual(self.line(waiting, TIMEOUT_S), "ACQUIRED\n")
@@ -190,10 +190,9 @@ class GpuLock(AgentCase):
 
     def test_a_waiter_that_dies_is_dropped_from_the_queue(self):
         self.agent()
-        env = self.env()
-        holder = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        holder = self.gpu("exclusive")
         self.assertEqual(self.line(holder, TIMEOUT_S), "ACQUIRED\n")
-        gone = self.spawn(HOLD_GPU_LOCK, env, "exclusive")
+        gone = self.gpu("exclusive")
         self.assertIsNone(self.line(gone, 0.5))
         gone.kill()
         conn = self.connect()
@@ -201,36 +200,26 @@ class GpuLock(AgentCase):
         self.release(holder)
         self.assertEqual(conn.call("status")["gpu"], {"exclusive": False, "shared": 0, "waiting": 0})
 
-    def test_a_shared_holder_lowers_its_childrens_priority_unless_nice_is_off_and_a_measurement_never(self):
-        """By 10 from where the holder started (capped at 19): a process that already held a lock is niced already."""
+    def test_a_waiter_is_told_what_it_waits_for_and_who_holds_it(self):
         self.agent()
-        base = os.nice(0)
-        self.assertLess(base, 19, "this process already runs at the lowest priority: a lowered child is unobservable")
-        for mode, nice, expected in (("shared", True, min(base + 10, 19)), ("shared", False, base),
-                                     ("exclusive", True, base)):
-            out = subprocess.run([sys.executable, "-c", NICE_UNDER_GPU_LOCK, mode], env=self.env({"nice": nice}),
-                                 capture_output=True, text=True, check=True, timeout=30)
-            self.assertEqual(int(out.stdout.strip().splitlines()[-1]), expected, (mode, nice, out.stderr))
-
-    def test_the_command_form_runs_a_command_its_children_see_under_the_lock(self):
-        self.agent()
-        done = subprocess.run([sys.executable, "-m", "fsla_devtools.locks.gpu", "--", sys.executable, "-c",
-                               "import os; print(os.environ['FSLA_GPU_LOCK_HELD'])"], env=self.env(),
-                              cwd=fake_agent.ROOT, capture_output=True, text=True, timeout=TIMEOUT_S)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.strip().isdigit(), done.stdout)
+        holder = self.gpu("exclusive", holder="the desk's gpu0 worker action op-1")
+        self.assertEqual(self.line(holder, TIMEOUT_S), "ACQUIRED\n")
+        waiter = self.gpu("exclusive", holder="the desk's gpu0 worker action op-2")
+        self.assertIsNone(self.line(waiter, 1.0))
+        self.assertEqual(self.connect().call("status")["holders"]["gpu *"], ["the desk's gpu0 worker action op-1"])
+        self.release(holder)
+        self.assertEqual(self.line(waiter, TIMEOUT_S), "ACQUIRED\n")
+        self.assertIn("the desk's gpu0 worker action op-2 waits for the GPU lock, held by the desk's gpu0 worker "
+                      "action op-1", self.release(waiter))
 
     def test_a_device_test_holds_the_quiet_lock_shared_beside_a_cpu_tier_and_a_quiet_step_waits_for_both(self):
-        """Every step but the quiet one holds it shared: a shared GPU holder takes it after the GPU."""
+        """Every step but the quiet one holds it shared: a GPU holder takes it after the GPU."""
         self.agent()
-        env = self.env()
-        device = self.spawn(HOLD_GPU_LOCK, env, "shared")
+        device = self.gpu("shared")
         self.assertEqual(self.line(device, TIMEOUT_S), "ACQUIRED\n")
-        cpu = self.spawn("import sys\nfrom fsla_devtools.locks import host\nwith host.quiet():\n"
-                         "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
+        cpu = self.hold()
         self.assertEqual(self.line(cpu, TIMEOUT_S), "ACQUIRED\n")
-        quiet_step = self.spawn("import sys\nfrom fsla_devtools.locks import host\nwith host.quiet(exclusive=True):\n"
-                                "    print('ACQUIRED', flush=True)\n    sys.stdin.readline()\n", env)
+        quiet_step = self.hold(quiet="exclusive")
         self.assertIsNone(self.line(quiet_step, 1.0))
         status = self.connect().call("status")
         self.assertEqual((status["gpu"]["shared"], status["quiet"]), (1, {"exclusive": False, "shared": 2, "waiting": 1}))
@@ -242,27 +231,18 @@ class GpuLock(AgentCase):
         self.release(quiet_step)
 
     def test_a_step_on_a_desk_card_holds_the_gpu_in_its_mode_and_the_quiet_lock_shared(self):
-        """A desk card's entrypoint (fsla_devtools.graph.router.desk_gpu_action): `--step` holds the quiet lock shared
-        after the GPU even exclusive, so a quiet step (a measurement) waits for it; a second exclusive step on the card
-        waits for the first."""
+        """A desk card's entrypoint holds the quiet lock shared after the GPU even exclusive, so a quiet step (a
+        measurement) waits for it; a second exclusive step on the card waits for the first."""
         self.agent()
-        env = self.env()
-        hold = ("import sys; print('RUNNING', flush=True); sys.stdin.readline()")
-        first = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", "--exclusive", "--step", "--",
-                                  sys.executable, "-c", hold], env=env, cwd=fake_agent.ROOT, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
-        self.addCleanup(self.reap, first)
-        self.assertEqual(self.line(first, TIMEOUT_S), "RUNNING\n")
+        first = self.gpu("exclusive")
+        self.assertEqual(self.line(first, TIMEOUT_S), "ACQUIRED\n")
         status = self.connect().call("status")
         self.assertEqual((status["gpu"]["exclusive"], status["quiet"]["shared"]), (True, 1))
-        second = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", "--exclusive", "--step", "--",
-                                   sys.executable, "-c", hold], env=env, cwd=fake_agent.ROOT, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
-        self.addCleanup(self.reap, second)
+        second = self.gpu("exclusive")
         self.assertIsNone(self.line(second, 1.0), "two exclusive steps ran on the card at once")
         self.assertEqual(self.connect().call("status")["gpu"]["waiting"], 1)
         self.release(first)
-        self.assertEqual(self.line(second, TIMEOUT_S), "RUNNING\n")
+        self.assertEqual(self.line(second, TIMEOUT_S), "ACQUIRED\n")
         self.release(second)
 
     def test_a_box_s_entrypoint_holds_the_quiet_lock_through_the_agent_s_own_file(self):
@@ -330,18 +310,6 @@ class FileLock(AgentCase):
                               input="\n", capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
 
-    def test_a_nested_hold_under_an_ancestors_marker_asks_the_agent_nothing(self):
-        env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}
-        done = subprocess.run([sys.executable, "-c", HOLD_GPU_LOCK, "exclusive"], env=env, input="\n",
-                              capture_output=True, text=True, timeout=TIMEOUT_S)
-        self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
-
-    def test_with_no_agent_a_holder_fails_naming_the_start(self):
-        done = subprocess.run([sys.executable, "-c", HOLD_GPU_LOCK, "exclusive"], env=self.env(), input="\n",
-                              capture_output=True, text=True, timeout=TIMEOUT_S)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("bazel --agent start", done.stderr)
-
 
 A, B = fake_agent.CARD_A, fake_agent.CARD_B
 #: a step that runs until told to end
@@ -357,14 +325,8 @@ class PerCard(AgentCase):
         return self.agent(uuids=(A, B), **kw)
 
     def step(self, env: dict, mode: str, card: str | None = None) -> subprocess.Popen:
-        """A desk card's step (fsla_devtools.graph.router.desk_gpu_action): `locks.gpu --step` naming `card` (none:
-        every card), running until told to end."""
-        proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.locks.gpu", f"--{mode}", "--step",
-                                 *(["--card", card] if card else []), "--", sys.executable, "-c", RUN], env=env,
-                                cwd=fake_agent.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, bufsize=1)
-        self.addCleanup(self.reap, proc)
-        return proc
+        """A card's step under the entrypoint's `hold` naming `card` (none: every card), running until told to end."""
+        return self.gpu(mode, card, run=RUN)
 
     def cards(self) -> dict:
         return {card: held["gpu"] for card, held in self.connect().call("status")["cards"].items()}
@@ -432,7 +394,7 @@ class PerCard(AgentCase):
         self.assertEqual(self.cards(), {c: {"exclusive": True, "shared": 0, "waiting": 0} for c in (A, B)})
         #: every card's lock is the whole machine's: a step on either card waits for it, and a shared one too
         later = self.step(env, "exclusive", B)
-        shared = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        shared = self.gpu("shared", A)
         self.assertIsNone(self.line(later, 1.0))
         self.assertIsNone(self.line(shared, 0.5))
         self.release(whole)
@@ -443,14 +405,13 @@ class PerCard(AgentCase):
 
     def test_a_waiting_exclusive_holds_back_new_shared_holders_on_its_card_alone(self):
         self.two()
-        env = self.env()
-        shared_a = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        shared_a = self.gpu("shared", A)
         self.assertEqual(self.line(shared_a, TIMEOUT_S), "ACQUIRED\n")
-        exclusive_a = self.spawn(HOLD_GPU_LOCK, env, "exclusive", A)
+        exclusive_a = self.gpu("exclusive", A)
         self.assertIsNone(self.line(exclusive_a, 1.0))
-        late_a = self.spawn(HOLD_GPU_LOCK, env, "shared", A)
+        late_a = self.gpu("shared", A)
         self.assertIsNone(self.line(late_a, 1.0), "a shared request walked past a pending exclusive one on its card")
-        shared_b = self.spawn(HOLD_GPU_LOCK, env, "shared", B)
+        shared_b = self.gpu("shared", B)
         self.assertEqual(self.line(shared_b, TIMEOUT_S), "ACQUIRED\n", "card A's pending exclusive held back card B")
         self.release(shared_a)
         self.assertEqual(self.line(exclusive_a, TIMEOUT_S), "ACQUIRED\n")
@@ -513,7 +474,7 @@ class PerCard(AgentCase):
         self.assertEqual(on_a.call("lock_clock", mhz=None, card=A)["mhz"], 1500)
         self.assertEqual(on_b.call("lock_clock", mhz=1400, card=B)["mhz"], 1400, "card B waited on card A's level")
         self.assertEqual(fake.lines(), [f"lock 1500 {A}", f"lock 1400 {B}"])
-        self.assertIn(f"the clock of {B} is held at 1400 MHz", whole.request("lock_clock", mhz=1500)["error"])
+        self.assertIn(f"the clock of {B} at 1400 MHz is held by 1", whole.request("lock_clock", mhz=1500)["error"])
         on_b.call("unlock_clock")
         self.assertEqual(whole.call("lock_clock", mhz=1500)["mhz"], 1500)
         self.assertEqual(fake.lines(), [f"lock 1500 {A}", f"lock 1400 {B}", f"unlock {B}", f"lock 1500 {B}"])
@@ -544,7 +505,7 @@ class PerCard(AgentCase):
                             [(A, fake_agent.CARD), (B, fake_agent.CARD)], 2, False)
         self.assertEqual((held.lock_clock(1, None, A), held.lock_clock(2, None, B)), (1500, 1500))
         self.assertEqual(calls, [("lock", 1500, None)])
-        with self.assertRaisesRegex(server.Refused, "the clock is held at 1500 MHz by 2"):
+        with self.assertRaisesRegex(server.Refused, "the clock at 1500 MHz is held by 2"):
             held.lock_clock(3, 1400, B)
         held.unlock_clock(1)
         self.assertEqual(calls, [("lock", 1500, None)])
@@ -568,24 +529,26 @@ class PerCard(AgentCase):
 class ClockLock(AgentCase):
     def test_the_first_holder_locks_at_the_default_a_second_joins_and_the_last_one_out_unlocks(self):
         fake = self.agent()
-        env = self.env()
-        first = self.spawn(HOLD_CLOCK, env)
+        first = self.clock(holder="step one")
         self.assertEqual(self.line(first, TIMEOUT_S), 'ACQUIRED {"mhz": 1500, "ghz": 1.5}\n')
-        second = self.spawn(HOLD_CLOCK, env, "1500")
+        second = self.clock("1500", holder="step two")
         self.assertEqual(self.line(second, TIMEOUT_S), 'ACQUIRED {"mhz": 1500, "ghz": 1.5}\n')
         self.assertEqual(fake.lines(), ["lock 1500"])
-        other = subprocess.run([sys.executable, "-c", HOLD_CLOCK, "1400"], env=env, input="\n", capture_output=True,
-                               text=True, timeout=TIMEOUT_S)
-        self.assertNotEqual(other.returncode, 0)
-        self.assertIn("the clock is held at 1500 MHz by 2 holder(s); 1400 MHz waits for them", other.stderr)
+        #: another level waits for every holder of this one, told who they are
+        other = self.clock("1400", holder="step three")
+        self.assertIsNone(self.line(other, 1.0))
         self.release(first)
         self.assertEqual(fake.lines(), ["lock 1500"], "a holder leaving unlocked the clock under another")
+        self.assertIsNone(self.line(other, 0.5))
         self.release(second)
-        self.settle(lambda: fake.lines() == ["lock 1500", "unlock"], f"the last one out did not unlock: {fake.lines()}")
+        self.assertEqual(self.line(other, TIMEOUT_S), 'ACQUIRED {"mhz": 1400, "ghz": 1.4}\n')
+        self.assertEqual(fake.lines(), ["lock 1500", "unlock", "lock 1400"])
+        self.assertIn("step three waits for the clock at 1500 MHz, held by step one, step two", self.release(other))
+        self.settle(lambda: fake.lines()[-1] == "unlock", f"the last one out did not unlock: {fake.lines()}")
 
     def test_a_holder_that_dies_holding_is_reset_at_once(self):
         fake = self.agent()
-        dead = self.spawn(HOLD_CLOCK, self.env())
+        dead = self.clock()
         self.assertEqual(self.line(dead, TIMEOUT_S)[:8], "ACQUIRED")
         dead.kill()
         self.settle(lambda: fake.lines() == ["lock 1500", "unlock"], f"a dead holder's clock stayed: {fake.lines()}")
@@ -593,7 +556,7 @@ class ClockLock(AgentCase):
 
     def test_an_agent_that_dies_holding_leaves_its_mark_and_the_next_resets_before_it_serves(self):
         fake = self.agent()
-        holder = self.spawn(HOLD_CLOCK, self.env())
+        holder = self.clock()
         self.assertEqual(self.line(holder, TIMEOUT_S)[:8], "ACQUIRED")
         fake.kill()
         self.assertTrue((fake.dir / server.CLOCK_MARK).exists())
@@ -603,11 +566,10 @@ class ClockLock(AgentCase):
 
     def test_a_card_with_no_default_locks_only_at_an_asked_level(self):
         fake = self.agent(levels={})
-        env = self.env()
-        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=env, input="\n", capture_output=True, text=True,
-                              timeout=TIMEOUT_S)
-        self.assertIn("no default for this card", done.stderr)
-        asked = self.spawn(HOLD_CLOCK, env, "1200")
+        refused = self.clock()
+        self.assertEqual(refused.wait(timeout=TIMEOUT_S), server.REFUSED)
+        self.assertIn("no default for this card", refused.stderr.read())
+        asked = self.clock("1200")
         self.assertEqual(self.line(asked, TIMEOUT_S), 'ACQUIRED {"mhz": 1200, "ghz": 1.2}\n')
         self.release(asked)
         self.settle(lambda: fake.lines() == ["lock 1200", "unlock"], str(fake.lines()))
@@ -615,27 +577,24 @@ class ClockLock(AgentCase):
     def test_a_lock_the_backend_refuses_fails_the_step_and_holds_nothing(self):
         fake = self.agent()
         Path(str(fake.calls) + ".refuse").touch()
-        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
-                              text=True, timeout=TIMEOUT_S)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertNotIn("ACQUIRED", done.stdout)
-        self.assertIn("stub refuses: lock 1500", done.stderr)
+        refused = self.clock()
+        self.assertEqual(refused.wait(timeout=TIMEOUT_S), server.REFUSED)
+        self.assertNotIn("ACQUIRED", refused.stdout.read())
+        self.assertIn("stub refuses: lock 1500", refused.stderr.read())
         self.assertEqual(self.connect().call("status")["clock"], {"mhz": None, "holders": 0})
 
-    def test_a_host_whose_agent_offers_no_clock_holds_nothing(self):
+    def test_a_need_a_host_s_agent_can_never_grant_is_refused_at_once_as_a_routing_bug(self):
+        """No clock backend: the step is refused before it runs, and holds nothing (no GPU, no quiet lock)."""
         self.agent(clock="none")
-        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
-                              text=True, timeout=TIMEOUT_S)
-        self.assertEqual(done.stdout, "ACQUIRED null\n", done.stderr)
-
-    def test_a_platform_holding_the_device_on_a_machine_with_no_agent_runs_unlocked(self):
-        env = self.env() | {"FSLA_GPU_LOCK_HELD": "platform"}
-        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=env, input="\n", capture_output=True, text=True,
-                              timeout=TIMEOUT_S)
-        self.assertEqual(done.stdout, "ACQUIRED null\n", done.stderr)
-        done = subprocess.run([sys.executable, "-c", HOLD_CLOCK], env=self.env(), input="\n", capture_output=True,
-                              text=True, timeout=TIMEOUT_S)
-        self.assertIn("bazel --agent start", done.stderr)
+        refused = self.hold("--gpu", "exclusive", "--clock", "default")
+        self.assertEqual(refused.wait(timeout=TIMEOUT_S), server.REFUSED)
+        self.assertEqual(refused.stdout.read(), "")
+        self.assertIn("ROUTING BUG", refused.stderr.read())
+        status = self.connect().call("status")
+        self.assertEqual((status["gpu"]["exclusive"], status["quiet"]["shared"]), (False, 0))
+        #: a card it does not know, the same
+        unknown = self.gpu("exclusive", "GPU-ffffffff-0")
+        self.assertEqual(unknown.wait(timeout=TIMEOUT_S), server.REFUSED)
 
 
 class RuleAndCheck(AgentCase):

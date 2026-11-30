@@ -66,10 +66,10 @@ from fsla_devtools.graph import devices
 ARCHS = {"8.6": "sm_86", "9.0": "sm_90a", "10.0": "sm_100a"}
 GRANTS = ("gpu_counters", "gpu_clock_lock", "gpu_exclusive", "host_quiet")
 #: A QUIET HOST (Blake, 2026-11-29: a declared need, result-changing, in the cache key): a measurement that needs no
-#: other step of ours beside it on its machine. A rented box's platform may grant it -- the router drains the box for
-#: the step and holds it full while it runs (fsla_devtools.graph.placement), the host agent's quiet lock the machine's
-#: own guarantee -- and this machine's never does: every build here holds the quiet lock shared, so a quiet step here
-#: is no action (README.md#the-host-agent)
+#: other step of ours beside it on its machine. A platform of a machine whose host agent offers the quiet lock grants it
+#: -- a rented box's, the desk's cards' -- the router drains the machine for the step and holds it full while it runs
+#: (fsla_devtools.graph.placement), and the step's worker holds the machine's quiet lock exclusive, every other action
+#: of ours on it holding it shared (fsla_devtools.graph.worker: the machine's own guarantee)
 QUIET = "host_quiet"
 #: the need of a device of any architecture (gpu.bzl's `NEEDS`): every platform with an architecture satisfies it, so it is
 #: no grant a config declares nor a routing property, only a need set's word, named between the architecture and the grants
@@ -207,16 +207,16 @@ AGENT_GRANT = "gpu_clock_lock"
 
 
 def grants_invalid(value: object) -> str | None:
-    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`, never `AGENT_GRANT`,
-    which the host agent's offer grants."""
+    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`, never a lock --
+    `AGENT_GRANT` and `QUIET` -- which the host agent's offers grant."""
     if not isinstance(value, list) or not set(value) <= set(GRANTS) or len(set(value)) != len(value):
         return f"distinct grants of {list(GRANTS)} expected, got {value!r}"
     if AGENT_GRANT in value:
         return (f"{AGENT_GRANT} is never declared: this machine's platform grants it exactly when its host agent offers "
                 "its clock lock (`bazel --agent status`)")
     if QUIET in value:
-        return (f"{QUIET} is never this machine's: every build here holds the quiet lock shared, so a quiet step here is "
-                "no action; a rented box's platform grants it (host.gpu_platforms)")
+        return (f"{QUIET} is never declared: this machine's cards grant it exactly when its host agent offers its quiet "
+                "lock (locks are per machine, offered through the platforms: `bazel --agent status`)")
     return None
 
 

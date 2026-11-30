@@ -5,5 +5,8 @@
   "tools": {},
   "opt_outs": {
     "@@//:device_tests": "the tests of the device realize the cells and the timing session's memory pass on the card (torch's CUDA runtime through the machine's driver, which the sandbox does not mount): a test of the device, like a tier test"
+  },
+  "runs": {
+    "//:dev_slice": "THE BUILD'S SLICE (fsla_devtools.graph.build_limit): writes the user's systemd unit fsla-build.slice sized from the machine and starts it -- the machine's own configuration, which no action may write; it computes no result"
   }
 }

@@ -149,20 +149,11 @@ class QuietLock(Configured):
                               capture_output=True, text=True, timeout=TIMEOUT_S)
         self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
 
-    def test_a_test_on_an_executor_holds_nothing_and_elsewhere_an_absent_agent_fails_naming_the_start(self):
+    def test_an_absent_agent_fails_naming_the_start(self):
         env = self.env(host={"agent_dir": str(self.tmp / "no-agent"), "nice": False})
-        env.pop("TEST_TMPDIR", None)
-        done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "shared"], env=env | {"TEST_TMPDIR": str(self.tmp)},
-                              input="\n", capture_output=True, text=True, timeout=TIMEOUT_S)
-        self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
         done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "shared"], env=env, input="\n", capture_output=True,
                               text=True, timeout=TIMEOUT_S)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("bazel --agent start", done.stderr)
-        #: the agent's directory present and nothing answering is no executor: it fails there too
-        (self.tmp / "no-agent").mkdir()
-        done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "shared"], env=env | {"TEST_TMPDIR": str(self.tmp)},
-                              input="\n", capture_output=True, text=True, timeout=TIMEOUT_S)
         self.assertIn("bazel --agent start", done.stderr)
 
     def test_an_agent_an_older_checkout_started_is_refused_and_ensure_replaces_it_once_idle(self):

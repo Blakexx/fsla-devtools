@@ -144,10 +144,12 @@ hermetic_test(
         ":starlark_layout",
         ":stub",
         ":tests",
-        "//tests/rules:memory",
+        ":dev_slice",
+        "//tests/rules:memory.program",
+        "//tests/rules:null.program",
         "//tests/rules:planted_test",
         "//tests/rules:probe",
-        "//tests/rules:session",
+        "//tests/rules:session.program",
     ],
 )
 

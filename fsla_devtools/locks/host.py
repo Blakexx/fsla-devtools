@@ -1,28 +1,20 @@
-"""THE HOST'S QUIET LOCK AND ITS FILE LOCKS: no build beside a measurement, and one writer of a shared file.
+"""THE HOST'S QUIET LOCK AND ITS FILE LOCKS: no other step beside a quiet one, and one writer of a shared file.
 
-**THE QUIET LOCK.** A measurement needs the host to itself: no compile, test shard or sanitizer competing for its CPU
-while a number is read (fsla's docs/measurement.md, "no build runs beside a session"). `quiet()` is that exclusion and
-nothing else -- the host agent's quiet lock (`fsla_devtools.agent`; Blake, 2026-11-29: one agent serves every lock),
-held by the holder's own connection to it, so a holder that dies releases it with its connection: every build phase
-(the graph's front door), a CPU tier's shard and a CPU-heavy command under this module's CLI hold it SHARED, any number
-at once; the quiet step, a measurement (a timing session, its memory pass, a diff over a side on the device), holds it
-EXCLUSIVE, after the GPU lock, and while its request waits no new shared holder joins, so a stream of builds never
-starves it. It counts nothing: how much CPU and memory the builds take is the build's limit
-(`fsla_devtools.graph.build_limit`: each Bazel server's `--local_resources`, and the machine's slice where
-`host.build_limit` is "machine"), never a pool of slots. A sandboxed CPU tier reaches the agent through the one mount of
-its directory (`host.agent_dir`), never a lock directory; an action on an executor, which shares no host with a
-measurement here, finds no agent's directory and holds nothing (`_on_an_executor`).
+**THE QUIET LOCK.** A measurement that declares `host_quiet` needs its machine to itself: no compile, test shard or
+other step of ours competing for its CPU while a number is read. The lock is the host agent's (`fsla_devtools.agent`),
+held by the holder's own connection, so a holder that dies releases it with its connection; EVERY ACTION'S WORKER takes
+it (Blake, 2026-11-29: locks are per machine, and every worker takes, on its own machine, every lock its action needs:
+fsla_devtools.graph.worker) -- shared for every action, exclusive under `host_quiet`, and while an exclusive request
+waits no new shared holder joins, so a stream of steps never starves it. `quiet()` here is the one other holder: a
+CPU-heavy command run by hand (a census compile, a clang-tidy translation unit), through this module's CLI, shared as an
+action is. It counts nothing: how much CPU and memory the builds take is the build's limit
+(`fsla_devtools.graph.build_limit`), never a pool of slots.
 
-**EVERY STEP BUT THE QUIET ONE HOLDS IT SHARED** (Blake, 2026-11-29: a quiet host is a declared need, the quiet step
-exclusive, every other step shared): a shared GPU holder (a device test, the sanitizer) holds it too, taken after the GPU
-on the same connection (`fsla_devtools.locks.gpu`). **THE LOCK ORDER IS THE GPU, THEN THE QUIET LOCK**: a measurement
-takes the GPU exclusive and then waits here for the builds to finish, a device test the GPU shared and then this lock
-shared, and a holder here never then waits on the GPU, so the two orders never cross.
+**THE LOCK ORDER IS THE GPU, THE QUIET LOCK, THEN THE CLOCK** (the worker's `fsla-host-agent hold`), so two orders never
+cross.
 
 **REENTRANT BY CONSTRUCTION**: a hold sets `FSLA_QUIET_HELD` in the process environment; a nested `quiet()` that finds
-it set is a no-op, so an outer tool that holds the lock and starts an inner one that also takes it cannot deadlock on
-itself (a session's entry workers, a CLI command that runs a tool). `host.locks_trace` prints every hold and release,
-for every lock here and in `fsla_devtools.locks.gpu` alike.
+it set is a no-op. `host.locks_trace` prints every hold and release.
 
 **FILE LOCKS.** A handful of the machine's own tools write ONE shared file of the machine from potentially-concurrent
 invocations (the router's and a GPU box's state, the worktree census, a workspace's Bazel server start):
@@ -51,8 +43,8 @@ def trace(msg: str) -> None:
 
 
 def lower_priority(who: str) -> None:
-    """A process lowers its own CPU and IO priority (`host.nice`); children it starts inherit both. A shared GPU holder
-    and the CLI's command do; a measurement (an exclusive GPU holder, a timing session) never does."""
+    """A process lowers its own CPU and IO priority (`host.nice`); children it starts inherit both. The CLI's command
+    does."""
     if not machine("host.nice"):
         return
     with contextlib.suppress(OSError):
@@ -64,34 +56,24 @@ def lower_priority(who: str) -> None:
     subprocess.run([ionice, "-c", "3", "-p", str(os.getpid())], check=False, capture_output=True)
 
 
-def _on_an_executor() -> bool:
-    """Whether this is a test action on an executor: Bazel's test environment (`TEST_TMPDIR`) and no host agent's
-    directory, which this machine's sandbox mounts into every action and an executor's has none of. An executor shares
-    its host with no measurement of this machine (a box's runs one action at a time), so its shard holds nothing."""
-    return "TEST_TMPDIR" in os.environ and not agent.directory().is_dir()
-
-
 @contextmanager
 def quiet(*, exclusive: bool = False, label: str = "quiet"):
-    """The quiet lock for the block, the host agent's: shared for a build or a CPU-heavy tool, exclusive for a
-    measurement (the module docstring), held by this block's own connection. Reentrant through `FSLA_QUIET_HELD`."""
+    """The quiet lock for the block, the host agent's: shared for a CPU-heavy command run by hand, exclusive for one
+    that needs the machine to itself (the module docstring), held by this block's own connection. Reentrant through
+    `FSLA_QUIET_HELD`."""
     if QUIET_MARKER in os.environ:
         trace(f"reentrant quiet ({label}); an ancestor already holds it")
         yield
         return
     mode = "exclusive" if exclusive else "shared"
-    if _on_an_executor():
-        trace(f"no host agent's directory ({agent.directory()}): a test on an executor, the quiet lock not held ({label})")
-        yield
-        return
     with agent.session() as conn, held_on(conn, mode, label):
         yield
 
 
 @contextmanager
 def held_on(conn: agent.Connection, mode: str, label: str):
-    """The quiet lock in `mode` for the block on the connection `conn` (one of the caller's: a GPU holder's own), its
-    marker set; released with the block, or with the connection."""
+    """The quiet lock in `mode` for the block on the connection `conn`, its marker set; released with the block, or with
+    the connection."""
     if "quiet_lock" not in conn.offers():
         raise SystemExit(f"host agent at {agent.socket_path()} (pid {conn.hello.get('pid')}) offers no quiet_lock: an "
                          "older checkout started it; any bazel command of this checkout replaces it once nothing is "
@@ -150,8 +132,8 @@ def file_lock(name: str, *, label: str | None = None):
 def _main(argv: list[str]) -> int:
     """`python -m fsla_devtools.locks.host [--exclusive] -- <command...>`
 
-    A CPU-heavy command that is not a Bazel action (a census compile, a clang-tidy translation unit run by hand) as a
-    build runs: under the quiet lock shared (`--exclusive`: alone, as a measurement), niced (`host.nice`), and, where
+    A CPU-heavy command that is not a Bazel action (a census compile, a clang-tidy translation unit run by hand) as an
+    action runs: under the quiet lock shared (`--exclusive`: alone, as a quiet step), niced (`host.nice`), and, where
     `host.build_limit` is "machine", inside the build's slice (`fsla_devtools.graph.build_limit.in_slice`).
     """
     import argparse

@@ -368,8 +368,9 @@ class NativeLinkConfig(Machine):
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
             "gpu_exclusive": "exact", "gpu_image": "exact", "gpu_slots": "minimum",
-            #: a device action's stated timeout: taken with the action, matching no worker (NativeLink's `ignore`)
-            "action_timeout_s": "ignore"})
+            #: a device action's stated timeout and clock level: taken with the action, matching no worker (NativeLink's
+            #: `ignore`)
+            "action_timeout_s": "ignore", "gpu_clock_mhz": "ignore"})
         #: the provider's scheduler retries as little as NativeLink lets it (its 0 reads as its default): the router
         #: places an attempt without a result again
         self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},
@@ -979,10 +980,14 @@ class Executors(Machine):
         #: the need sets the cards serve that no declared platform holds are routed too (the desk's alone)
         names = [p["name"] for p in router.gpu_platforms_of(router.settings())]
         #: the desk's first: a test whose needs a card serves resolves onto the card, never a box to be started
-        self.assertEqual(names, ["sm_86", "sm_86_gpu_exclusive", "sm_90a", "sm_90a_gpu_exclusive", "h100", "a100"])
+        #: the cards offer the machine's quiet lock (the host agent's): a quiet host's need set is theirs too
+        self.assertEqual(names, ["sm_86", "sm_86_gpu_exclusive", "sm_86_gpu_exclusive_host_quiet", "sm_90a",
+                                 "sm_90a_gpu_exclusive", "sm_90a_gpu_exclusive_host_quiet", "h100", "a100"])
         sm86 = [r for r in gpu_routes if r["match"].get("gpu_arch") == "sm_86"]
         self.assertEqual([r["match"] for r in sm86],
-                         [{"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()},
+                         [{"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image(),
+                           "host_quiet": "granted"},
+                          {"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()},
                           {"gpu_arch": "sm_86", "gpu_image": router.box_image()}])
         #: the BuildBuddy pool stays its pool's: no desk card takes its steps
         self.assertFalse([r for r in routes if r["match"].get("Pool") == "bb-a100"])
@@ -994,6 +999,9 @@ class Executors(Machine):
         self.desked([CARD])
         [card] = router.desk_gpus(router.settings(), offered=["lock_clock"])
         self.assertEqual(card["grants"], ["gpu_exclusive", "gpu_clock_lock"])
+        #: every lock the machine's agent offers is a grant of its cards: the quiet lock a quiet host's
+        [quiet] = router.desk_gpus(router.settings(), offered=["quiet_lock", "lock_clock"])
+        self.assertEqual(quiet["grants"], ["gpu_exclusive", "gpu_clock_lock", "host_quiet"])
         self.assertIsNone(router.card_serves(card, {"arch": "sm_86", "grants": ["gpu_exclusive"]}))
         self.assertIn("is sm_86, the step needs sm_90a", router.card_serves(card, H100))
         self.assertIn("offers no gpu_counters", router.card_serves(card, {"arch": "sm_86", "grants": ["gpu_counters"]}))

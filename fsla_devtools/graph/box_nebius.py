@@ -183,26 +183,24 @@ class Nebius:
         code, out, err = self.cli("billing", "v1alpha1", "one-time-export", "create", "--parent-id", contract,
                                   "--start-period", start, "--end-period", end, "--format", "export_format_focus_1_2_csv",
                                   timeout=300)
-        #: the export's own --format takes the output's flag: its reply is the CLI's default form, JSON or YAML
-        made = as_json(out)
-        found = re.search(r"resource_id[\"']?\s*:\s*[\"']?([\w-]+)", out)
-        export = made.get("metadata", {}).get("id") or made.get("resource_id") or (found.group(1) if found else None)
+        #: the export's own --format takes the output's flag, so its reply is the CLI's default form, YAML (2026-11-29:
+        #: the export succeeded, exit 0, and a JSON parse of its reply found nothing): read by `export_reply`
+        export, url = export_reply(out)
         if code != 0 or not export:
             return Billed(None, None, source, f"the export was not made (exit {code}): {(out + err)[-300:]}")
         deadline = time.time() + EXPORT_SECS
-        while time.time() < deadline:
-            code, out, _ = self.cli("billing", "v1alpha1", "one-time-export", "get", "--id", export, "--format", "json",
-                                    timeout=120)
-            url = find_url(as_json(out)) if code == 0 else None
-            if url:
-                import urllib.request
-
-                with urllib.request.urlopen(url, timeout=300) as reply:
-                    text = reply.read().decode("utf-8", errors="replace")
-                dollars, as_of, items = focus_total(text, self.s["project"])
-                return Billed(dollars, as_of, f"{source} of contract {contract}, {start}..{end}", items=items) \
-                    if as_of else Billed(None, None, source, "the export holds no row of the project")
+        while not url and time.time() < deadline:
             time.sleep(15)
+            code, out, _ = self.cli("billing", "v1alpha1", "one-time-export", "get", "--id", export, timeout=120)
+            url = export_reply(out)[1] if code == 0 else None
+        if url:
+            import urllib.request
+
+            with urllib.request.urlopen(url, timeout=300) as reply:
+                data = reply.read()
+            dollars, as_of, items = focus_totals(export_csvs(data), self.s["project"])
+            return Billed(dollars, as_of, f"{source} of contract {contract}, {start}..{end}", items=items) \
+                if as_of else Billed(None, None, source, "the export holds no row of the project")
         return Billed(None, None, source, f"the export {export} was not ready in {EXPORT_SECS} s")
 
     def watchdog_script(self, box: Box) -> str:
@@ -379,6 +377,45 @@ def find_url(record: object) -> str | None:
     return next((u for u in (find_url(v) for v in values) if u), None)
 
 
+def export_reply(text: str) -> tuple[str | None, str | None]:
+    """An export's id and its download URL (None until it is ready) from the CLI's reply: JSON where the reply is
+    JSON, else its YAML form's `metadata: id:` and `status: download_url:` (the create's reply, whose `--format` is the
+    export's)."""
+    made = as_json(text)
+    if made:
+        return made.get("metadata", {}).get("id") or made.get("resource_id"), find_url(made.get("status") or made)
+    block = re.search(r"^metadata:\n((?:[ \t]+.*\n?)*)", text, re.M)
+    found = re.search(r"^[ \t]+id:[ \t]*[\"']?([\w-]+)", block.group(1), re.M) if block else None
+    url = re.search(r"^[ \t]+download_url:[ \t]*[\"']?(https://\S+?)[\"']?$", text, re.M)
+    return (found.group(1) if found else None), (url.group(1) if url else None)
+
+
+def export_csvs(data: bytes) -> list[str]:
+    """The export's CSV texts: its download is a tar.gz of them (2026-11-29), a gzip of one, or one CSV."""
+    import gzip
+    import io
+    import tarfile
+
+    if data[:2] != b"\x1f\x8b":
+        return [data.decode("utf-8", errors="replace")]
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            return [tar.extractfile(m).read().decode("utf-8", errors="replace") for m in tar.getmembers()
+                    if m.isfile() and m.name.endswith(".csv")]
+    except tarfile.ReadError:
+        return [gzip.decompress(data).decode("utf-8", errors="replace")]
+
+
+def focus_totals(texts: list[str], project: str) -> tuple[float, str | None, tuple]:
+    """`focus_total` over each of an export's CSVs: their totals summed, the latest end, every part."""
+    total, last, items = 0.0, None, ()
+    for text in texts:
+        dollars, end, parts = focus_total(text, project)
+        total, items = total + dollars, items + parts
+        last = end if end and (last is None or end > last) else last
+    return round(total, 4), last, items
+
+
 def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
     """A FOCUS CSV's BilledCost summed over the rows naming `project` (its SubAccountId, or a ResourceId under it), the
     latest ChargePeriodEnd among them (the book's date form), and each row as a part (its charge period and resource:
@@ -404,4 +441,5 @@ def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
     return round(total, 4), (last + "Z" if last and not last.endswith("Z") else last), tuple(items)
 
 
-__all__ = ["Nebius", "SETTINGS", "as_json", "find_url", "focus_total", "spot_price", "user_data"]
+__all__ = ["Nebius", "SETTINGS", "as_json", "export_csvs", "export_reply", "find_url", "focus_total", "focus_totals",
+           "spot_price", "user_data"]

@@ -10,23 +10,35 @@ THE LAYER (`layer_files`, `LAYER` in the image):
 - `bin/nativelink`, the pinned NativeLink (its worker), and `bin/fsla-worker`, its launcher and the relays to the router
   (fsla_devtools.graph.worker_program);
 - `bin/linux-sandbox`, the pinned Bazel's (pins/linux_sandbox_pin.json);
-- `bin/fsla-host-agent`, the host agent's own file (fsla_devtools.agent.server): the action's client of the machine's
-  agent, whose directory is mounted at its own path -- every device action takes its card's GPU lock itself, on every
+- `bin/fsla-host-agent`, the host agent's own file (fsla_devtools.agent.server): the entrypoint's client of the machine's
+  agent, whose directory is mounted at its own path -- every action's locks are taken by its entrypoint, on every
   provider (amendment 5), and Modal runs the agent in its sandbox from the same file;
 - `bin/fsla-action`, every action's entrypoint (`ACTION`), `bin/fsla-group` (its process group, `GROUP`) and
   `bin/fsla-deadline` (a box's end, fsla_devtools.graph.boxes.DEADLINE).
 
 AN ACTION (`ACTION`), always hardened (amendment 2): the container's root filesystem is read-only and its network the
 router's alone (fsla_devtools.graph.container); the action gets a fresh HOME and TMPDIR inside its own directory, runs
-in a process group of its own, killed whole at its end, under its step's timeout (and a box's end), holding the host
-agent's quiet lock and, on a GPU worker, its card's GPU lock -- exclusive where its platform asks the card to itself
-(`gpu_exclusive`, or every slot), shared else; the slots are the scheduler's accounting, the agent's lock the guarantee
-(amendment 6). THE SANDBOX'S FEATURES (amendment 6: `sandbox` in each provider entry and the desk's): `filesystem`,
+in a process group of its own, killed whole at its end, under its step's timeout (and a box's end).
+
+THE WORKER ENFORCES EACH ACTION'S DECLARED NEEDS, IN ONE PLACE (Blake, 2026-11-29): before the action runs, its
+entrypoint reads the needs in the action's own exec properties (`NEEDS_ENV`, handed by NativeLink as its environment)
+and takes exactly those locks of the machine's host agent, on its own machine, for the whole action (`fsla-host-agent
+hold`): the quiet lock, shared by every action and exclusive under `host_quiet`; on a GPU worker its card's GPU lock,
+exclusive where the action asks the card to itself (`gpu_exclusive`, or every slot), shared else; and the SM clock
+lock under `gpu_clock_lock`, at the card's default level or the one `gpu_clock_mhz` states. A lock another holds WAITS,
+the wait naming its holder (the worker and the action); a need this worker can never grant -- a GPU on a CPU worker, a
+clock lock its agent does not offer -- is REFUSED at once with its reason (exit `fsla_devtools.agent.server.REFUSED`),
+which the router's placer logs as a routing bug (fsla_devtools.graph.placement), so a routing mistake is a refused
+action, never a quietly wrong result. The router uses needs only to place work cheaply; the slots are its accounting,
+the agent's lock the machine's guarantee (amendment 6). No action takes a lock of its own.
+
+THE SANDBOX'S FEATURES (amendment 6: `sandbox` in each provider entry and the desk's): `filesystem`,
 linux-sandbox's mount namespace (the action's directory, which holds its declared inputs, and the image's /bin, /usr,
 /lib and /lib64 and its user database, the agent's directory and a GPU worker's device nodes; nothing else of the
 container), and `network`, its own network namespace; none, the hardened container alone. The desk and a box run both;
-Modal [filesystem] (linux-sandbox's own network namespace mounts a sysfs gVisor refuses; its sandbox's firewall holds it
-to the router).
+Modal none (`box_modal.Modal.sandbox_holds`: under gVisor linux-sandbox's read-only binds do not hold and its own network
+namespace mounts a sysfs gVisor refuses; its sandbox's firewall holds it to the router). A provider's entry names only
+features its actions hold.
 
 Each worker's settings reach its entrypoint in a file beside its config (`action_env`, mounted at `ETC`), since
 NativeLink clears the worker's environment for an action.
@@ -49,6 +61,11 @@ SANDBOX = ("filesystem", "network")
 IMAGE_DIRS = ("/bin", "/usr", "/lib", "/lib64", "/sbin")
 #: and the image's user database, read-only (the image's own user has a name: `whoami`, a tool's `getpwuid`)
 IMAGE_FILES = ("/etc/passwd", "/etc/group")
+#: THE ACTION'S NEEDS AS ITS ENTRYPOINT READS THEM: each exec property NativeLink hands it as a variable (absent from
+#: the action: empty) -- a GPU's architecture (any GPU need), its card to itself, the clock lock and its stated level
+NEEDS_ENV = {"FSLA_GPU_ARCH": {"property": "gpu_arch"}, "FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"},
+             "FSLA_GPU_SLOTS": {"property": "gpu_slots"}, "FSLA_GPU_CLOCK_LOCK": {"property": "gpu_clock_lock"},
+             "FSLA_GPU_CLOCK_MHZ": {"property": "gpu_clock_mhz"}, "FSLA_HOST_QUIET": {"property": "host_quiet"}}
 #: the worker's container's own ports: its own store (fsla_devtools.graph.cache_reach's live copy) and its health
 OWN_PORT = 50082
 HEALTH_PORT = 50081
@@ -88,18 +105,42 @@ if [ "${FSLA_MARKS:-}" = 1 ]; then
 """ + marks + r"""fi
 mkdir -p "$root/home" "$root/tmp"
 """ + boxes.STEP_TIMEOUT + boxes.box_end(f"{LAYER}/bin/fsla-deadline") + boxes.QUIET_HOLD
-        + r"""lock=(@AGENT@ hold --dir "$FSLA_AGENT_DIR")
+        + r"""lock=(@AGENT@ hold --dir "$FSLA_AGENT_DIR" --holder "${FSLA_WORKER_NAME:-worker} action ${rel%%/*}")
+# THE ACTION'S DECLARED NEEDS (its exec properties: `NEEDS_ENV`), each a lock taken here for the whole action; a need
+# this worker can never grant is refused at once (@REFUSED@, a routing bug the router's placer logs)
+gpu_need=""
+if [ -n "${FSLA_GPU_ARCH:-}" ] || [ "${FSLA_GPU_EXCLUSIVE:-}" = granted ] || [ "${FSLA_GPU_CLOCK_LOCK:-}" = granted ] \
+    || [ -n "${FSLA_GPU_CLOCK_MHZ:-}" ]; then
+  gpu_need=1
+fi
+# a GPU test's XML spawn carries its platform's properties and needs no GPU (the placer sends it to CPU work)
+if [[ "${1:-}" == */@XML@ ]]; then gpu_need=""; fi
+if [ -n "$gpu_need" ] && [ -z "${FSLA_GPU:-}" ]; then
+  echo "fsla-host-agent: ROUTING BUG -- the step was refused before it ran: it needs a GPU" \
+    "(gpu_arch ${FSLA_GPU_ARCH:-none}), and this worker (${FSLA_WORKER_NAME:-worker}) has none" >&2
+  exit @REFUSED@
+fi
 if [ -n "${FSLA_GPU:-}" ]; then
   gpu_mode=shared
   if [ "${FSLA_GPU_EXCLUSIVE:-}" = granted ] || [ "${FSLA_GPU_SLOTS:-0}" -ge "${FSLA_GPU_CAPACITY:-1}" ] 2>/dev/null; then
     gpu_mode=exclusive
   fi
   lock+=(--gpu "$gpu_mode")
-  if [ "$FSLA_GPU" != all ]; then lock+=(--card "$FSLA_GPU"); export CUDA_VISIBLE_DEVICES="$FSLA_GPU"; fi
-  # the step holds its card: a tool's own gpu_lock() inside it opens nothing (fsla_devtools.locks.gpu)
-  export FSLA_GPU_LOCK_HELD=step
+  # a card by its uuid (a desk card's worker), the machine's one card (a box's: the agent names it, @MACHINE_CARD@), or
+  # every card
+  case "$FSLA_GPU" in
+    all) ;;
+    @MACHINE_CARD@) lock+=(--card @MACHINE_CARD@) ;;
+    *) lock+=(--card "$FSLA_GPU"); export CUDA_VISIBLE_DEVICES="$FSLA_GPU" ;;
+  esac
 fi
-lock+=(--quiet "$quiet_mode" --)
+lock+=(--quiet "$quiet_mode")
+if [ -n "${FSLA_GPU_CLOCK_MHZ:-}" ]; then
+  lock+=(--clock "$FSLA_GPU_CLOCK_MHZ")
+elif [ "${FSLA_GPU_CLOCK_LOCK:-}" = granted ]; then
+  lock+=(--clock default)
+fi
+lock+=(--)
 sandbox=()
 case " ${FSLA_SANDBOX:-} " in
   *" filesystem "*)
@@ -128,10 +169,24 @@ case " ${FSLA_SANDBOX:-} " in
 esac
 if [[ " ${FSLA_SANDBOX:-} " == *" network "* ]]; then sandbox+=(-N); fi
 if [ ${#sandbox[@]} -gt 0 ]; then sandbox+=(--); fi
-unset FSLA_STEP_TIMEOUT_S FSLA_HOST_QUIET FSLA_GPU_EXCLUSIVE FSLA_GPU_SLOTS FSLA_GPU_CAPACITY FSLA_MARKS
+unset FSLA_STEP_TIMEOUT_S FSLA_HOST_QUIET FSLA_GPU_EXCLUSIVE FSLA_GPU_SLOTS FSLA_GPU_CAPACITY FSLA_MARKS \
+  FSLA_GPU_ARCH FSLA_GPU_CLOCK_LOCK FSLA_GPU_CLOCK_MHZ
 """ + boxes.step_run('@LAYER@/bin/fsla-group "${sandbox[@]}" "$@"', '"${lock[@]}" ')).replace(
         "@ETC@", ETC).replace("@LAYER@", LAYER).replace("@AGENT@", f"{LAYER}/bin/fsla-host-agent").replace(
-        "@IMAGE_DIRS@", " ".join((*IMAGE_DIRS, *IMAGE_FILES))).replace("@SOCKET@", _socket())
+        "@IMAGE_DIRS@", " ".join((*IMAGE_DIRS, *IMAGE_FILES))).replace("@SOCKET@", _socket()).replace(
+        "@REFUSED@", str(_refused())).replace("@XML@", boxes.XML_PROGRAM).replace("@MACHINE_CARD@", _machine_card())
+
+
+def _refused() -> int:
+    from fsla_devtools.agent import server
+
+    return server.REFUSED
+
+
+def _machine_card() -> str:
+    from fsla_devtools.agent import server
+
+    return server.MACHINE_CARD
 
 
 def _socket() -> str:
@@ -244,11 +299,12 @@ AGENT_DOOR = "/run/fsla-agent-door"
 
 
 def action_env(work: str, sandbox: list[str], agent_dir: str, gpu: str | None = None, capacity: int = 1,
-               marks: bool = False, door: bool = True) -> str:
+               marks: bool = False, door: bool = True, name: str = "worker") -> str:
     """A worker's settings as its entrypoint reads them (`ETC`/action.env): its work directory, its provider's sandbox
-    features, the host agent's directory, the GPU it holds (a card's uuid, "all", or none) and its slots, and whether
-    its actions mark a box's idle clock."""
-    values = {"FSLA_WORK": work, "FSLA_SANDBOX": " ".join(sandbox), "FSLA_AGENT_DIR": agent_dir,
+    features, the host agent's directory, the GPU it holds (a card's uuid; the machine's one card, as its agent names it,
+    `fsla_devtools.agent.server.MACHINE_CARD`: a box's; "all"; or none) and its slots, whether its
+    actions mark a box's idle clock, and its name (what a waiter for one of its actions' locks is told)."""
+    values = {"FSLA_WORK": work, "FSLA_SANDBOX": " ".join(sandbox), "FSLA_AGENT_DIR": agent_dir, "FSLA_WORKER_NAME": name,
               "FSLA_GPU": gpu or "", "FSLA_GPU_CAPACITY": str(capacity), "FSLA_MARKS": "1" if marks else "",
               "FSLA_AGENT_DOOR": AGENT_DOOR if door else ""}
     return "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items())

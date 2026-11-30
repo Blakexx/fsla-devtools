@@ -15,10 +15,11 @@ checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the machine's 
 the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `host.build_limit`): every
 command's server is told the machine's budget (`--local_resources`, in the machine's rc file), and under "machine" the
 server runs in its scope of the machine's slice (started there, or restarted into it), while under "server" a command is
-refused while another server on the machine is building. A command's build phase holds the quiet lock shared (the host
-agent's, `fsla_devtools.locks.host`), so no build runs beside a measurement; its test or run phase holds none, so a test or a
-measurement takes its own locks as it does outside the graph -- a GPU test under a held quiet lock is the deadlock the
-lock order (the GPU first) exists to prevent.
+refused while another server on the machine is building. It takes no lock of the machine's for a command (Blake,
+2026-11-29: locks are per machine, and every worker takes, on its own machine, every lock its action needs -- the quiet
+lock shared by every action, exclusive under `host_quiet`: fsla_devtools.graph.worker), so nothing locks a machine an
+action does not run on.
+
 
 It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
 depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
@@ -77,14 +78,10 @@ from pathlib import Path
 from fsla_devtools import agent, config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, credentials, devices, placement, platforms, router, warmup
-from fsla_devtools.locks import host
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
 BUILDS = ("build",)
 TESTS = ("test",)
-#: the test command's options the build command refuses: they shape only the test summary
-TEST_SUMMARY_ONLY = ("--test_verbose_timeout_warnings", "--notest_verbose_timeout_warnings",
-                     "--print_relative_test_log_paths", "--noprint_relative_test_log_paths")
 #: the module this checkout is, overriding a workspace's pin of it
 MODULE = "fsla_devtools"
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -308,9 +305,8 @@ def _wait(argv: list[str], err=None) -> int:
 
 
 def building(head: list[str], command: str, rest: list[str]) -> int:
-    """A command's build phase under the quiet lock shared: no build runs beside a measurement."""
-    with host.quiet(label=f"bazel {command}"):
-        return _wait([*head, command, *rest])
+    """A build or test command, to its end (`_wait`: a device test no platform serves is refused with the hint)."""
+    return _wait([*head, command, *rest])
 
 
 #: the gate's report lines a failing run prints: everything but Bazel's progress chatter
@@ -399,17 +395,16 @@ def main(argv: list[str], workspace: Path) -> int:
     rest = [*urgency, *(placement.task_flags() if command in BUILDS or command in TESTS or command == "run" else []),
             *rest]
     if command == "coverage":
-        raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's and would run "
-                         "outside the quiet lock, and the graph has no coverage target")
+        raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's, and the graph has "
+                         "no coverage target")
     if command in floor.FLOORED:
         worktrees.sweep(workspace)
         floor.hold(command, workspace)
         contents.trim_if_due()
     dev_config_link(workspace)
-    #: THE HOST AGENT before the rc, on every machine: the build phase's quiet lock is its, this machine's platform's
-    #: clock grant is its offer, every worker's container mounts its directory, and the connection kept through the
-    #: command (inherited
-    #: by the Bazel it execs) keeps it from idling out under a build whose tests will ask it for their locks
+    #: THE HOST AGENT before the rc, on every machine: this machine's platforms' lock grants are its offers, every
+    #: worker's container mounts its directory, and the connection kept through the command (inherited by the Bazel it
+    #: execs) keeps it from idling out under a build whose actions will ask it for their locks
     agent.keep()
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
@@ -428,24 +423,6 @@ def main(argv: list[str], workspace: Path) -> int:
     head = [real, *startup, *build_limit.startup(workspace), f"--bazelrc={machine_rc()}",
             *([f"--bazelrc={own}"] if own else [])]
     build_limit.hold(workspace, head, command)
-    if command in BUILDS:
-        return building(head, command, rest)
-    if command in TESTS:
-        built = building(head, "build", [w for w in rest if w.split("=")[0] not in TEST_SUMMARY_ONLY])
-        if built:
-            return built
-    elif command == "run" and not any(w.startswith("--script_path") for w in rest):
-        #: the run's build under the quiet lock writes the launch script, which then runs holding nothing
-        scratch = Path(config.machine("host.scratch"))
-        scratch.mkdir(parents=True, exist_ok=True)
-        fd, script = tempfile.mkstemp(prefix="bazel_run_", suffix=".sh", dir=scratch)
-        os.close(fd)
-        built = building(head, command, [f"--script_path={script}", *rest])
-        text = Path(script).read_text() if not built else ""
-        os.unlink(script)
-        if built:
-            return built
-        os.execv("/bin/bash", ["/bin/bash", "-c", text])
-    elif command == "run":
+    if command in BUILDS or command in TESTS:
         return building(head, command, rest)
     os.execv(real, [*head, *([command] if command else []), *rest])

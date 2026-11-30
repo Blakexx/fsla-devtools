@@ -1,7 +1,9 @@
 """The one worker (fsla_devtools.graph.worker, worker_program): every action's entrypoint runs its command in its own
 directory with a fresh HOME and TMPDIR, in a process group killed whole at its end, its exit code the action's, under the
-host agent's locks -- a GPU worker's card lock exclusive where its platform asks the card to itself, shared else -- and
-inside linux-sandbox with exactly its provider's features; the worker's relays carry a connection through a socket
+host agent's locks its declared needs name -- the quiet lock shared, exclusive under host_quiet; a GPU worker's card
+lock exclusive where the action asks the card to itself, shared else; the clock lock at the card's default or a stated
+level -- a need the worker can never grant refused at once (a routing bug), and inside linux-sandbox with exactly its
+provider's features; the worker's relays carry a connection through a socket
 folder both ways; the layer's identity is its pins' and its files'. Run here with a fake agent and no linux-sandbox."""
 from __future__ import annotations
 
@@ -62,8 +64,9 @@ class Action(unittest.TestCase):
         self.assertEqual((self.action / "quiet").read_text(), "\n")
         self.assertTrue((root / "home").is_dir() and (root / "tmp").is_dir())
         held = (self.layer / "held.log").read_text()
-        self.assertIn("hold --dir /agent --quiet shared --", held)
+        self.assertIn("hold --dir /agent --holder worker action op-1 --quiet shared --", held)
         self.assertNotIn("--gpu", held)
+        self.assertNotIn("--clock", held)
         #: the action's own PWD is no part of it (a compile's is the fixed /proc/self/cwd)
         done = self.run_action(["bash", "-c", "pwd -P > where"], [], PWD="/proc/self/cwd")
         self.assertEqual((done.returncode, (self.action / "where").read_text().strip()), (0, str(self.action)), done.stderr)
@@ -85,19 +88,54 @@ class Action(unittest.TestCase):
         else:
             self.fail(f"the action's background child {pid} outlived it")
 
-    def test_a_gpu_worker_s_step_holds_its_card_exclusive_where_asked_and_says_the_lock_is_held(self):
+    def test_a_gpu_worker_s_step_holds_its_card_exclusive_where_asked_and_sees_it_alone(self):
         card = "GPU-1234"
-        done = self.run_action(["bash", "-c", 'echo "$CUDA_VISIBLE_DEVICES $FSLA_GPU_LOCK_HELD" > out'], [], card)
+        done = self.run_action(["bash", "-c", 'echo "$CUDA_VISIBLE_DEVICES ${FSLA_GPU_LOCK_HELD:-none}" > out'], [], card)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((self.action / "out").read_text().split(), [card, "step"])
+        #: no marker: no action takes a lock of its own
+        self.assertEqual((self.action / "out").read_text().split(), [card, "none"])
         self.run_action(["true"], [], card, FSLA_GPU_EXCLUSIVE="granted")
         self.run_action(["true"], [], card, FSLA_GPU_SLOTS="2")
         held = (self.layer / "held.log").read_text().splitlines()
         self.assertEqual([line.split("--gpu ")[1].split()[0] for line in held], ["shared", "exclusive", "exclusive"])
         self.assertTrue(all(f"--card {card}" in line for line in held))
-        #: "all": the box's and Modal's whole machine, no card named
+        #: "all": every card, none named; a box's machine card: the agent names its one card
         self.run_action(["true"], [], "all")
         self.assertNotIn("--card", (self.layer / "held.log").read_text().splitlines()[-1])
+        self.run_action(["true"], [], "machine")
+        self.assertIn("--card machine", (self.layer / "held.log").read_text().splitlines()[-1])
+
+    def test_every_declared_need_is_a_lock_its_worker_takes(self):
+        card = "GPU-1234"
+
+        def last() -> str:
+            return (self.layer / "held.log").read_text().splitlines()[-1]
+
+        self.run_action(["true"], [], card, FSLA_HOST_QUIET="granted")
+        self.assertIn("--quiet exclusive", last())
+        self.run_action(["true"], [], card, FSLA_GPU_EXCLUSIVE="granted", FSLA_GPU_CLOCK_LOCK="granted")
+        self.assertIn("--gpu exclusive --card GPU-1234 --quiet shared --clock default --", last())
+        self.run_action(["true"], [], card, FSLA_GPU_EXCLUSIVE="granted", FSLA_GPU_CLOCK_LOCK="granted",
+                        FSLA_GPU_CLOCK_MHZ="1410")
+        self.assertIn("--clock 1410 --", last())
+        #: what the step sees of its needs: nothing (the variables are the entrypoint's)
+        count = 'env | grep -c "^FSLA_GPU_CLOCK\\|^FSLA_HOST_QUIET\\|^FSLA_GPU_ARCH" > out || true'
+        done = self.run_action(["bash", "-c", count], [], card, FSLA_GPU_CLOCK_LOCK="granted", FSLA_HOST_QUIET="granted",
+                               FSLA_GPU_ARCH="sm_86")
+        self.assertEqual((done.returncode, (self.action / "out").read_text().strip()), (0, "0"), done.stderr)
+
+    def test_a_gpu_need_on_a_worker_with_no_gpu_is_refused_at_once_as_a_routing_bug(self):
+        from fsla_devtools.agent import server
+
+        for need in ({"FSLA_GPU_ARCH": "sm_90a"}, {"FSLA_GPU_EXCLUSIVE": "granted"}, {"FSLA_GPU_CLOCK_LOCK": "granted"}):
+            done = self.run_action(["touch", "ran"], [], None, **need)
+            self.assertEqual(done.returncode, server.REFUSED, done.stderr)
+            self.assertIn("ROUTING BUG", done.stderr)
+            self.assertFalse((self.action / "ran").exists())
+        self.assertFalse((self.layer / "held.log").exists())
+        #: a GPU test's XML spawn carries its platform's properties and needs no GPU
+        done = self.run_action([str(self.action / "tools/test/generate-xml.sh")], [], None, FSLA_GPU_ARCH="sm_90a")
+        self.assertNotEqual(done.returncode, server.REFUSED, done.stderr)
 
     def test_the_sandbox_runs_with_exactly_its_provider_s_features(self):
         log = self.layer / "sandboxed.log"

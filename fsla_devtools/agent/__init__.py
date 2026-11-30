@@ -1,7 +1,7 @@
 """THE HOST AGENT'S CLIENT (the agent is `fsla_devtools.agent.server`, README.md#the-host-agent): every lock of the
-machine -- the GPU lock, the quiet lock and the clock lock (`fsla_devtools.locks.gpu`, `fsla_devtools.locks.host`,
-`fsla_devtools.locks.clock`; Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its
-socket (`host.agent_dir`), the one lock input a sandboxed action reaches.
+machine -- the GPU lock, the quiet lock and the clock lock, which every action's worker takes for it
+(fsla_devtools.graph.worker: `fsla-host-agent hold`), and the machine's own tools' file locks (`fsla_devtools.locks.host`;
+Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its socket (`host.agent_dir`).
 
 ON EVERY MACHINE THAT BUILDS (a desk, CI) the front door starts the agent on demand (`ensure`) before a command and holds
 a connection for the command's whole run, so the agent never idles out under a build whose tests will need it; with no

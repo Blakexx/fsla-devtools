@@ -17,7 +17,9 @@ refused, naming it: `router.card_serves`), the desk a candidate for CPU work alo
 
 THE RULE, for each step the router asks about (`Placer.place`):
 1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
-   needs (a quiet host, `QUIET`, only on a box: every build here holds the quiet lock shared); a box FITS THE STEP'S
+   needs, each a lock its machine's host agent offers (Blake, 2026-11-29: locks are per machine, offered per provider
+   through its platforms -- a quiet host, `QUIET`, on the desk's cards and a box, never BuildBuddy's shared hosts; a
+   clock lock where the machine's agent offers one); a box FITS THE STEP'S
    EXPECTED RUN (below; T140) -- the step, after its start and its queue, ends before the box's end less
    `boxes.END_MARGIN_SECS`: a warm box's absolute end (its start plus its `minutes`, the watchdog's cap: the idle hold
    is the lease, the cap the absolute maximum), a fresh one's `minutes` -- and a warm box ending too soon is replaced by
@@ -81,6 +83,7 @@ from pathlib import Path
 from typing import Any
 
 from fsla_devtools import config
+from fsla_devtools.agent import server as _server
 
 #: a step's timeout where the router gives none: a test's is REAPI's Action.timeout; a device action's its exec property
 #: `action_timeout_s` (fsla_devtools.graph.router.TIMEOUT: Bazel 9.3.1 drops a build action's timeout requirement)
@@ -124,6 +127,9 @@ HISTORY_WRITE_SECS = 5
 #: the executors that are no box: the desk, each of its cards and BuildBuddy (fsla_devtools.graph.router.placed)
 DESK, DESK_GPU, BUILDBUDDY = "desk", "desk_gpu", "buildbuddy"
 HERE = (DESK, DESK_GPU, BUILDBUDDY)
+#: THE EXIT OF A STEP ITS WORKER REFUSED BEFORE IT RAN (fsla_devtools.agent.server.REFUSED, every action's entrypoint): a
+#: need its machine can never grant, a routing bug (`Placer.done`)
+REFUSED_EXIT = _server.REFUSED
 #: a quiet host's property (fsla_devtools.graph.platforms.QUIET): the step asks every slot of its executor
 QUIET = "host_quiet"
 #: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
@@ -187,6 +193,8 @@ class Reserved:
     #: its timeout, and when its box's end kills it where that comes first (`Option.cut_at`, else 0)
     timeout: float = 0.0
     cut_at: float = 0.0
+    #: its exec properties, its needs: what a routing bug names (`Placer.done`)
+    properties: dict = field(default_factory=dict)
 
 
 def step_timeout(request: dict) -> float:
@@ -717,11 +725,11 @@ class Placer:
         if not s.cpu and kind in (DESK, BUILDBUDDY):
             out.why = "it has no GPU: it runs CPU work alone (Bazel's host platform's actions, a test's XML spawn)"
             return out
-        if s.quiet and kind in (DESK, BUILDBUDDY):
-            out.why = ("a quiet host is a rented box's alone: every build here holds the quiet lock shared"
-                       if kind == DESK else "BuildBuddy's executors share their hosts: no quiet host")
+        if s.quiet and kind == BUILDBUDDY:
+            out.why = "BuildBuddy's executors share their hosts: no quiet host"
             return out
-        why = self._healthy(entry)
+        why = self._box_refuses(entry, s) if kind not in HERE and not s.cpu else None
+        why = why or self._healthy(entry)
         if why:
             out.why = why
             return out
@@ -742,21 +750,44 @@ class Placer:
 
     @staticmethod
     def _card_refuses(entry: dict, s: Step) -> str | None:
-        """Why a desk card does not take the step, or None: GPU work its card serves (`router.card_serves`), never a
-        quiet host."""
+        """Why a desk card does not take the step, or None: GPU work its card serves (`router.card_serves`: its grants,
+        a quiet host among them, are what the machine's host agent offers)."""
         from fsla_devtools.graph import router
 
         if s.cpu:
             return "a desk card runs GPU work alone: CPU work is the desk executor's"
-        if s.quiet:
-            return "a quiet host is a rented box's alone: every build here holds the quiet lock shared"
         return router.card_serves(entry["card"], {"properties": s.properties})
+
+    @staticmethod
+    def _box_refuses(entry: dict, s: Step) -> str | None:
+        """Why a box does not take the GPU step, or None: one of its platforms offers every need the step declares --
+        its architecture and each grant (the one capability match, `fsla_devtools.needs.unmet`). The router's routes
+        match a step by a subset of its properties, so this is the guarantee that a need beyond the route's is served
+        (the router the first layer, the worker's refusal the second)."""
+        from fsla_devtools import needs
+        from fsla_devtools.graph import platforms, router
+
+        props = s.properties
+        if router.ARCH_PROPERTY not in props:
+            return None
+        asked = [props[router.ARCH_PROPERTY]] + [g for g in platforms.GRANTS if props.get(g) == router.GRANTED]
+        best = None
+        for p in entry.get("platforms") or []:
+            offers = [p["properties"].get(router.ARCH_PROPERTY)] + [k for k, v in p["properties"].items()
+                                                                    if v == router.GRANTED]
+            lacking = needs.unmet(asked, offers)
+            if not lacking:
+                return None
+            best = lacking if best is None or len(lacking) < len(best) else best
+        return f"none of its platforms offers {', '.join(best or asked)}, which the step needs"
 
     def _queue(self, entry: dict, s: Step, ready: float) -> float:
         """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
-        are free, the steps placed on the executor freeing theirs at their expected ends."""
+        are free, the steps placed on the executor freeing theirs at their expected ends. A quiet step on a desk card
+        waits for the desk's every step, its CPU worker's and its other cards' too: the quiet lock is the machine's."""
         caps = entry["capacities"]
-        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"]]
+        here = (DESK, DESK_GPU) if s.quiet and entry["kind"] == DESK_GPU else ()
+        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"] or r.kind in here]
         if s.quiet:
             needs = {"gpu": caps["gpu"], "cpu": caps["cpu"]}
         elif entry["kind"] == DESK_GPU and s.exclusive:
@@ -939,7 +970,7 @@ class Placer:
             else step_timeout(request)
         return Step(timeout=timeout, digest=request.get("command_digest") or "", value=time_value(request),
                     need=int(props.get(router.SLOTS) or 1), task=task_of(request),
-                    clock=props.get("gpu_clock_lock") == router.GRANTED, cpu=cpu,
+                    clock=props.get("gpu_clock_lock") == router.GRANTED or bool(props.get(router.CLOCK_MHZ)), cpu=cpu,
                     quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {},
                     properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED)
 
@@ -986,7 +1017,7 @@ class Placer:
         self.reserved[operation] = Reserved(operation, chosen.scheduler, kind, chosen.worst,
                                             last + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
-                                            timeout=s.timeout, cut_at=chosen.cut_at)
+                                            timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -1045,6 +1076,8 @@ class Placer:
                                                             "duration_s", "retried", "error")},
                            **({"cut_at_box_end": True, "cut_at": round(held.cut_at, 1), "timeout_s": held.timeout}
                               if cut else {})})
+        if request.get("outcome") == "result" and request.get("exit_code") == REFUSED_EXIT:
+            self._routing_bug(request, held, entry)
         return {}
 
     def _faulting(self, digest: str) -> str | None:
@@ -1059,6 +1092,33 @@ class Placer:
         again = STEP_FAULT_SECS - (self.now() - kept[-1][0])
         return (f"this step's last {len(kept)} attempts ended without a result (the last: {kept[-1][1]}); it is placed "
                 f"again in {again:.0f} s, or once its executors are fixed and the placer restarted")
+
+    def _routing_bug(self, request: dict, held: Reserved | None, entry: dict | None) -> None:
+        """A ROUTING BUG (Blake, 2026-11-29: the router is the first layer, the worker the second): the worker refused
+        the step before it ran, since its machine can never grant one of its needs (the entrypoint's exit
+        `REFUSED_EXIT`, its reason on the step's stderr) -- so this placer placed it where a need cannot be served.
+        Logged with the action, the executor, its needs and the ones the executor's entry lacks, never retried (a
+        non-zero exit is a result)."""
+        from fsla_devtools.graph import platforms, router
+
+        props = held.properties if held else {}
+        needs = sorted(k for k, v in props.items() if k in platforms.GRANTS and v == router.GRANTED)
+        if props.get(router.ARCH_PROPERTY):
+            needs.insert(0, f"{router.ARCH_PROPERTY}={props[router.ARCH_PROPERTY]}")
+        lacking: list[str] | str = "unknown (the step was not placed by this placer)"
+        if entry is not None and held is not None:
+            if entry["kind"] == DESK_GPU:
+                lacking = router.card_serves(entry["card"], {"properties": props}) or "none by its entry"
+            elif entry["kind"] in (DESK, BUILDBUDDY):
+                lacking = "a GPU" if props.get(router.ARCH_PROPERTY) else "none by its entry"
+            else:
+                lacking = "none by its entry: its box's agent offers less than its platforms grant"
+        record = {"operation": request.get("operation"), "scheduler": request.get("scheduler"),
+                  "step": request.get("command_digest"), "needs": needs, "lacking": lacking,
+                  "why": "the worker refused the step before it ran: its machine can never grant a need the step "
+                         "declares, so the placer placed it where that need cannot be served"}
+        self._log("routing_bug", record)
+        print(f"placer: ROUTING BUG -- {json.dumps(record, sort_keys=True)}", file=sys.stderr, flush=True)
 
     def _cut(self, held: Reserved, request: dict) -> bool:
         """Whether an attempt placed where its box's end comes before its timeout (`Reserved.cut_at`) was killed at

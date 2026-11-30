@@ -18,7 +18,7 @@ nothing. The environment extension is `bazel/extensions.bzl`, its repository rul
 - a workspace's front door stub (`stub_test`): `private/build/stub.bzl`
 - the hermetic check (`hermetic_test`): `private/build/hermetic.bzl`
 - the Starlark layout lint (`starlark_layout_test`): `private/build/layout.bzl`
-- the measurement rules: a cell (`cell.bzl`), bundles and entries (`timing.bzl`), sessions and device sessions
+- the measurement rules: a cell (`cell.bzl`), bundles and entries (`timing.bzl`), device sessions
   (`session.bzl`), instruments (`instrument.bzl`), the diff (`diff.bzl`) and the results store (`results.bzl`), each under
   `private/build/`
 
@@ -60,8 +60,6 @@ load("//bazel/private/build:gpu.bzl", _NEEDS = "NEEDS")
 load(
     "//bazel/private/build:session.bzl",
     _device_session = "device_session",
-    _interleaved_timing = "interleaved_timing",
-    _measure_memory = "measure_memory",
 )
 load(
     "//bazel/private/build:store.bzl",
@@ -145,9 +143,7 @@ timing_bundle = _timing_bundle
 timing_entry = _timing_entry
 diff_side = _diff_side
 exported_entry = _exported_entry
-interleaved_timing = _interleaved_timing
 device_session = _device_session
-measure_memory = _measure_memory
 InstrumentInfo = _InstrumentInfo
 instrument = _instrument
 diff_verdict = _diff_verdict

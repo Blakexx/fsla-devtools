@@ -143,8 +143,8 @@ def _script(path: str, text: str) -> str:
 
 
 #: AN ACTION IN THE SANDBOX is the one entrypoint every worker runs (fsla_devtools.graph.worker: its layer written in at
-#: setup, `layer_script`), its sandbox `filesystem` (linux-sandbox's own network namespace mounts a sysfs gVisor refuses:
-#: T52's check), its card's GPU lock and the quiet lock the sandbox's host agent's
+#: setup, `layer_script`), no linux-sandbox feature (`Provider.sandbox_holds`), the locks its needs name of the
+#: sandbox's host agent: its one card's GPU lock and the quiet lock
 #: THE SANDBOX'S HOST AGENT (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds): the
 #: agent's own file (fsla_devtools.agent.server: the standard library alone) as root, its clock backend none (a Modal
 #: sandbox withholds `gpu_clock_lock`), started detached at setup and serving until the sandbox ends
@@ -351,6 +351,12 @@ class Modal:
     avoids = {"kind": "sandbox", "volume_warm": True}
     #: Modal's GPUs lock no clock (its gVisor runtime gives no host control; its VM runtime takes no GPU)
     withholds = ("gpu_clock_lock",)
+    #: THE SANDBOX FEATURES ITS ACTIONS CAN HOLD (amendment 6), none: under gVisor linux-sandbox's read-only binds of the
+    #: image's /bin, /usr and /lib do not hold (T166's live proof, 2026-11-29: an action wrote /usr, mountinfo rw) and
+    #: the sandbox's root is not read-only, so `filesystem` would be a claim, never a guarantee; its own network
+    #: namespace mounts a sysfs gVisor refuses (T52's check), so `network` neither. An entry naming one is refused
+    #: (fsla_devtools.graph.router); its actions run in the hardened sandbox alone, its firewall holding it to the router
+    sandbox_holds: tuple[str, ...] = ()
     #: the sandbox ends itself after the idle hold (`_IDLE_END`, by the box-side idle guard)
     ends_idle = True
     #: the providers' key reaches the sandbox as Modal's secret, not over ssh (fsla_devtools.graph.gpu._worker_up)

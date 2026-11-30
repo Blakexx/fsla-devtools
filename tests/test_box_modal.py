@@ -312,7 +312,7 @@ class SandboxAgent(unittest.TestCase):
                         script.index("cat > /opt/fsla-worker/bin/fsla-action"))
         action = script.split("cat > /opt/fsla-worker/bin/fsla-action <<'FSLA_EOF'\n")[1].split("FSLA_EOF")[0]
         self.assertIn('if [ "${FSLA_HOST_QUIET:-}" = granted ]; then quiet_mode=exclusive; fi', action)
-        self.assertIn('lock=(/opt/fsla-worker/bin/fsla-host-agent hold --dir "$FSLA_AGENT_DIR")', action)
+        self.assertIn('lock=(/opt/fsla-worker/bin/fsla-host-agent hold --dir "$FSLA_AGENT_DIR" --holder', action)
         self.assertIn('lock+=(--gpu "$gpu_mode")', action)
         self.assertIn(f"cat > /opt/fsla-worker/bin/fsla-host-agent <<'FSLA_EOF'\n{agent.SERVER.read_text().strip()}",
                       script)
@@ -593,6 +593,21 @@ class Providers(_Modal):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SandboxHolds(unittest.TestCase):
+    """T166's live proof (2026-11-29): under Modal's gVisor an action wrote /usr -- linux-sandbox's read-only binds do
+    not hold there -- so Modal's actions hold no sandbox feature, and an entry declaring one is refused: a declared
+    feature is a guarantee. A box holds both."""
+
+    def test_modal_holds_no_sandbox_feature_and_an_entry_naming_one_is_refused(self):
+        from fsla_devtools.graph import router
+
+        self.assertEqual((boxes.sandbox_holds("modal"), boxes.sandbox_holds("nebius")),
+                         ((), ("filesystem", "network")))
+        self.assertEqual(router.PROVIDER_SANDBOX["modal"], [])
+        why = router._provider_invalid("modal", {"key_file": "/k", "sandbox": ["filesystem"]})
+        self.assertIn("sandbox names ['filesystem'], which its actions cannot hold (it holds none)", why)
 
 
 class Boot(unittest.TestCase):

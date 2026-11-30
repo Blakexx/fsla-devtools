@@ -9,9 +9,8 @@ by quantity under one rule (`strategies.py`); and a diff's gate over that verdic
 sides' runfiles are laid out, starts `fsla_devtools.diff.side` for each side on the side's bundle's interpreter (the
 tensors go to a scratch directory that never outlives the run), then compares. Over host sides it is the rule's action,
 seeing no device; over a side on the device it is a DEVICE ACTION (`diff_verdict(needs = [...])`, routed by its needs
-like a device test), run only where the platform holds the device (`HELD`, an executor's: it takes none of this
-machine's locks, and the verdict records the devices it ran on), and refused on this machine's own platform, whose build
-holds the quiet lock shared. Its output is a build output like a host verdict's, so the gate and the store read it.
+like a device test), its worker holding what its needs name (it takes no lock of its own), the verdict recording the
+devices it ran on. Its output is a build output like a host verdict's, so the gate and the store read it.
 
 THE CLAIM. `expect` "same" is a gate on an invariant (a refactor that changed no number, a kernel inside its oracle's
 band), "different" the non-vacuity half -- a planted difference that must be seen. A cell either side failed to
@@ -130,16 +129,11 @@ def message(out: dict) -> str:
 
 def verdict(left: Path, right: Path, *, strategy: str, params: dict, expect: str, minimum: int, threads: int,
             tree: Path = Path("."), read_devices=None) -> dict:
-    """Both sides produced into a scratch directory of this run, then compared; over a side on the device only where the
-    platform holds it (`HELD`), the devices it ran on recorded (`read_devices`, `nvidia-smi` by default)."""
-    from ..timing.session import HELD
+    """Both sides produced into a scratch directory of this run, then compared; over a side on the device, the devices
+    it ran on recorded (`read_devices`, `nvidia-smi` by default)."""
     from ..timing.session import devices as smi
 
     devices = any(json.loads(p.read_text()).get("device") for p in (left, right))
-    if devices and os.environ.get(HELD) != "platform":
-        raise SystemExit("DIFF REFUSED: a verdict over a side on the device runs only on a platform that holds the "
-                         "device (an executor's), as a device action; on this machine's own platform the build holds "
-                         "the quiet lock a device measurement takes")
     with tempfile.TemporaryDirectory(prefix="diff-") as scratch:
         sides = [_side(p, tree, Path(scratch) / name, threads) for p, name in ((left, "left"), (right, "right"))]
         out = compare(*sides, strategy=strategy, params=params, expect=expect, minimum=minimum)

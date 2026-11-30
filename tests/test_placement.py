@@ -23,6 +23,11 @@ from fsla_devtools import config
 from fsla_devtools.graph import box_modal, box_nebius, boxes, placement, router
 
 H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [], "exec_properties": {"gpu_slots": "1"}}
+#: a box's clock-locked platform (Modal withholds the clock lock) and a quiet host's
+CLOCKED = {"name": "h100_clock", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_clock_lock", "gpu_exclusive"],
+           "exec_properties": {"gpu_slots": "4"}}
+QUIETED = {"name": "h100_quiet", "arch": "sm_90a", "backend": "executor", "grants": ["host_quiet"],
+           "exec_properties": {"gpu_slots": "4"}}
 WHOLE = {"name": "h100_whole", "arch": "sm_90a", "backend": "executor", "grants": ["gpu_counters", "gpu_exclusive"],
          "exec_properties": {"gpu_slots": "4"}}
 #: Modal's sandbox and a Nebius box, as their settings price them: $5.28 and $2.52 a running hour
@@ -92,16 +97,16 @@ class _Placement(unittest.TestCase):
         executors = [
             {"modal": {"key_file": str(self.root / "modal.toml"), "book": str(self.root / "modal-book.json"),
                        "log": str(self.root / "modal.log"), "ssh_key": str(self.root / "key"), **(modal or {})},
-             "platforms": ["h100", "h100_whole"]},
+             "platforms": ["h100", "h100_whole", "h100_quiet"]},
             {"nebius": {"key_file": str(self.root / "nebius.json"), "image": "fsla-box", "policy": "p",
                         "profile": "bench", "project": "project-1", "subnet": "s",
                         "book": str(self.root / "nebius-book.json"), "log": str(self.root / "nebius.log"),
                         "ssh_key": str(self.root / "key"), **(nebius or {})},
-             "platforms": ["h100", "h100_whole"]},
+             "platforms": ["h100", "h100_whole", "h100_clock", "h100_quiet"]},
         ]
         value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
                  "router": declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
-                            "executors": executors}), "gpu_platforms": [H100, WHOLE], **host}
+                            "executors": executors}), "gpu_platforms": [H100, WHOLE, CLOCKED, QUIETED], **host}
         (self.root / "host.json").write_text(json.dumps(value))
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
@@ -472,7 +477,7 @@ class BoxState(_Placement):
 class Clock(_Placement):
     def test_a_clock_lock_step_goes_only_to_a_box_whose_agent_offers_the_clock_lock(self):
         self.warm("nebius")
-        props = {"gpu_arch": "sm_90a", "gpu_clock_lock": "granted", "gpu_slots": "4"}
+        props = {"gpu_arch": "sm_90a", "gpu_clock_lock": "granted", "gpu_exclusive": "granted", "gpu_slots": "4"}
         option = self.placer.assess("NEBIUS_1", 30, "s", 30.0, 4, "T1", clock=True)
         self.assertIn("offers no clock lock", option.why)
         self.states["nebius"][0]["agent"] = {"ok": True, "offers": ["lock_gpu", "lock_clock"]}
@@ -566,6 +571,43 @@ class Money(_Placement):
             self.assertEqual(provider.price().dph, round(2.50 + 0.02, 4))
         #: no billing contract named: its book is not reconciled, and says why
         self.assertIn("no billing_contract", provider.billed(None).why)
+        #: THE EXPORT'S REPLY AS THE CLI PRINTS IT (recorded 2026-11-29, its URL a stand-in): the create's `--format`
+        #: is the export's, so its reply is YAML; the export succeeded, its download a tar.gz of the FOCUS CSVs
+        reply = ("metadata:\n  id: billingonetimeexport-e00dkr5y82n7x2fjkm\n  parent_id: contract-1\n"
+                 '  created_at: "2026-11-29T22:22:33.490099Z"\nspec:\n  format: EXPORT_FORMAT_FOCUS_1_2_CSV\n'
+                 "  start_period: 2026-11\n  end_period: 2026-11\nstatus:\n  state: ONE_TIME_EXPORT_STATE_SUCCESS\n"
+                 "  download_url: https://storage.example/export.tar.gz?X-Amz-Expires=900&x-id=GetObject\n"
+                 '  expires_at: "2026-12-06T22:22:33.490099Z"\n\n')
+        self.assertEqual(box_nebius.export_reply(reply), ("billingonetimeexport-e00dkr5y82n7x2fjkm",
+                                                          "https://storage.example/export.tar.gz?X-Amz-Expires=900&x-id=GetObject"))
+        self.assertEqual(box_nebius.export_reply(reply.split("status:")[0]), ("billingonetimeexport-e00dkr5y82n7x2fjkm",
+                                                                              None))
+        csv = ("BilledCost,SubAccountId,ResourceId,ChargePeriodStart,ChargePeriodEnd\n"
+               "1.25,project-1,computeinstance-a,2026-11-29 10:00:00,2026-11-29 11:00:00\n"
+               "9.00,project-2,computeinstance-b,2026-11-29 10:00:00,2026-11-29 11:00:00\n")
+        import io
+        import tarfile
+
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+            for name in ("part-0.csv", "part-1.csv"):
+                body = csv.encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        contracted = box_nebius.Nebius({**provider.s, "billing_contract": "contract-1"})
+        with mock.patch.object(contracted, "cli", return_value=(0, reply, "waiting for operation ...\n")), \
+                mock.patch("urllib.request.urlopen", return_value=Reply(packed.getvalue())):
+            billed = contracted.billed("2026-11")
+        self.assertEqual((billed.dollars, billed.as_of, len(billed.items)), (2.5, "2026-11-29T11:00Z", 2))
 
 
 class Timeout(unittest.TestCase):
@@ -733,17 +775,67 @@ class DeskCards(_Desk):
         #: the desk executor runs no GPU work
         self.assertIn("it has no GPU", self.option("DESK")["why"])
 
+    def test_no_step_is_placed_where_one_of_its_needs_cannot_be_served(self):
+        """THE ROUTER IS THE FIRST LAYER (Blake, 2026-11-29: "ideally the router should guarantee this doesn't happen,
+        but it's good to have multiple layers of trust"; the worker refuses the rest): for every need set, the
+        executors the route sends it to and the placer takes are only those that offer every need -- a desk card its
+        architecture and grants, a box a platform granting them (its clock lock only where its host agent offers
+        it), never the desk's CPU worker nor BuildBuddy GPU work."""
+        import itertools
+
+        from fsla_devtools import needs
+        from fsla_devtools.graph import platforms
+
+        self.configure_desk()
+        routes = router.routes(router.settings())
+        for agent in ([], ["lock_clock"]):
+            self.warm("nebius")
+            self.states["nebius"][0]["agent"] = {"ok": True, "offers": ["gpu_lock", "quiet_lock", *agent]}
+            for arch, picked in itertools.product(("sm_86", "sm_90a"), itertools.product((0, 1), repeat=4)):
+                grants = [g for g, on in zip(platforms.GRANTS, picked, strict=True) if on]
+                if "gpu_clock_lock" in grants and "gpu_exclusive" not in grants:
+                    continue
+                props = {"gpu_arch": arch, "gpu_image": router.box_image(), "gpu_slots": "1",
+                         **dict.fromkeys(grants, router.GRANTED)}
+                route = next((r for r in routes if r["match"].items() <= props.items()), None)
+                if route is None:
+                    continue
+                step = self.placer.step({"properties": props, "timeout_s": 60, "command_digest": "x"})
+                for scheduler in route["place"]:
+                    option = self.placer._assess(scheduler, step)
+                    if not option.ok:
+                        continue
+                    entry = self.placer.entries[scheduler]
+                    if entry["kind"] == placement.DESK_GPU:
+                        offers = [entry["card"]["arch"], *entry["card"]["grants"]]
+                    elif entry["kind"] in (placement.DESK, placement.BUILDBUDDY):
+                        offers = []
+                    else:
+                        offers = [w for p in entry["platforms"] if p["properties"].items() <= props.items()
+                                  for w in (p["properties"][router.ARCH_PROPERTY],
+                                            *(k for k, v in p["properties"].items() if v == router.GRANTED))]
+                        offers = [w for w in offers if w != "gpu_clock_lock" or "lock_clock" in agent]
+                    self.assertEqual(needs.unmet([arch, *grants], offers), [],
+                                     (scheduler, arch, grants, agent, route["match"]))
+
     def test_a_step_its_card_cannot_serve_is_refused_there_naming_why(self):
         self.configure_desk()
         self.warm("nebius")
-        self.assertEqual(self.gpu(arch="sm_90a"), {"scheduler": "NEBIUS_0"})
+        self.assertEqual(self.gpu(arch="sm_90a", grants=()), {"scheduler": "NEBIUS_0"})
         self.assertIn("its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a",
                       self.option("DESK_GPU_0")["why"])
-        #: a grant the card lacks (no agent here offers the clock lock), and a quiet host, are refused too
+        #: a grant the card lacks (no agent here offers the clock lock) is refused too; a quiet host the card serves
+        #: (the machine's agent offers its quiet lock), the whole desk drained for it
         refused = self.gpu(operation="g-2", grants=("gpu_exclusive", "gpu_clock_lock"))["refused"]
-        self.assertIn("desk_gpu: its card offers no gpu_clock_lock (it grants gpu_exclusive)", refused)
-        self.gpu(operation="g-3", grants=("host_quiet",))
-        self.assertIn("a quiet host is a rented box's alone", self.option("DESK_GPU_0")["why"])
+        self.assertIn("desk_gpu: its card offers no gpu_clock_lock (it grants gpu_exclusive, host_quiet)", refused)
+        self.placer.reserved["cpu"] = placement.Reserved("cpu", "DESK", "desk", 0.0, self.now + 4000, 0, slots=0,
+                                                         begin=self.now - 60, end=self.now + 300, cpu=1)
+        self.gpu(operation="g-3", grants=("gpu_exclusive", "host_quiet"))
+        card = self.option("DESK_GPU_0")
+        self.assertTrue(card["ok"], card["why"])
+        self.assertAlmostEqual(card["queue_wait"], 300.0)
+        self.placer.reserved.pop("g-3", None)
+        del self.placer.reserved["cpu"]
         #: and with nothing else to take it, the refusal names the card's reason
         refused = self.placer.handle({"op": "place", "operation": "g-4", "candidates": ["DESK_GPU_0"],
                                       "timeout_s": 60, "properties": {"gpu_arch": "sm_90a"}, "attempt": 0})
@@ -794,7 +886,7 @@ class Reload(_Desk):
     def test_a_settings_change_reaches_a_running_placer(self):
         self.configure_desk()
         self.warm("nebius")
-        self.gpu("g-1", arch="sm_90a")
+        self.gpu("g-1", arch="sm_90a", grants=())
         self.assertAlmostEqual(self.option("NEBIUS_0")["price_dph"], NEBIUS_DPH)
         #: the machine config's price changes, the placer not restarted: the next step sees it
         doc = json.loads((self.root / "host.json").read_text())
@@ -802,7 +894,7 @@ class Reload(_Desk):
         (self.root / "host.json").write_text(json.dumps(doc))
         self.placer.watched = (0.0, self.placer.watched[1])
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
-            self.gpu("g-2", arch="sm_90a")
+            self.gpu("g-2", arch="sm_90a", grants=())
         self.assertEqual(self.option("NEBIUS_0")["price_dph"], 9.5)
         self.assertIn("the machine config (price_dph)", self.option("NEBIUS_0")["price_source"])
         reloads = [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()
@@ -811,7 +903,7 @@ class Reload(_Desk):
         #: a config the placer refuses leaves the settings as they were
         (self.root / "host.json").write_text("{not json")
         self.placer.watched = (0.0, self.placer.watched[1])
-        self.gpu("g-3", arch="sm_90a")
+        self.gpu("g-3", arch="sm_90a", grants=())
         self.assertEqual(self.option("NEBIUS_0")["price_dph"], 9.5)
 
 
@@ -996,11 +1088,12 @@ class QuietHost(_Placement):
         [modal] = [o for o in Objective.log(self)[-1]["options"] if o["scheduler"] == "MODAL_0"]
         self.assertGreater(modal["queue_wait"], 0)
 
-    def test_a_quiet_host_is_never_the_desk_s_and_is_in_the_need_vocabulary(self):
+    def test_a_quiet_host_is_never_declared_and_is_in_the_need_vocabulary(self):
+        """The desk's cards grant it exactly when its host agent offers the quiet lock (`router.desk_gpus`)."""
         from fsla_devtools.graph import platforms
 
         self.assertIn("host_quiet", platforms.GRANTS)
-        self.assertIn("never this machine's", platforms.grants_invalid(["host_quiet"]))
+        self.assertIn("host_quiet is never declared", platforms.grants_invalid(["host_quiet"]))
         #: it is a grant, so its platform's exec property: every action on it carries it, its cache key
         self.assertEqual(router.routing_properties({"arch": "sm_90a", "grants": ["host_quiet"]}),
                          {"gpu_arch": "sm_90a", "host_quiet": "granted"})

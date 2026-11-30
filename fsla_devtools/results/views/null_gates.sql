@@ -1,4 +1,4 @@
--- Every finding of every stored null gate (fsla-devtools' `interleaved_timing(null_gate = True)`, stored at its target's
+-- Every finding of every stored null gate (fsla-devtools' `device_session(null_gate = True)`, stored at its target's
 -- label, `target`): an entry on a cell timed against a copy of itself in a second worker. `trusted` is 1 when the per-rep
 -- ratios of the two copies put one inside their interquartile range, 0 when they find a worker's bias, null when a copy
 -- could not run (`error`). `owner`, `label`, `arm` and `git_sha` read as in `timing_members`; a gate of the declared
