@@ -38,7 +38,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # the prompt's code: fsla-devtools at this commit (raised when the prompt changes: to the commit that changes it, which
   # lands with the raise; the base branch's review, not this one, reviews that PR)
-  PROMPT_URL: https://raw.githubusercontent.com/Blakexx/fsla-devtools/f9bd40532620b9b4c39af76f7a253712e230db3d/fsla_devtools/merge_queue/review.py
+  PROMPT_URL: https://raw.githubusercontent.com/Blakexx/fsla-devtools/f8aac6d14268ccd8e4371b1c8c4d05312ed82613/fsla_devtools/merge_queue/review.py
 
 jobs:
   review:
