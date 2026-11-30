@@ -158,9 +158,61 @@ BUILDBUDDY_SCHEDULER = "BUILDBUDDY"
 #: the AC's local tier, on the slowest filesystem tier, in GiB (an action result is a few hundred bytes)
 AC_GB = 1
 GIB = 1024**3
-#: how often the supervisor reads the idle rule, and how long a start waits for NativeLink's health
+#: how often the supervisor reads the idle rule
 POLL_SECS = 30
-START_SECS = 60
+#: A START WAITS AS LONG AS NATIVELINK WORKS (no fixed window): its filesystem stores read every file's metadata before
+#: it listens, which is seconds with the metadata cached and a minute or more where the machine's memory pressure has
+#: evicted it (the start's own syscalls and reads, `StartWatch`); a start whose NativeLink does no work for
+#: `START_STALL_SECS` is the one refused, and none waits past `START_CAP_SECS`
+START_STALL_SECS = 60
+START_CAP_SECS = 1800
+
+
+def _progress(pid: int) -> tuple[int, ...] | None:
+    """A process's work so far, or None where it is gone: its read and write syscalls and bytes (`/proc/<pid>/io`), its
+    CPU ticks (`/proc/<pid>/stat`) and its threads' context switches (`task/*/status`: a thread that waits on the disk
+    for a file's metadata -- a store's scan, whose `statx` calls no I/O counter counts -- switches out each time) --
+    each only grows while it does anything."""
+    try:
+        io = dict(line.split(": ") for line in Path(f"/proc/{pid}/io").read_text().splitlines())
+        ticks = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[11:13]
+        switches = 0
+        for status in Path(f"/proc/{pid}/task").glob("*/status"):
+            for line in status.read_text().splitlines():
+                if "ctxt_switches:" in line:
+                    switches += int(line.split()[-1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return (*(int(io[k]) for k in ("syscr", "syscw", "rchar", "wchar")), *(int(t) for t in ticks), switches)
+
+
+class StartWatch:
+    """A NativeLink start's progress (`_progress`, read through `read`): `stalled()` once it has done nothing for
+    `stall` seconds or `cap` have passed; `said()` what it has done, for the log."""
+
+    def __init__(self, pid: int, stall: float = START_STALL_SECS, cap: float = START_CAP_SECS,
+                 read=_progress, now=time.time):
+        self.pid, self.stall, self.cap, self.read, self.now = pid, stall, cap, read, now
+        self.began = self.moved = now()
+        self.first = self.last = read(pid)
+
+    def stalled(self) -> str | None:
+        """Why the start is given up, or None while it works: it stopped working, or the cap passed."""
+        seen, at = self.read(self.pid), self.now()
+        if seen is not None and seen != self.last:
+            self.last, self.moved = seen, at
+        if at - self.began > self.cap:
+            return f"NativeLink had not started after {self.cap:.0f} s"
+        if at - self.moved > self.stall:
+            return f"NativeLink did no work for {self.stall:.0f} s ({self.said()})"
+        return None
+
+    def said(self) -> str:
+        """The start so far: its seconds, its syscalls and the megabytes it read."""
+        if self.first is None or self.last is None:
+            return f"{self.now() - self.began:.1f} s"
+        return (f"{self.now() - self.began:.1f} s, {self.last[6] - self.first[6]} context switches, "
+                f"{self.last[0] - self.first[0]} read syscalls, {(self.last[2] - self.first[2]) / 1e6:.1f} MB read")
 #: Bazel's own idle default, the rule's when `host.server_idle_secs` is null
 BAZEL_IDLE_SECS = 3 * 3600
 LOCK = "router"
@@ -1474,8 +1526,15 @@ def _start(text: str, digest: str, port: int, image: str = "") -> None:
         child = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.router", "serve", str(unfilled), digest,
                                   str(port), image], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, cwd=folder,
                                  start_new_session=True)
-    deadline = time.time() + START_SECS
+    #: the supervisor gives its NativeLink up once it stalls (`StartWatch`); this waits for the supervisor, at most the cap
+    deadline = time.time() + START_CAP_SECS + START_STALL_SECS
+    began = time.time()
+    say_at = began + 15
     while time.time() < deadline:
+        if time.time() >= say_at:
+            print(f"router: NativeLink is still starting ({time.time() - began:.0f} s: its stores read their files' "
+                  "metadata first)", file=sys.stderr)
+            say_at += 15
         state = _state()
         if state and state.get("supervisor") == child.pid and state.get("ready"):
             print(f"router: NativeLink {pinned.read_pin(PIN)['version']} at grpc://localhost:{port} (pid "
@@ -1637,7 +1696,7 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
         os._exit(0)
 
     signal.signal(signal.SIGTERM, terminated)
-    deadline = time.time() + START_SECS
+    watch = StartWatch(proc.pid)
     while not healthy(port) or listener(port) != proc.pid:
         if healthy(port) and listener(port) not in (None, proc.pid):
             #: another router answers on the port: this start's NativeLink never bound it
@@ -1646,10 +1705,14 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
                                             "port (host.router.port)\n")
             stop()
             return 1
-        if proc.poll() is not None or time.time() > deadline:
+        why = watch.stalled()
+        if proc.poll() is not None or why:
+            if why:
+                (folder / "refused").write_text(f"{why}\n")
             stop()
             return 1
         time.sleep(0.2)
+    print(f"router: NativeLink ready ({watch.said()})", flush=True)
     if routing and desk_runs(routing) and image:
         def say(text: str) -> None:
             print(text, flush=True)

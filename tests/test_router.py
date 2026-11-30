@@ -1073,3 +1073,46 @@ class Owner(Machine):
     def test_no_view_of_the_machine_config_is_kept_for_an_old_pin(self):
         #: amendment 5: a reference is a commit whose own pins read the router's config; the direct view is gone
         self.assertFalse(hasattr(router, "direct_view") or hasattr(router, "config_for"))
+
+
+class StartWatch(unittest.TestCase):
+    """A NativeLink start waits as long as NativeLink works (2026-11-30: its stores' scan of 128,616 files took 0.3 s
+    with their metadata cached and 52 s, then past the old fixed 60 s window, under the machine's memory pressure): only a
+    start that does no work for the stall window is refused, and none waits past the cap."""
+
+    def watch(self, steps: list[tuple[int, ...] | None], stall: float = 60.0, cap: float = 1800.0):
+        self.t = 0.0
+        seen = iter(steps)
+        return router.StartWatch(1, stall=stall, cap=cap, read=lambda pid: next(seen), now=lambda: self.t)
+
+    def test_a_start_that_keeps_working_is_never_refused_however_long_it_takes(self):
+        w = self.watch([(i, 0, i * 4096, 0, i, 0, 3 * i) for i in range(400)])
+        #: 1700 s of a start that reads all along, 30 times the stall window
+        for _ in range(170):
+            self.t += 10.0
+            self.assertIsNone(w.stalled())
+        self.assertIn("1700.0 s, 510 context switches, 170 read syscalls", w.said())
+
+    def test_a_scan_blocked_on_the_disk_is_work_by_its_context_switches(self):
+        """A store's scan waits on the disk for each file's metadata: no CPU, no read syscall, only its switches."""
+        w = self.watch([(5, 0, 100, 0, 1, 0, n) for n in range(0, 400, 2)])
+        for _ in range(150):
+            self.t += 10.0
+            self.assertIsNone(w.stalled())
+
+    def test_a_start_that_does_nothing_for_the_stall_window_is_refused_saying_so(self):
+        w = self.watch([(5, 0, 100, 0, 1, 0, 9)] * 10)
+        self.t = 30.0
+        self.assertIsNone(w.stalled())
+        self.t = 61.0
+        self.assertIn("did no work for 60 s", w.stalled())
+
+    def test_no_start_waits_past_the_cap(self):
+        w = self.watch([(i, 0, 0, 0, 0, 0, 0) for i in range(10)], cap=100.0)
+        self.t = 101.0
+        self.assertIn("had not started after 100 s", w.stalled())
+
+    def test_a_process_s_work_is_read_from_its_own_proc_files(self):
+        work = router._progress(os.getpid())
+        self.assertEqual(len(work), 7)
+        self.assertIsNone(router._progress(2 ** 22 + 7))
