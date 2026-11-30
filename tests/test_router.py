@@ -1076,9 +1076,8 @@ class Owner(Machine):
 
 
 class StartWatch(unittest.TestCase):
-    """A NativeLink start waits as long as NativeLink works (2026-11-30: its stores' scan of 128,616 files took 0.3 s
-    with their metadata cached and 52 s, then past the old fixed 60 s window, under the machine's memory pressure): only a
-    start that does no work for the stall window is refused, and none waits past the cap."""
+    """A NativeLink start waits as long as NativeLink works -- its stores' scan of their files' metadata takes as long
+    as the disk makes it: only a start that does no work for the stall window is refused, and none waits past the cap."""
 
     def watch(self, steps: list[tuple[int, ...] | None], stall: float = 60.0, cap: float = 1800.0):
         self.t = 0.0

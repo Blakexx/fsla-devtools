@@ -42,8 +42,9 @@ THE RULE, for each step the router asks about (`Placer.place`):
    holds the executor full while it runs), the start's wait (0 on a warm worker, else the median of its cold starts'
    waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads holds, which the presence
    rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the expected run (the step's
-   recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, else its
-   timeout, the default only with no run recorded) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its
+   recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, and for GPU
+   work the recent GPU steps' median (`GPU_CLASS`, never past its timeout), else its timeout, the default only with no
+   run recorded) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its
    plan's price of the run and of the copy's transfer; a warm box only the time the step extends its life -- its idle
    end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
    ends, or its last activity, plus its idle hold, never before now), each within its cap -- at its price, a cold one
@@ -756,7 +757,7 @@ class Placer:
             return out
         out.absent_bytes = int(lacking.get("bytes") or 0)
         out.transfer = out.absent_bytes / (self.copy_rate * 1e6)
-        #: THE EXPECTED RUN: its recorded runs' median, its timeout (the default) only with none
+        #: THE EXPECTED RUN: its recorded runs' median, else its class's (`History.expected`), its timeout only with none
         out.expected = self.history.expected(s.digest, s.cpu, scheduler, s.timeout) or s.timeout
         if kind in HERE:
             return self._assess_here(entry, s, out)
