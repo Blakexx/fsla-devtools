@@ -163,9 +163,15 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     disk = {"filesystem": {"content_path": f"{BOX_ROOT}/cas", "temp_path": f"{BOX_ROOT}/tmp-cas",
                            "eviction_policy": {"max_bytes": BOX_CAS_GB * GIB}}}
     own = {"disk": {"ref_store": {"name": "BOX_DISK"}}}
+    #: the volume's store is a named store the chain refers to, never a filesystem store in the chain: NativeLink's
+    #: ref_store does not claim file-update optimization, a bare filesystem store does, and a store that claims it has
+    #: the action's output file MOVED in (a rename out of `work_directory`, on the box's disk, across devices onto the
+    #: Volume: EXDEV, every action that wrote an output faulted, T184). Behind a ref the chain streams a copy to it.
+    volume_store = None
     if volume:
-        own["volume"] = {"filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
-                                        "eviction_policy": {"max_bytes": 0}}}
+        volume_store = {"name": "VOLUME", "filesystem": {"content_path": f"{volume}/cas", "temp_path": f"{volume}/tmp-cas",
+                                                         "eviction_policy": {"max_bytes": 0}}}
+        own["volume"] = {"ref_store": {"name": "VOLUME"}}
     missing = [n for n in provider["reach"]["reads"] if n in cache_reach.OWN[provider["kind"]] and n not in own]
     if missing:
         raise SystemExit(f"the {provider['kind']} entry reads {missing}, which its boxes do not have")
@@ -180,6 +186,7 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
     return {
         "stores": [
             {"name": "BOX_DISK", **disk},
+            *([volume_store] if volume_store else []),
             {"name": "ROUTER_CAS", "grpc": {**grpc, "store_type": "cas"}},
             {"name": "ROUTER_AC", "grpc": {**grpc, "store_type": "ac"}},
             {"name": "BOX_CAS", **box_cas},

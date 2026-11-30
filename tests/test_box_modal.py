@@ -421,10 +421,16 @@ class Worker(_Modal):
         self.assertEqual(tiers["fast"], {"ref_store": {"name": "BOX_DISK"}})
         self.assertEqual(stores["BOX_DISK"]["filesystem"]["content_path"], f"{gpu.BOX_ROOT}/cas")
         middle = tiers["slow"]["fast_slow_union"]
-        self.assertEqual(middle["fast"]["filesystem"]["content_path"], "/vol/cas")
+        #: the Volume's store is reached by ref (T184): a filesystem store directly in the chain is handed the action's
+        #: output file to rename from the box's disk, across devices (EXDEV); a ref streams a copy instead
+        self.assertEqual(middle["fast"], {"ref_store": {"name": "VOLUME"}})
+        self.assertEqual(stores["VOLUME"]["filesystem"]["content_path"], "/vol/cas")
+        self.assertEqual(stores["VOLUME"]["filesystem"]["temp_path"], "/vol/tmp-cas")
         #: the Volume is bounded by its provider's sweep, never by NativeLink
-        self.assertEqual(middle["fast"]["filesystem"]["eviction_policy"], {"max_bytes": 0})
+        self.assertEqual(stores["VOLUME"]["filesystem"]["eviction_policy"], {"max_bytes": 0})
         self.assertEqual((middle["slow"], middle["fast_direction"]), ({"ref_store": {"name": "ROUTER_CAS"}}, "both"))
+        #: no filesystem store sits bare in the chain: only BOX_DISK and VOLUME hold one, each by name
+        self.assertNotIn('"filesystem"', json.dumps(stores["BOX_CAS"]))
         grpc = stores["ROUTER_CAS"]["grpc"]
         self.assertEqual(grpc["endpoints"][0], {"address": "grpc://127.0.0.1:50361"})
         #: a blob it lacks costs a round trip to the desk: many in flight, over several connections, each tunnel its own
@@ -486,7 +492,7 @@ class Lifecycle(_Modal):
         written = [(c, s) for c, s in self.commands if gpu.BOX_CONFIG in c]
         self.assertTrue(written[0][0].endswith(box_modal.WORKER["restart"]))
         stores = {s["name"] for s in json.loads(written[0][1])["stores"]}
-        self.assertEqual(stores, {"BOX_DISK", "ROUTER_CAS", "ROUTER_AC", "BOX_CAS"})
+        self.assertEqual(stores, {"BOX_DISK", "ROUTER_CAS", "ROUTER_AC", "BOX_CAS", "VOLUME"})
         self.assertIn("/vol/cas", written[0][1])
         with self.assertRaisesRegex(SystemExit, "destroy"):
             gpu.stop()
