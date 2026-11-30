@@ -24,8 +24,11 @@ from pathlib import Path
 FORMAT = 2
 
 _SEGMENT = re.compile(r"^[A-Za-z0-9_.+-]+$")
-#: A LABEL: `@<workspace>//<package>:<target>`, the workspace the repository's module name
-_LABEL = re.compile(r"^@([a-z][a-z0-9._-]*)//((?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+)?:([A-Za-z0-9_.+-]+)$")
+#: A LABEL: `@<workspace>//<package>:<target>`, the workspace the repository's module name; a target's name may hold every
+#: character a Bazel target's name takes that a records folder's name can (`session_<group>_<arms>`'s `@`, `,` and `=`:
+#: `flash@decode,h=256x4`), never a slash, a colon, a quote or a space
+_TARGET = r"[A-Za-z0-9_.+=,@~^%!#&()\[\]{}-]+"
+_LABEL = re.compile(r"^@([a-z][a-z0-9._-]*)//((?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+)?:(" + _TARGET + r")$")
 #: A RUN: `<YYYYMMDDTHHMMSSZ>-<token>`, a sample's file name
 _RUN = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9.-]+$")
 #: A MACHINE PATH: a path inside someone's home directory -- `/home/<user>`, `/Users/<user>`, `/root` (a container's or a

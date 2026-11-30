@@ -39,7 +39,11 @@ class StoreContract(unittest.TestCase):
     def test_a_label_is_its_folder_and_every_sample_is_its_own_file_newest_first(self) -> None:
         self.assertEqual(label_path("@fsla//measure/lab:add_rate.run"), Path("fsla/measure/lab/add_rate.run"))
         self.assertEqual(label_path("@fsla//:census"), Path("fsla/census"))
-        for bad in ("fsla/x", "//measure:x", "@fsla//a/../b:x", "@Fsla//a:x", "@fsla//a:b/c"):
+        #: a target's name in Bazel's own characters: a bench session over an arm with parameters
+        self.assertEqual(label_path("@fsla_bench//measure:session_dec-h2_layer_decode+flash@decode,h=256x4"),
+                         Path("fsla_bench/measure/session_dec-h2_layer_decode+flash@decode,h=256x4"))
+        for bad in ("fsla/x", "//measure:x", "@fsla//a/../b:x", "@Fsla//a:x", "@fsla//a:b/c", "@fsla//a:b c",
+                    "@fsla//a:b'c", "@fsla//a:b:c"):
             with self.assertRaises(ValueError):
                 Store(bad, self.root)
         sem = {"cell": "a", "binary": "b1"}
