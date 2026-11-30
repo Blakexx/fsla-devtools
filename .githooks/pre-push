@@ -4,8 +4,8 @@
 # leaves the machine. `core.hooksPath` points a checkout here, as for the commit check.
 #
 # ONLY THE MERGE QUEUE PUSHES TO THE DEFAULT BRANCH: a push to master or main is refused unless the queue makes it
-# (`FSLA_MERGE_QUEUE=1`, which it sets on its own push after the range's review and the gate passed); an agent submits
-# instead (fsla_devtools.merge_queue).
+# (`FSLA_MERGE_QUEUE=1`, which it sets on its own push of an approved pull request the gate passed); an agent submits
+# instead (fsla_devtools.merge_queue: its HEAD as a pull request, reviewed by .github/workflows/review.yml).
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 zero="0000000000000000000000000000000000000000"

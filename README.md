@@ -5,7 +5,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 
 | Module | What it is |
 |---|---|
-| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`), their check and the private-shaped content the tripwire refuses, run by each repository's commit and push hooks |
+| `fsla_devtools.mirror` | the declarations (`.github/declarations.json`) and their check, run by each repository's landing gate (its `declarations` test), and the private-shaped content the tripwire refuses at each repository's commit and push hooks |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |
 | `fsla_devtools.cells` | the central cell registry: every input an FSLA measurement or test runs on (carry, layer, producer, QKV), its draw, its seed and the regime it proves, named once; bases and the cells derived from them; each cell's DESCRIPTION (its record and the digest of the code that draws it), a Bazel target (`@<cells>//:<cell>`), and its fields (`@<cells>//:cells.bzl`) |
@@ -563,8 +563,8 @@ idles out only between commands (`host.agent_idle_secs` with no connection). It 
 naming only its installed copy, `/usr/local/sbin/fsla-host-agent` (a root-owned copy of `server.py`, so no file the user
 can write runs as root; under sudo it serves `/var/tmp/fsla-agent` alone, a directory root makes and refuses where another user
 made it, its socket the sudo user's with mode 0600, a peer of another user refused); without the rule (CI, where no
-privileged operation is offered) it runs as the user from this checkout, offering the GPU and quiet locks, and the clock
-lock where its backend needs no root (WSL's tasks). An agent an older checkout started that offers fewer locks than
+privileged operation is offered) it runs as the user from the machine's pinned fsla-devtools (this checkout where none
+is pinned), offering the GPU and quiet locks, and the clock lock where its backend needs no root (WSL's tasks). An agent an older checkout started that offers fewer locks than
 this one takes (`agent.NEEDED`) or speaks an older protocol (`server.PROTOCOL`) is retired and replaced at the next command's start once nothing is held of it (the
 front door says it waits while something is).
 

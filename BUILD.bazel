@@ -153,7 +153,8 @@ hermetic_test(
     ],
 )
 
-#: THE GATE: every check this workspace holds; the merge queue runs it on each landing (fsla_devtools.merge_queue)
+#: THE GATE: every check this workspace holds, by name; the merge queue's landing gate (the whole graph less what needs a
+#: device, fsla_devtools.merge_queue) holds each of them
 test_suite(
     name = "gate",
     tests = [
