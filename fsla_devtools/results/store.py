@@ -24,9 +24,10 @@ from pathlib import Path
 FORMAT = 2
 
 _SEGMENT = re.compile(r"^[A-Za-z0-9_.+-]+$")
-#: A LABEL: `@<workspace>//<package>:<target>`, the workspace the repository's module name; a target's name may hold every
-#: character a Bazel target's name takes that a records folder's name can (`session_<group>_<arms>`'s `@`, `,` and `=`:
-#: `flash@decode,h=256x4`), never a slash, a colon, a quote or a space
+#: A LABEL: `@<workspace>//<package>:<target>`, the workspace the repository's module name; a target's name holds letters,
+#: digits and `_ . + = , @ ~ ^ % ! # & ( ) [ ] { } -` -- of Bazel's target-name characters, those a bench session's name
+#: takes (`flash@decode,h=256x4`) and more -- and none of Bazel's others: a slash, a colon, a quote, a space, `$`, `;`,
+#: `*`, `<`, `>`, `?` or `|`
 _TARGET = r"[A-Za-z0-9_.+=,@~^%!#&()\[\]{}-]+"
 _LABEL = re.compile(r"^@([a-z][a-z0-9._-]*)//((?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+)?:(" + _TARGET + r")$")
 #: A RUN: `<YYYYMMDDTHHMMSSZ>-<token>`, a sample's file name
