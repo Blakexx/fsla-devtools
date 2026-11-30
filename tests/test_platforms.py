@@ -370,6 +370,7 @@ class Platforms(_Config):
         #: a CPU tier's shards take the quiet lock through its socket; no driver, no device node, nothing writable
         self.assertEqual(platforms.sandbox_lines([], {f"host:{agent_dir}": "test"}),
                          [f"build --sandbox_add_mount_pair={agent_dir}:{agent_dir}",
+                          "build --strategy=ResultsStore=linux-sandbox",
                           f"build --allowed_strategies_by_exec_platform={platforms.LOCAL_RESOLVED}=linux-sandbox"])
         with self.assertRaises(SystemExit):
             platforms.sandbox_lines([], {})
@@ -423,6 +424,44 @@ class Platforms(_Config):
         self.assertNotEqual(platforms.repository(self.root / "platforms", host), where)
         values = set(re.findall(r'constraint_value\(\n    name = "([^"]+)"', (ROOT / "platforms" / "BUILD.bazel").read_text()))
         self.assertIn(platforms.RESULTS_CONSTRAINT, values)
+
+    def test_the_store_step_resolves_the_sandbox_under_the_router_s_spawn_strategies(self):
+        """GPU session 4 (2026-11-30): every store step failed, "ResultsStore spawn cannot be executed with any of the
+        available strategies: []" -- the router's `remote,local` filtered by this machine's platform's linux-sandbox.
+        Bazel 9.3.1's choice, modelled: the mnemonic's last `--strategy`, else the last `--spawn_strategy`, kept where
+        the spawn's platform's `--allowed_strategies_by_exec_platform` names it, in order."""
+        def option(lines: list[str], flag: str) -> str | None:
+            found = [line.split(flag, 1)[1] for line in lines if flag in line]
+            return found[-1] if found else None
+
+        def strategies(lines: list[str], mnemonic: str, platform: str | None) -> list[str]:
+            named = option(lines, f"--strategy={mnemonic}=") or option(lines, "--spawn_strategy=")
+            allowed = option(lines, f"--allowed_strategies_by_exec_platform={platform}=") if platform else None
+            return [s for s in named.split(",") if allowed is None or s in allowed.split(",")]
+
+        agent_dir, host = self.root / "agent", self.root / "machine"
+        agent_dir.mkdir()
+        store = self.root / "fsla-results"
+        (host / str(store).lstrip("/") / "records").mkdir(parents=True)
+        (self.root / "store.json").write_text(json.dumps({"root": str(store)}))
+        config.reload()
+        mounts = {f"host:{agent_dir}": "test", f"host:*/records:{platforms.RESULTS_RECORDS}": "test"}
+        #: the rc's order: the workspace's, then the front door's under the router (its spawn strategies, the platforms)
+        workspace = (ROOT / ".bazelrc").read_text().splitlines()
+        lines = workspace + [f"build {front_door.REMOTE_STRATEGY}", *platforms.rc_lines(self.root / "platforms", host,
+                                                                                      mounts)]
+        self.assertIn(f"common --{platforms.MODULE}:{platforms.RESULTS_FLAG}", lines)
+        #: the store step, on this machine's platform, has the sandbox, and nothing else
+        self.assertEqual(strategies(lines, platforms.STORE_MNEMONIC, platforms.LOCAL_RESOLVED), ["linux-sandbox"])
+        #: without its own strategy it had none: the failure GPU session 4 met
+        self.assertEqual(strategies([x for x in lines if x != platforms.STORE_STRATEGY], platforms.STORE_MNEMONIC,
+                                    platforms.LOCAL_RESOLVED), [])
+        #: no other action's strategies move: the router's, the one mnemonic line the store step's
+        self.assertEqual(strategies(lines, "Genrule", None), ["remote", "local"])
+        self.assertEqual([x for x in lines if "--strategy=" in x], [platforms.STORE_STRATEGY])
+        #: the mnemonic is the store step's own (bazel/private/build/store.bzl's `store_action`)
+        text = (ROOT / "bazel" / "private" / "build" / "store.bzl").read_text()
+        self.assertEqual(re.findall(r'mnemonic = "([^"]+)"', text), [platforms.STORE_MNEMONIC])
 
     def test_the_vocabulary_is_the_platforms_package_s(self):
         text = (ROOT / "platforms" / "BUILD.bazel").read_text()

@@ -117,6 +117,15 @@ ALLOWLIST = Path(__file__).resolve().parents[2] / "bazel" / "hermetic.json"
 LOCAL_RESOLVED = f"@@+local_repository+{REPO}//:{LOCAL}"
 #: ITS STRATEGIES: the workspace's hermetic sandbox alone -- never the remote executor, never outside the sandbox
 LOCAL_STRATEGIES = "linux-sandbox"
+#: THE STORE STEP'S MNEMONIC (bazel/private/build/store.bzl's `store_action`), the one action routed to this machine's
+#: platform, and ITS STRATEGY (`STORE_STRATEGY`): Bazel 9.3.1 filters a spawn's strategies -- its mnemonic's
+#: `--strategy`, else `--spawn_strategy` -- by its platform's `--allowed_strategies_by_exec_platform`, and under the router
+#: the spawn strategies are `remote,local` (fsla_devtools.graph.front_door.REMOTE_STRATEGY; the workspace rc's
+#: `hermetic.SANDBOX_FLAGS`), no plain sandbox among them, so the platform's `LOCAL_STRATEGIES` left the store step none
+#: ("ResultsStore spawn cannot be executed with any of the available strategies: []", GPU session 4, 2026-11-30): its
+#: mnemonic names linux-sandbox, which the platform keeps, and no other action's strategies move
+STORE_MNEMONIC = "ResultsStore"
+STORE_STRATEGY = f"build --strategy={STORE_MNEMONIC}={LOCAL_STRATEGIES}"
 #: the backend toolchain of this machine's platform, written into `@host_platforms` beside it
 LOCAL_TOOLCHAIN = f"@{REPO}//:local_toolchain"
 #: THE DEV CONFIG A TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks: every lock the host
@@ -472,12 +481,13 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     the driver's mounts (a library's placeholder made here); each one a `mounts` entry (`mounts`, by default
     `bazel/hermetic.json`'s) names, else refused; and this machine's platform's strategies, the sandbox's alone. No lock
     directory is mounted, and the agent's directory is added as no writable path: a test connects to its socket (Bazel
-    9.3.1 mounts a pair writable; as root the directory is root's, which a test cannot write). The mounts are no part of
+    9.3.1 mounts a pair writable; as root the directory is root's, which a test cannot write); the store step's own
+    strategy is the sandbox (`STORE_STRATEGY`), so the platform's leave it one. The mounts are no part of
     an action's key (the workspace rc's mount set is, `front_door.sandbox_key`): a device test here is keyed on the
     platform's devices and driver (`gpu_devices`), and an action that opens no device does not move with the machine's
     driver."""
     allow = json.loads(ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
-    strategies = [f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
+    strategies = [STORE_STRATEGY, f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
     pairs = driver_mounts(found, host)[0]
     agent_dir = config.machine("host.agent_dir")
     pairs.append((agent_dir, agent_dir))
@@ -556,6 +566,7 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
 
 __all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL",
            "LOCAL_RESOLVED", "LOCK_KEYS", "QUIET", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG",
-           "RESULTS_IDENTITY", "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "build_file", "declared", "driver_mounts",
+           "RESULTS_IDENTITY", "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "STORE_MNEMONIC", "STORE_STRATEGY",
+           "build_file", "declared", "driver_mounts",
            "invalid", "local", "local_config", "need_set", "rc_lines", "remote", "repository", "results_identity",
            "results_mount", "sandbox_lines", "served"]
