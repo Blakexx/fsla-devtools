@@ -6,12 +6,12 @@ real pull requests"): `submit` pushes the HEAD to the queue's branch of its task
 supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
 (`submit --pr N`, a contributor's). The queue lands only a PR GitHub's own verdict approves at the submitted commit
 (`github.approval`: the PR's `reviewDecision` under the repository's ruleset -- the review workflow's approval as
-github-actions[bot]; Blake, whose own identity every PR is, overrides its blocks and lands a PR that touches its
-reviewer, `.github/` or the review's prompt, by his admin bypass); the review workflow's blocks (a comment review) or a
-request for changes reject the submission with their text, and the verdict is read again right before the push
-(`recheck`: a request for changes after the bot's approval stops the landing). Until a repository's review workflow is
-live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review
-(2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
+github-actions[bot]; Blake, whose own identity every PR is, overrides its blocks by his admin bypass); the review
+workflow's blocks (a comment review) or a request for changes reject the submission with their text, and the verdict
+is read again right before the push (`recheck`: a request for changes after the bot's approval stops the landing).
+Until a repository's review workflow is live (its `repos.json` entry's `review` is `"queue"`, the
+default), a PR not yet approved takes the queue's own review (2 below)
+in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
 side by side -- a repository's approved submissions land one at a time, oldest first, while another repository's land
 beside them (a repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's
 `lane`). For each:
@@ -74,17 +74,19 @@ STATE_ENV = "FSLA_MERGE_QUEUE_DIR"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "fsla-merge-queue"
 #: set on the queue's own push: each repository's pre-push hook refuses a push to its default branch without it
 PUSH_ENV = "FSLA_MERGE_QUEUE"
-#: THE LANDING GATE (Blake, 2026-11-30): the whole graph less what needs a device -- every target of the repository
-#: built and every test run (`//...`) where the CPU workers serve its needs, run in the queue's worktree through its
-#: front door: no need set is served (`platforms:served` empty), so a target that declares a device need is
-#: incompatible and skipped (it runs in a GPU session), and an unaffected target is a cache hit in the router's tiers
+#: THE LANDING GATE (Blake, 2026-11-30): `bazel test --config=gate //...`, the one command of every repository's CI
+#: (`.github/workflows/gate.yml`) and of this queue. The `gate` config is `bazel/gate.bazelrc`, which the front door
+#: reads: the whole graph less what needs a device (no need set is served, so a target that declares a device need is
+#: incompatible and skipped: it runs in a GPU session), every failure reported, no analysis state kept after it (a
+#: lane's next gate analyses again, its actions still cache hits); a repository's own needs are `build:gate` lines in
+#: its tracked .bazelrc
 #: THE QUEUE'S BAZEL SERVERS KEEP LESS (Blake, 2026-11-30): a queue worktree's server exits after 5 idle minutes (an
 #: agent's keeps the machine's `host.server_idle_secs`), every command the queue runs there naming it, so none restarts
-#: the server for another startup option; and the gate keeps no analysis state after it (`--nokeep_state_after_build`:
-#: a lane's next gate analyses again, its actions still cache hits)
+#: the server for another startup option
 STARTUP = ["--max_idle_secs=300"]
-GATE = ["bazel", *STARTUP, "test", "--nokeep_state_after_build", "--noshow_progress", "--test_output=errors",
-        "--lockfile_mode=error", "--keep_going", "--@fsla_devtools//platforms:served=", "--", "//..."]
+GATE = ["bazel", *STARTUP, "test", "--config=gate", "--", "//..."]
+
+
 #: the checkout's venv where the repository has one (fsla's): remade when the module's pins change
 DEV_ENV = ["bazel", *STARTUP, "run", "--noshow_progress", "//:dev_env"]
 #: how long the queue waits with nothing waiting before it exits, and how often it looks

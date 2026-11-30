@@ -55,8 +55,7 @@ GATE = ["sh", "-c", "! grep -rq FAILGATE --include=*.txt ."]
 class FakeHub:
     """GitHub's PRs of one repository, in memory, as `fsla_devtools.merge_queue.github.Client` reads and writes them,
     with the ruleset's verdict (`decision`): one approval of the head (a stale one, of another commit, counts for
-    nothing), any reviewer's standing request for changes, and the code owner's review where the PR touches what he
-    owns (`owned`: `.github/`), which no approval here gives: Blake, whose own PRs these are, merges those himself."""
+    nothing), and any reviewer's standing request for changes, for every PR alike, `.github/` included."""
 
     def __init__(self, repo: str, origin: Path):
         self.repo, self.origin, self.pulls, self.reviews_of, self.comments = repo, origin, {}, {}, {}
@@ -107,11 +106,8 @@ class FakeHub:
             latest[review["user"]["login"]] = review
         if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
             return "CHANGES_REQUESTED", head
-        base = git(self.origin, "merge-base", "master", head)
-        owned = any(n.startswith(".github/") for n in git(self.origin, "diff", "--name-only", f"{base}..{head}").split())
         approvers = {login for login, r in latest.items() if r["state"] == "APPROVED" and r["commit_id"] == head}
-        approved = "Blakexx" in approvers if owned else bool(approvers)
-        return ("APPROVED" if approved else "REVIEW_REQUIRED"), head
+        return ("APPROVED" if approvers else "REVIEW_REQUIRED"), head
 
     def review(self, number, login, state, commit, body=""):
         self.reviews_of[number].append({"user": {"login": login}, "state": state, "commit_id": commit, "body": body})
@@ -206,7 +202,7 @@ class Queue(unittest.TestCase):
         self.assertIn("review: reviewed with CLAUDE.md, THE CHANGE'S MESSAGES, THE DIFF", done["reasons"])
         self.assertEqual(sorted(done["seconds"]), ["gate", "push", "rebase", "review"])
         self.assertIn("  seconds: rebase ", mq.render(done))
-        self.assertEqual(mq.GATE[:4], ["bazel", "--max_idle_secs=300", "test", "--nokeep_state_after_build"])
+        self.assertEqual(mq.GATE, ["bazel", "--max_idle_secs=300", "test", "--config=gate", "--", "//..."])
         state = json.loads((self.root / "state" / "status.json").read_text())
         self.assertEqual([r["id"] for r in state["recent"]], [record["id"]])
         self.assertEqual(state["waiting"], [])
@@ -412,7 +408,7 @@ class Queue(unittest.TestCase):
         self.assertIn("its head moved", done["reasons"][0])
         self.assertEqual(self.remote_head(), before)
 
-    def test_a_pr_that_touches_what_blake_owns_never_lands_through_the_queue(self):
+    def test_a_pr_that_touches_github_lands_on_the_bot_s_approval_like_any_other(self):
         hub = self.on_github()
         tree = self.agent("a")
         (tree / ".github").mkdir()
@@ -420,8 +416,7 @@ class Queue(unittest.TestCase):
         record = mq.submit(tree, "the reviewer rewritten", "T1")
         hub.review(record["pr"]["number"], "github-actions[bot]", "APPROVED", sha)
         self.land_all()
-        self.assertEqual(mq.read(record["id"])["state"], "waiting",
-                         "GitHub asks its code owner's review, which Blake gives by merging it himself")
+        self.assertEqual(mq.read(record["id"])["state"], "landed")
 
     def test_the_verdict_s_scan_refuses_a_held_secret_or_a_token_s_shape(self):
         from fsla_devtools.merge_queue import review

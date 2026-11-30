@@ -89,6 +89,8 @@ TESTS = ("test",)
 #: the module this checkout is, overriding a workspace's pin of it
 MODULE = "fsla_devtools"
 CHECKOUT = Path(__file__).resolve().parents[2]
+#: THE GATE CONFIG (`--config=gate`), once for every repository: this checkout's `bazel/gate.bazelrc`
+GATE_RC = CHECKOUT / "bazel" / "gate.bazelrc"
 
 
 def _split(argv: list[str]) -> tuple[list[str], str | None, list[str]]:
@@ -401,7 +403,7 @@ def main(argv: list[str], workspace: Path) -> int:
     own = workspace_rc(workspace)
     if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
         raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")
-    head = [real, *startup, *build_limit.startup(workspace), f"--bazelrc={machine_rc()}",
+    head = [real, *startup, *build_limit.startup(workspace), f"--bazelrc={machine_rc()}", f"--bazelrc={GATE_RC}",
             *([f"--bazelrc={own}"] if own else [])]
     build_limit.hold(workspace, head, command)
     if command in BUILDS or command in TESTS:
