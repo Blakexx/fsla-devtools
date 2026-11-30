@@ -434,6 +434,49 @@ class Queue(unittest.TestCase):
         self.assertIn("===== CLAUDE.md =====\nR1: no BLOCKME", text)
         self.assertIn("+new", text)
 
+    def second_repository(self, gate: list[str], lane: str | None = None) -> Path:
+        origin = self.root / "other.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(origin)], check=True)
+        repo = self.root / "other"
+        subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+        (repo / "CLAUDE.md").write_text("R1: no BLOCKME\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "init")
+        git(repo, "push", "-q", "origin", "HEAD:master")
+        git(repo, "remote", "set-head", "origin", "master")
+        table = self.root / "state" / "repos.json"
+        settings = json.loads(table.read_text())
+        settings[str(repo)] = {"worktree": str(self.root / "other-queue-tree"), "gate": gate, "prepare": None,
+                               **({"lane": lane} if lane else {})}
+        table.write_text(json.dumps(settings))
+        return repo
+
+    def test_each_repository_s_lane_lands_beside_the_others(self):
+        meet = str(self.root / "meet")
+
+        #: each gate passes only once the other's has started: the two lands run side by side or neither lands
+        def waits_for(mine, theirs):
+            return ["sh", "-c", f"touch {meet}.{mine}; for i in $(seq 100); do [ -f {meet}.{theirs} ] && exit 0; "
+                                "sleep 0.1; done; exit 1"]
+        table = self.root / "state" / "repos.json"
+        settings = json.loads(table.read_text())
+        settings[str(self.repo)]["gate"] = waits_for("a", "b")
+        table.write_text(json.dumps(settings))
+        other = self.second_repository(waits_for("b", "a"))
+        a = self.agent("a")
+        self.commit(a, "g.txt", "a\n", "in the first")
+        b = self.root / "b"
+        git(other, "worktree", "add", "-q", "--detach", str(b), "origin/master")
+        self.commit(b, "h.txt", "b\n", "in the second")
+        first, second = mq.submit(a, "in the first", "T1"), mq.submit(b, "in the second", "T2")
+        self.land_all()
+        self.assertEqual([mq.read(first["id"])["state"], mq.read(second["id"])["state"]], ["landed", "landed"])
+
+    def test_a_repository_that_shares_a_lane_waits_for_it(self):
+        other = self.second_repository(["true"], lane=str(self.repo))
+        self.assertEqual(mq.Settings.of(other).lane, str(self.repo))
+        self.assertEqual(mq.Settings.of(self.repo).lane, str(self.repo))
+
     def test_nothing_to_land_is_refused_at_submit(self):
         tree = self.agent("a")
         with self.assertRaises(SystemExit):

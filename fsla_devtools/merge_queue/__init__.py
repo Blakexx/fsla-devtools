@@ -8,8 +8,9 @@ supersedes the old one) and opens its PR (the summary its title, the task in its
 commit by the repository's review workflow, github-actions[bot], or by Blake, whose approval overrides); a request for
 changes at it rejects the submission with the review's blocks. Until a repository's review workflow is live (its
 `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review (2 below)
-in place of the approval. The queue takes the approved submissions one at a time, across repositories and agents, and
-for each:
+in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes side by side -- a
+repository's approved submissions land one at a time, oldest first, while another repository's land beside them (a
+repository whose gate reads another's queue worktree shares that one's lane: its `repos.json` entry's `lane`). For each:
 
 1. REBASES it onto the remote's current default branch in a worktree the queue owns (`Settings.worktree`, locked so no
    sweep takes it; never an agent's) -- a real conflict rejects it, naming the conflicted files;
@@ -46,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -149,6 +151,9 @@ class Settings:
     model: str = reviewer.MODEL
     #: the repository on GitHub (`owner/name`): its submissions are PRs there; None, a submission is its ref alone
     github: str | None = None
+    #: the lane it lands in: its own (its main checkout's path) unless it names another repository's, whose queue
+    #: worktree its gate reads
+    lane: str | None = None
     #: who reviews a PR not yet approved: `"queue"`, the queue's own reviewer (until the repository's review workflow
     #: is live); `"pr"`, no one -- the queue waits for the approval
     review: str = "queue"
@@ -166,7 +171,8 @@ class Settings:
             raise SystemExit(f"merge queue: {table}: {repo}'s review is \"queue\" or \"pr\", not {named['review']!r}")
         return cls(worktree=worktree, gate=named.get("gate", list(GATE)), prepare=named.get("prepare", "default"),
                    push_url=pushed.get("url"), push_key=pushed.get("key"), standards=named.get("standards"),
-                   model=named.get("model", reviewer.MODEL), github=hub, review=named.get("review", "queue"))
+                   model=named.get("model", reviewer.MODEL), github=hub, review=named.get("review", "queue"),
+                   lane=named.get("lane") or str(repo))
 
 
 # -- the records ------------------------------------------------------------------------------------------------------
@@ -194,12 +200,17 @@ def read(sid: str) -> dict:
     return json.loads(path.read_text())
 
 
+#: the lanes' threads write records, the state and the log under this one lock
+_WRITING = threading.RLock()
+
+
 def write(record: dict) -> None:
-    path = _path(record["id"])
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(record, indent=1))
-    tmp.replace(path)
-    publish()
+    with _WRITING:
+        path = _path(record["id"])
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, indent=1))
+        tmp.replace(path)
+        publish()
 
 
 def records() -> list[dict]:
@@ -217,20 +228,22 @@ def status() -> dict:
     done = sorted((r for r in rows if r["state"] in TERMINAL), key=lambda r: r.get("finished") or "", reverse=True)
     with _locked("daemon.lock", block=False) as free:
         running = not free
-    return {"utc": _utc(), "serving": running, "current": next((r for r in rows if r["state"] == "running"), None),
+    current = [r for r in rows if r["state"] == "running"]
+    return {"utc": _utc(), "serving": running, "current": current[0] if current else None, "running": current,
             "waiting": [r for r in rows if r["state"] == "waiting"], "recent": done[:RECENT]}
 
 
 def publish() -> None:
     """`status.json`, the queue's state as the ledger console's queue tab reads it."""
-    path = state_dir() / "status.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(status(), indent=1))
-    tmp.replace(path)
+    with _WRITING:
+        path = state_dir() / "status.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status(), indent=1))
+        tmp.replace(path)
 
 
 def _log(record: dict) -> None:
-    with open(state_dir() / "log.jsonl", "a") as log:
+    with _WRITING, open(state_dir() / "log.jsonl", "a") as log:
         log.write(json.dumps({k: record.get(k) for k in ("id", "finished", "state", "repo", "task", "pr", "summary",
                                                           "sha", "landed", "reasons")}) + "\n")
 
@@ -562,9 +575,10 @@ def _epoch(utc: str) -> float:
 
 
 def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) -> int:
-    """The queue: one a machine (`daemon.lock`), the waiting submissions landed oldest first, one at a time; a
-    submission a dead queue left running is taken again from its start; a PR's is taken once it is `ready` (its reviews
-    read every `APPROVAL_POLL_SECS`); it exits after `idle` seconds with none waiting (or, `once`, when none is ready)."""
+    """The queue: one a machine (`daemon.lock`), its lanes side by side -- each lane (`Settings.lane`) a thread landing
+    its waiting submissions oldest first, one at a time, each once it is `ready` (a PR's reviews read every
+    `APPROVAL_POLL_SECS`). A submission a dead queue left running is taken again from its start. It exits after `idle`
+    seconds with none waiting and no lane busy (or, `once`, when no lane is busy and none is ready)."""
     with _locked("daemon.lock", block=False) as mine:
         if not mine:
             return 0
@@ -573,28 +587,35 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                 record.update(state="waiting", stage=None)
                 write(record)
         publish()
-        last, checked = time.time(), {}
+        last, checked, lanes = time.time(), {}, {}
         while True:
-            waiting = [r for r in records() if r["state"] == "waiting"]
             now = time.time()
-            due = [r for r in waiting if once or now - checked.get(r["id"], 0) >= APPROVAL_POLL_SECS
-                   or r.get("approval") or not r.get("pr")]
-            nxt = None
-            for record in due:
+            busy = {lane for lane, thread in lanes.items() if thread.is_alive()}
+            waiting = [r for r in records() if r["state"] == "waiting"]
+            started = False
+            for record in waiting:
+                settings = Settings.of(Path(record["repo"]))
+                if settings.lane in busy:
+                    continue
+                if not (once or record.get("approval") or not record.get("pr")
+                        or now - checked.get(record["id"], 0) >= APPROVAL_POLL_SECS):
+                    continue
                 checked[record["id"]] = now
-                if ready(record, Settings.of(Path(record["repo"]))):
-                    nxt = record
-                    break
-            if nxt is not None:
-                land(nxt)
+                if ready(record, settings):
+                    lanes[settings.lane] = threading.Thread(target=land, args=(record,), daemon=True,
+                                                            name=f"lane {settings.lane}")
+                    lanes[settings.lane].start()
+                    busy.add(settings.lane)
+                    started = True
+            if busy or waiting:
                 last = time.time()
-                continue
-            if waiting:
-                last = time.time()
-            if (once and not nxt) or time.time() - last > idle:
+            if once and not busy and not started:
                 publish()
                 return 0
-            time.sleep(poll)
+            if not once and time.time() - last > idle:
+                publish()
+                return 0
+            time.sleep(poll if not once else 0.05)
 
 
 def ensure_serving() -> None:
@@ -691,6 +712,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(state, indent=1))
         return 0
     print(f"merge queue: {'serving' if state['serving'] else 'not running'}, {len(state['waiting'])} waiting")
-    for record in [*([state["current"]] if state["current"] else []), *state["waiting"], *state["recent"][:10]]:
+    for record in [*state["running"], *state["waiting"], *state["recent"][:10]]:
         print(render(record))
     return 0
