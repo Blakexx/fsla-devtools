@@ -1,5 +1,5 @@
 # fsla-devtools' own CI gate: the caller of its reusable gate (gate.yml in this checkout, at the pushed commit; the
-# actions it runs are the ones gate.yml pins by commit), on each push to master: the check after each landing. GitHub
+# actions it runs are the ones gate.yml pins by commit), on each push to master. GitHub
 # names the check `gate / gate`.
 name: ci-gate
 
