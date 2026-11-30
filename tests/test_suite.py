@@ -16,8 +16,9 @@ FAILING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_breaks(s
 
 
 def run(directory: Path, *pattern: str) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TEST_SHARD") and k != "TEST_TOTAL_SHARDS"}
     return subprocess.run([sys.executable, "-m", "fsla_devtools.graph.suite", "-s", str(directory), *pattern],
-                          cwd=ROOT, capture_output=True, text=True)
+                          cwd=ROOT, capture_output=True, text=True, env=env)
 
 
 class RanSomething(unittest.TestCase):

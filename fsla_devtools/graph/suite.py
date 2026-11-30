@@ -31,27 +31,31 @@ def select(suite: unittest.TestSuite, index: int, shards: int) -> unittest.TestS
     return chosen
 
 
+class ShardLoader(unittest.TestLoader):
+    """Unittest's own discovery, its arguments as `unittest discover` takes them, of the tests in this shard alone."""
+
+    def __init__(self, index: int, shards: int):
+        super().__init__()
+        self.index, self.shards = index, shards
+
+    def discover(self, *args, **kwargs):
+        found = super().discover(*args, **kwargs)
+        self.discovered = found.countTestCases()
+        return select(found, self.index, self.shards)
+
+
 def main(argv: list[str]) -> int:
     shards = int(os.environ.get("TEST_TOTAL_SHARDS", "1"))
-    index = int(os.environ.get("TEST_SHARD_INDEX", "0"))
     status = os.environ.get("TEST_SHARD_STATUS_FILE")
     if status:
         Path(status).touch()
-    if shards == 1:
-        program = unittest.main(module=None, argv=["suite", "discover", *argv], exit=False)
-        result = program.result
-    else:
-        discovered = unittest.TestLoader().discover(argv[argv.index("-s") + 1] if "-s" in argv else ".")
-        if discovered.countTestCases() == 0:
-            result = unittest.TestResult()
-        else:
-            result = unittest.TextTestRunner().run(select(discovered, index, shards))
-            return 0 if result.wasSuccessful() else 1
-    if result.testsRun == 0:
+    loader = ShardLoader(int(os.environ.get("TEST_SHARD_INDEX", "0")), shards)
+    program = unittest.main(module=None, argv=["suite", "discover", *argv], testLoader=loader, exit=False)
+    if loader.discovered == 0:
         print("suite: discovery ran no test -- is the test file tracked (`git add`)? A check's copy of the tree holds "
               "only tracked files", file=sys.stderr)
         return NO_TESTS
-    return 0 if result.wasSuccessful() else 1
+    return 0 if program.result.wasSuccessful() else 1
 
 
 if __name__ == "__main__":
