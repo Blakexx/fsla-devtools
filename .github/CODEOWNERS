@@ -1,0 +1,4 @@
+# THE CODE OWNER (Blake, 2026-11-30: a pull request can never rewrite its own reviewer): a PR that touches the
+# workflows -- the review workflow among them -- or the review's prompt needs his approval under the ruleset
+/.github/ @Blakexx
+/fsla_devtools/merge_queue/review.py @Blakexx
