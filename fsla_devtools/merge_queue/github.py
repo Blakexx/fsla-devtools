@@ -8,9 +8,11 @@ and comments on it -- every comment opening "[merge queue]", never worded as Bla
 workflow runs a red CI report reads (`runs`, `jobs`, `failed_log`) are read as the machine's login (the App reads no
 Actions).
 
-THE APPROVAL (`approval`): a PR is approved at a commit by github-actions[bot]'s review (the repository's review
-workflow, `.github/workflows/review.yml`) or by Blake's (`APPROVERS`), each holding for the head commit it approved
-only. Blake's approval overrides the bot's verdict, passed or not; it overrides the review only (the gate still runs).
+THE APPROVAL (`approval`) is GitHub's own verdict, the PR's `reviewDecision` at the submitted commit: the repository's
+ruleset asks one approval -- github-actions[bot]'s (the review workflow, `.github/workflows/review.yml`) or Blake's --
+dismisses a stale one on push, and asks the code owners' (Blake's) review of a PR that touches `.github/` or the
+review's prompt (CODEOWNERS), so a PR never approves a rewrite of its own reviewer. Blake's approval overrides the bot's
+blocks; it overrides the review only (the gate still runs).
 """
 from __future__ import annotations
 
@@ -27,10 +29,9 @@ IDENTITY_ENV = "FSLA_MERGE_QUEUE_GH"
 
 #: the automated reviewer's login: the review workflow's `gh pr review` under the workflow's token
 BOT = "github-actions[bot]"
-#: whose approval overrides the bot's verdict
-APPROVERS = ("Blakexx",)
-#: what opens every comment the queue posts
+#: what opens every comment the queue posts, and the review workflow's review that carries its blocks
 MARK = "[merge queue]"
+REVIEW_MARK = "[automated review]"
 #: the most of a comment's body GitHub takes (65536), less room for the mark
 COMMENT_LIMIT = 60_000
 _SLUG = re.compile(r"github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$")
@@ -69,28 +70,31 @@ class Approval:
     body: str = ""
 
 
-def approval(reviews: list[dict], head: str, approvers: tuple = APPROVERS, bot: str = BOT) -> Approval:
-    """The verdict at `head` from a PR's reviews (oldest first, as GitHub lists them): each reviewer's latest review
-    that decides (approve or request changes; a dismissal clears it), counted only where it reviewed `head`. Blake's
-    approval at `head` is the verdict whatever the bot said; else his request for changes there; else the bot's."""
+def approval(decision: str | None, head_now: str, head: str, reviews: list[dict], bot: str = BOT) -> Approval:
+    """THE VERDICT IS GITHUB'S (Blake, 2026-11-30: "approval is GitHub's"): the PR's `reviewDecision` under the
+    repository's ruleset (one approval, a stale one dismissed on push, the code owners' review where it touches what
+    they own) at the head GitHub reports (`head_now`), which must be the submitted commit `head` (GitHub dismisses
+    asynchronously, so the commit is compared too). APPROVED there is `approved` (`by`: who approved that commit,
+    from `reviews`); CHANGES_REQUESTED is `changes` (the request's author and text); a head that moved past the
+    submission is `moved`. Else, the bot's latest review of `head` a "[automated review]" comment carrying blocks (it
+    never requests changes) is `changes` with those blocks; else `pending`."""
+    if head_now != head:
+        return Approval("moved", body=f"the PR's head is {head_now[:12]}, not the submitted {head[:12]}")
     latest: dict[str, dict] = {}
     for review in reviews:
-        login, state = (review.get("user") or {}).get("login"), review.get("state")
-        if state in ("APPROVED", "CHANGES_REQUESTED"):
-            latest[login] = review
-        elif state == "DISMISSED":
-            latest.pop(login, None)
-    at = {login: r for login, r in latest.items() if r.get("commit_id") == head}
-    for login in approvers:
-        if login in at and at[login]["state"] == "APPROVED":
-            return Approval("approved", login)
-    for login in approvers:
-        if login in at:
-            return Approval("changes", login, at[login].get("body") or "")
-    if bot in at:
-        review = at[bot]
-        return Approval("approved", bot) if review["state"] == "APPROVED" else \
-            Approval("changes", bot, review.get("body") or "")
+        if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"):
+            latest[(review.get("user") or {}).get("login")] = review
+    if decision == "APPROVED":
+        by = [login for login, r in latest.items() if r["state"] == "APPROVED" and r.get("commit_id") == head]
+        return Approval("approved", ", ".join(sorted(by)) or "GitHub")
+    if decision == "CHANGES_REQUESTED":
+        asked = [(login, r) for login, r in latest.items() if r["state"] == "CHANGES_REQUESTED"]
+        login, review = asked[-1] if asked else ("a reviewer", {})
+        return Approval("changes", login, review.get("body") or "")
+    own = latest.get(bot)
+    if own and own["state"] == "COMMENTED" and own.get("commit_id") == head and \
+            (own.get("body") or "").startswith(REVIEW_MARK):
+        return Approval("changes", bot, own["body"])
     return Approval("pending")
 
 
@@ -128,6 +132,15 @@ class Client:
 
     def reviews(self, number: int) -> list[dict]:
         return self._api("--paginate", f"repos/{self.repo}/pulls/{number}/reviews?per_page=100") or []
+
+    def decision(self, number: int) -> tuple[str | None, str]:
+        """GitHub's `reviewDecision` of the PR and the head commit it reports (GraphQL)."""
+        owner, name = self.repo.split("/")
+        found = self._api("graphql", "-f", "query=query($o: String!, $n: String!, $p: Int!) { repository(owner: $o, "
+                          "name: $n) { pullRequest(number: $p) { reviewDecision headRefOid } } }",
+                          "-F", f"o={owner}", "-F", f"n={name}", "-F", f"p={number}")
+        pull = found["data"]["repository"]["pullRequest"]
+        return pull["reviewDecision"], pull["headRefOid"]
 
     def comment(self, number: int, text: str) -> None:
         body = text if text.startswith(MARK) else f"{MARK} {text}"

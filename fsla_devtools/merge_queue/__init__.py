@@ -7,7 +7,9 @@ supersedes the old one) and opens its PR (the summary its title, the task in its
 (`submit --pr N`, a contributor's). The queue lands only an APPROVED PR (`github.approval`: approved at the submitted
 commit by the repository's review workflow, github-actions[bot], or by Blake, whose approval overrides); a request for
 changes at it rejects the submission with the review's blocks, and the reviews are read again right before the push
-(`recheck`: Blake's request for changes after the bot's approval stops the landing). Until a repository's review
+(`recheck`: Blake's request for changes after the bot's approval stops the landing). The verdict is GitHub's own
+(`github.approval`: the PR's `reviewDecision` under the repository's ruleset, where a PR that touches its reviewer --
+`.github/`, the review's prompt -- needs its code owner's, Blake's, approval). Until a repository's review
 workflow is live (its `repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's
 own review (2 below) in place of the approval. THE LANES (Blake, 2026-11-30): one serial lane a repository, the lanes
 side by side -- a repository's approved submissions land one at a time, oldest first, while another repository's land
@@ -627,21 +629,30 @@ def watch_ci(record: dict) -> None:
             write(record)
 
 
+def _verdict(record: dict) -> github.Approval:
+    """GitHub's verdict on the PR at the submitted commit (`github.approval`: its `reviewDecision`)."""
+    pr = record["pr"]
+    hub = github.client(pr["repo"], clean_env())
+    decision, head_now = hub.decision(pr["number"])
+    return github.approval(decision, head_now, record["sha"], hub.reviews(pr["number"]))
+
+
 def recheck(record: dict) -> None:
-    """The PR's reviews read again at the submitted commit, the last step before the push: a request for changes posted
-    while the submission waited or gated (Blake's after the bot's approval, say) rejects it, and so does an approval
-    the queue landed on that is gone (dismissed); reviews that cannot be read reject it too, since a landing never goes
-    past a review it did not read."""
+    """GitHub's verdict read again at the submitted commit, the last step before the push: a request for changes posted
+    while the submission waited or gated (Blake's after the bot's approval, say) rejects it, and so does an approval the
+    queue landed on that is gone (dismissed) or a head that moved; a verdict that cannot be read rejects it too, since a
+    landing never goes past a review it did not read."""
     pr = record.get("pr")
     if not pr:
         return
     try:
-        verdict = github.approval(github.client(pr["repo"], clean_env()).reviews(pr["number"]), record["sha"])
+        verdict = _verdict(record)
     except github.GitHubError as error:
         raise Rejected("approval", f"PR #{pr['number']}'s reviews could not be read before the push: {error}") from None
-    if verdict.state == "changes":
-        raise Rejected("approval", f"PR #{pr['number']}: {verdict.by} requested changes at {record['sha'][:12]} "
-                                   "before the push", verdict.body.strip())
+    if verdict.state in ("changes", "moved"):
+        raise Rejected("approval", f"PR #{pr['number']}: {verdict.by or 'its head'} "
+                                   f"{'requested changes' if verdict.state == 'changes' else 'moved'} at "
+                                   f"{record['sha'][:12]} before the push", verdict.body.strip())
     if record.get("approval") and verdict.state != "approved":
         raise Rejected("approval", f"PR #{pr['number']}: the approval by {record['approval']['by']} at "
                                    f"{record['sha'][:12]} is gone (dismissed) before the push")
@@ -656,7 +667,7 @@ def ready(record: dict, settings: Settings) -> bool:
     if not pr or record.get("approval"):
         return True
     try:
-        verdict = github.approval(github.client(pr["repo"], clean_env()).reviews(pr["number"]), record["sha"])
+        verdict = _verdict(record)
     except github.GitHubError as error:
         print(f"merge queue: {record['id']}: the PR's reviews were not read: {error}", file=sys.stderr, flush=True)
         return False
@@ -667,6 +678,8 @@ def ready(record: dict, settings: Settings) -> bool:
     reasons = None
     if verdict.state == "changes":
         reasons = [f"PR #{pr['number']}: {verdict.by} requested changes at {record['sha'][:12]}", verdict.body.strip()]
+    elif verdict.state == "moved":
+        reasons = [f"PR #{pr['number']}: {verdict.body}: submit again at the new head"]
     elif settings.review == "queue":
         return True
     elif time.time() - _epoch(record["submitted"]) > APPROVAL_SECS:

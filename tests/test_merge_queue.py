@@ -53,10 +53,13 @@ GATE = ["sh", "-c", "! grep -rq FAILGATE --include=*.txt ."]
 
 
 class FakeHub:
-    """GitHub's PRs of one repository, in memory, as `fsla_devtools.merge_queue.github.Client` reads and writes them."""
+    """GitHub's PRs of one repository, in memory, as `fsla_devtools.merge_queue.github.Client` reads and writes them,
+    with the ruleset's verdict (`decision`): one approval of the head (a stale one, of another commit, counts for
+    nothing), any reviewer's standing request for changes, and Blake's approval alone where the PR touches what he owns
+    (`owned`: `.github/`)."""
 
-    def __init__(self, repo: str):
-        self.repo, self.pulls, self.reviews_of, self.comments = repo, {}, {}, {}
+    def __init__(self, repo: str, origin: Path):
+        self.repo, self.origin, self.pulls, self.reviews_of, self.comments = repo, origin, {}, {}, {}
         #: the CI runs a commit has, each run's jobs and failed log
         self.runs_of, self.jobs_of, self.logs = {}, {}, {}
 
@@ -90,6 +93,25 @@ class FakeHub:
 
     def reviews(self, number):
         return self.reviews_of[number]
+
+    def head(self, number):
+        """The PR's head: its branch's commit on the remote (a queue branch), else the commit it was opened at."""
+        pull = self.pulls[number]
+        found = subprocess.run(["git", "-C", str(self.origin), "rev-parse", "--verify", "-q",
+                                f"refs/heads/{pull['head']['ref']}"], capture_output=True, text=True).stdout.strip()
+        return found or pull["head"]["sha"]
+
+    def decision(self, number):
+        head, latest = self.head(number), {}
+        for review in self.reviews_of[number]:
+            latest[review["user"]["login"]] = review
+        if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+            return "CHANGES_REQUESTED", head
+        base = git(self.origin, "merge-base", "master", head)
+        owned = any(n.startswith(".github/") for n in git(self.origin, "diff", "--name-only", f"{base}..{head}").split())
+        approvers = {login for login, r in latest.items() if r["state"] == "APPROVED" and r["commit_id"] == head}
+        approved = "Blakexx" in approvers if owned else bool(approvers)
+        return ("APPROVED" if approved else "REVIEW_REQUIRED"), head
 
     def review(self, number, login, state, commit, body=""):
         self.reviews_of[number].append({"user": {"login": login}, "state": state, "commit_id": commit, "body": body})
@@ -294,7 +316,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(env["FSLA_TASK"], "T1")
 
     def on_github(self, review: str = "pr") -> FakeHub:
-        hub = FakeHub("o/r")
+        hub = FakeHub("o/r", self.origin)
         patch = mock.patch.object(mq.github, "client", lambda repo, env=None: hub)
         patch.start()
         self.addCleanup(patch.stop)
@@ -338,11 +360,11 @@ class Queue(unittest.TestCase):
         sha = self.commit(tree, "g.txt", "new\n", "add g")
         record = mq.submit(tree, "add g", "T1")
         number = record["pr"]["number"]
-        hub.review(number, "github-actions[bot]", "CHANGES_REQUESTED", sha, "BLOCK R1 -- g.txt:1")
+        hub.review(number, "github-actions[bot]", "COMMENTED", sha, "[automated review] 1 block(s): BLOCK R1 -- g.txt:1")
         self.land_all()
         done = mq.read(record["id"])
         self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"))
-        self.assertIn("BLOCK R1 -- g.txt:1", done["reasons"])
+        self.assertIn("[automated review] 1 block(s): BLOCK R1 -- g.txt:1", done["reasons"])
         self.assertTrue(hub.comments[number][-1].startswith("[merge queue] rejected at approval"))
         self.assertEqual(hub.pulls[number]["state"], "open")
         hub.review(number, "Blakexx", "APPROVED", sha)
@@ -392,6 +414,38 @@ class Queue(unittest.TestCase):
         self.assertIn("not this way", done["reasons"])
         self.assertEqual(self.remote_head(), before)
 
+    def test_a_pr_that_touches_what_blake_owns_waits_for_his_approval(self):
+        hub = self.on_github()
+        tree = self.agent("a")
+        (tree / ".github").mkdir()
+        sha = self.commit(tree, ".github/review.yml", "on: anything\n", "the reviewer rewritten")
+        record = mq.submit(tree, "the reviewer rewritten", "T1")
+        number = record["pr"]["number"]
+        hub.review(number, "github-actions[bot]", "APPROVED", sha)
+        self.land_all()
+        self.assertEqual(mq.read(record["id"])["state"], "waiting", "GitHub asks the code owner's approval too")
+        hub.review(number, "Blakexx", "APPROVED", sha)
+        self.land_all()
+        done = mq.read(record["id"])
+        self.assertEqual((done["state"], done["approval"]["by"]), ("landed", "Blakexx, github-actions[bot]"),
+                         done["reasons"])
+
+    def test_the_verdict_s_scan_refuses_a_held_secret_or_a_token_s_shape(self):
+        from fsla_devtools.merge_queue import review
+
+        #: a fake token, made at run time so the tree never holds a token's shape
+        fake = "-".join(["sk", "ant", "oat01", "Zq9" * 12])
+        self.assertEqual(review.secret_hits("all clear", [fake]), [])
+        self.assertIn("the value of held secret #1", review.secret_hits(f"leaked {fake} here", [fake]))
+        self.assertEqual(review.secret_hits("_".join(["ghp", "a1" * 18]), []), ["a GitHub token"])
+        planted = self.root / "comment.md"
+        planted.write_text(f"[automated review] ... {fake}\n")
+        clean = self.root / "review.md"
+        clean.write_text("[automated review] 0 block(s)\n")
+        with mock.patch.dict(os.environ, {"HELD": fake}):
+            self.assertEqual(review.main(["scan", "--secret-env", "HELD", str(clean)]), 0)
+            self.assertEqual(review.main(["scan", "--secret-env", "HELD", str(clean), str(planted)]), 1)
+
     def test_a_contributor_s_pr_is_submitted_as_it_is(self):
         hub = self.on_github()
         other = self.agent("b")
@@ -419,20 +473,22 @@ class Queue(unittest.TestCase):
         self.assertIn("review: reviewed with CLAUDE.md, THE CHANGE'S MESSAGES, THE DIFF", done["reasons"])
         self.assertEqual(hub.pulls[record["pr"]["number"]]["state"], "closed")
 
-    def test_the_approval_holds_for_its_commit_and_a_dismissal_clears_it(self):
+    def test_the_verdict_is_github_s_at_the_submitted_commit(self):
         bot, blake = "github-actions[bot]", "Blakexx"
 
-        def r(login, state, commit):
-            return {"user": {"login": login}, "state": state, "commit_id": commit, "body": state}
+        def r(login, state, commit, body=""):
+            return {"user": {"login": login}, "state": state, "commit_id": commit, "body": body}
 
         approval = mq.github.approval
-        self.assertEqual(approval([r(bot, "APPROVED", "a")], "a").state, "approved")
-        self.assertEqual(approval([r(bot, "APPROVED", "a")], "b").state, "pending")
-        self.assertEqual(approval([r(bot, "APPROVED", "a"), r(bot, "DISMISSED", "a")], "a").state, "pending")
-        self.assertEqual(approval([r(bot, "APPROVED", "a"), r(bot, "COMMENTED", "a")], "a").state, "approved")
-        self.assertEqual(approval([r(bot, "APPROVED", "a"), r(bot, "CHANGES_REQUESTED", "a")], "a").state, "changes")
-        self.assertEqual(approval([r(bot, "CHANGES_REQUESTED", "a"), r(blake, "APPROVED", "a")], "a").by, blake)
-        self.assertEqual(approval([r(blake, "CHANGES_REQUESTED", "a"), r(bot, "APPROVED", "a")], "a").state, "changes")
+        self.assertEqual(approval("APPROVED", "a", "a", [r(bot, "APPROVED", "a")]).by, bot)
+        self.assertEqual(approval("APPROVED", "b", "a", [r(bot, "APPROVED", "b")]).state, "moved")
+        self.assertEqual(approval("REVIEW_REQUIRED", "a", "a", [r(bot, "APPROVED", "z")]).state, "pending")
+        self.assertEqual(approval(None, "a", "a", []).state, "pending")
+        asked = approval("CHANGES_REQUESTED", "a", "a", [r(bot, "APPROVED", "a"), r(blake, "CHANGES_REQUESTED", "a", "no")])
+        self.assertEqual((asked.state, asked.by, asked.body), ("changes", blake, "no"))
+        blocks = approval("REVIEW_REQUIRED", "a", "a", [r(bot, "COMMENTED", "a", "[automated review] 1 block(s)")])
+        self.assertEqual((blocks.state, blocks.by), ("changes", bot))
+        self.assertEqual(approval("REVIEW_REQUIRED", "a", "a", [r(bot, "COMMENTED", "a", "a note")]).state, "pending")
         self.assertEqual(mq.github.slug("git@github.com:Blakexx/fsla.git"), "Blakexx/fsla")
         self.assertEqual(mq.github.slug("https://github.com/Blakexx/fsla-bench"), "Blakexx/fsla-bench")
         self.assertIsNone(mq.github.slug("/tmp/origin.git"))
@@ -462,7 +518,7 @@ class Queue(unittest.TestCase):
         self.assertIn("**WARN** R2", comment)
         block = dict(warn, severity="block", rule="R1")
         decision, comment, body = review.verdict({"summary": "no", "findings": [warn, block]}, "m", "ab" * 20)
-        self.assertEqual(decision, "request-changes")
+        self.assertEqual(decision, "comment", "the bot never requests changes")
         self.assertIn("**BLOCK** R1", body)
         self.assertNotIn("R2", body)
         tree = self.agent("a")

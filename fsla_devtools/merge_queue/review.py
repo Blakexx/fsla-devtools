@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -181,8 +182,9 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
 # and runs it on the standard library alone -- `prompt` writes the review's prompt for the PR's range (these
 # instructions, the repository's standards, its rules table's review rows, the messages and the diff), the reviewer
 # (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints it), and `verdict` turns the answer
-# into the one "[automated review]" comment and the review's decision: approve where no finding blocks, else request
-# changes with the blocks -- the approval the merge queue lands on (fsla_devtools.merge_queue.github.approval).
+# into the one "[automated review]" comment and the review's decision: approve where no finding blocks, else a comment
+# review carrying the blocks (never a request for changes) -- the approval GitHub's verdict counts, which the merge
+# queue lands on (fsla_devtools.merge_queue.github.approval).
 
 #: what opens the review's comment on a PR: it is the workflow's bot's, never worded as Blake's own
 COMMENT_MARK = "[automated review]"
@@ -203,18 +205,41 @@ def ran_model(execution: str | None) -> str | None:
 
 
 def verdict(answer: dict, model: str, head: str) -> tuple[str, str, str]:
-    """The reviewer's answer as (decision, comment, review body): `approve` with no block, else `request-changes`
-    with the blocks; the comment opens with `COMMENT_MARK` and names the model and the commit reviewed."""
+    """The reviewer's answer as (decision, comment, review body): `approve` with no block, else `comment` -- a review
+    that carries the blocks and never requests changes (Blake, 2026-11-30: the bot never requests changes; Blake's
+    approval overrides its blocks); the comment opens with `COMMENT_MARK` and names the model and the commit reviewed."""
     findings = answer.get("findings") or []
     lines = [f"- **{f['severity'].upper()}** {f['rule']} -- `{f['file']}:{f['line']}`: {f['claim']}\n"
              f"  evidence: {f['evidence']}" for f in findings]
     blocks = [line for line, f in zip(lines, findings, strict=True) if f["severity"] == "block"]
-    decision = "request-changes" if blocks else "approve"
+    decision = "comment" if blocks else "approve"
     comment = (f"{COMMENT_MARK} by {model} (fsla-devtools `merge_queue/review.py`, prompt v{PROMPT_VERSION}) at "
                f"{head[:12]}: {'changes requested' if blocks else 'approved'}\n\n{answer.get('summary', '').strip()}"
                + ("\n\n" + "\n".join(lines) if lines else "\n\nNo findings."))
     body = (f"{COMMENT_MARK} {len(blocks)} block(s) at {head[:12]}:\n\n" + "\n".join(blocks)) if blocks else ""
     return decision, comment, body
+
+
+#: THE REVIEW'S TEXT NEVER CARRIES A SECRET (Blake, 2026-11-30): before anything is posted, a workflow step (not the
+#: reviewer) reads the verdict's files for the values of the secrets the job holds and for these token shapes; a hit
+#: posts nothing and fails the job, naming the file and the shape, never the value
+TOKEN_SHAPES = {
+    "an Anthropic key or OAuth token": r"sk-ant-[A-Za-z0-9_-]{16,}",
+    "a GitHub token": r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})",
+    "an AWS access key": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    "a Slack token": r"\bxox[abposr]-[A-Za-z0-9-]{10,}",
+    "a private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    "a bearer credential": r"(?i)\bauthorization:\s*(?:bearer|token)\s+[A-Za-z0-9._~+/=-]{20,}",
+}
+
+
+def secret_hits(text: str, secrets: list[str]) -> list[str]:
+    """What in `text` looks like a secret: a held secret's value (`secrets`, each of 8 characters or more), or a shape
+    of `TOKEN_SHAPES` -- named, never quoted."""
+    import re
+
+    hits = [f"the value of held secret #{i + 1}" for i, s in enumerate(secrets) if len(s) >= 8 and s in text]
+    return hits + [name for name, shape in TOKEN_SHAPES.items() if re.search(shape, text)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -231,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a standards document: a path in the checkout, or NAME=https://... (default: DISCOVERED)")
     p.add_argument("--out", required=True)
     sub.add_parser("schema", help="print the answer's JSON schema")
+    sc = sub.add_parser("scan", help="refuse files that carry a held secret's value or a token's shape (exit 1)")
+    sc.add_argument("--secret-env", action="append", default=[], help="an environment variable holding a secret")
+    sc.add_argument("files", nargs="+")
     v = sub.add_parser("verdict", help="write the answer's comment.md and review.md; print the decision")
     v.add_argument("--answer", required=True, help="the reviewer's structured output (JSON)")
     v.add_argument("--head", required=True)
@@ -241,6 +269,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "schema":
         print(json.dumps(SCHEMA, separators=(",", ":")))
         return 0
+    if args.verb == "scan":
+        secrets = [os.environ.get(name, "") for name in args.secret_env]
+        found = [(f, hit) for f in args.files for hit in secret_hits(Path(f).read_text(errors="replace"), secrets)]
+        for f, hit in found:
+            print(f"review.py: REFUSED -- {f} carries {hit}; nothing is posted", file=sys.stderr)
+        return 1 if found else 0
     if args.verb == "prompt":
         tree = Path.cwd()
         base = _git(tree, "merge-base", args.base, args.head).strip()
