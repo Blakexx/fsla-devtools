@@ -147,13 +147,13 @@ whole action ([the one worker](#the-one-worker)) -- the card to itself under `gp
 worker locked (`fsla_devtools.locks.clock.locked`), or none, the card's own clocks (Blake, 2026-11-27: real-world
 performance is measured at the card's own clocks, a locked clock kept for isolation work), with its clock reader's
 readings before and after; a locked session names a clock reader, which proves the lock, and a session claiming
-`locked` is refused where its worker locked none. It starts one entry worker per bundle, on the bundle's interpreter
-with the bundle's runfiles as its whole import path; sets every entry up on each of its cells behind a barrier, each
-worker reporting the digest of the code it draws cells with and the file each module the entry `binds` was loaded from
--- a foreign draw or a module loaded from outside the bundle, in any of its processes, is that member's failure;
-refuses two stopwatches; proves
-the clock where it is locked; warms each member past `WARMUP_FLOOR` calls and times rounds x reps in a fresh order each
-rep, seeded from the run's identity (the seed is stored); reads the clock again. A session in which no member set up
+`locked` is refused where its worker locked none. It starts `processes_per_bundle` entry workers per bundle (below),
+each a process on the bundle's interpreter with the bundle's runfiles as its whole import path; sets every entry up on
+each of its cells in each of them behind a barrier, each worker reporting the digest of the code it draws cells with
+and the file each module the entry `binds` was loaded from -- a foreign draw or a module loaded from outside the
+bundle, in any of its processes, is that member's failure; refuses two stopwatches; proves the clock where it is
+locked; warms each member in each process past `WARMUP_FLOOR` calls and times rounds x reps in a fresh order each rep,
+seeded from the run's identity (the seed is stored); reads the clock again. A session in which no member set up
 fails, naming the first refusal. It writes its output and its SAMPLE DIRECTORY's `sample.json` into DIR, the action's
 output: the semantics are what ran (each entry's executor, parameters, cells, bundle digest and environment, the timing
 parameters, the clock it ran at, the machine's devices), the provenance each bundle's stamp and the host it ran on; the
