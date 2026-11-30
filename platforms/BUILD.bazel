@@ -1,7 +1,8 @@
 """THE GPU PLATFORMS' VOCABULARY, every FSLA repository's: the constraint settings a device test's needs name
 (`bazel/private/build/gpu.bzl`'s `NEEDS`) and a machine's execution platforms carry, and the backend toolchains. The
-platforms themselves are the machine's, written by the front door from the dev config into `@host_platforms`
-(`fsla_devtools.graph.platforms`); no repository names a GPU provider. Docs: README.md#gpu-routing."""
+platforms a step runs on are the machine's, written by the front door from the dev config into `@host_platforms`
+(`fsla_devtools.graph.platforms`); the only platforms here are the analysis-only ones (`analysis_<arch>`, below), on
+which nothing runs. No repository names a GPU provider. Docs: README.md#gpu-routing."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
 load("//bazel/private/build:gpu.bzl", "ANALYSIS_ARCHS", "gpu_backend", "need_set_targets")
@@ -119,8 +120,8 @@ constraint_value(
 )
 
 #: THE BACKEND KIND behind a platform, on which the backend toolchain resolves: this machine (`backend_local`), a remote
-#: executor's pool (`backend_executor`) and a serverless shim (`backend_shim`, no toolchain yet). No default: a platform
-#: with no backend runs no device test
+#: executor's pool (`backend_executor`), a serverless shim (`backend_shim`, no toolchain yet) and an analysis-only
+#: platform (`backend_analysis`: nothing runs there). No default: a platform with no backend runs no device test
 constraint_setting(name = "gpu_backend")
 
 constraint_value(

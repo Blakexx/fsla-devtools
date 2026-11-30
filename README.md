@@ -1187,7 +1187,8 @@ locks is every action's on its device, and a test declaring the lock without exc
 runs a test's action on that group, never on the target's default one), and the backend toolchain resolved there gives
 the action how it runs: a platform's `gpu_backend` is `local` (this machine's, written into `@host_platforms` with its
 platform) or `executor` (`//platforms:executor`: the remote executor's action in its own isolation, the platform's
-`exec_properties` its Command's platform). Neither gives a requirement, so no device test opts out of the sandbox or the
+`exec_properties` its Command's platform), or -- on an analysis-only platform, which runs nothing -- `analysis`
+(`//platforms:analysis`, [the hermetic check](#the-hermetic-check)). None gives a requirement, so no device test opts out of the sandbox or the
 executor (the hermetic check's `opt_outs` names none: [the hermetic check](#the-hermetic-check)). A tier without needs is a CPU
 tier, which sees no device. Every device test takes `resources:gpu:1`, which only this machine's scheduling reads; a
 box's share of its GPU is its platform's exec property `gpu_slots=N`, never under Bazel's reserved `resources:` prefix:
@@ -1256,7 +1257,9 @@ the machine serves none.
 
 The machine declares its platforms, written by the front door from the dev config (`fsla_devtools.graph.platforms`):
 the repository `@host_platforms` (`--inject_repository`, a directory under `host.build_cache` named by its content)
-and their order (`--extra_execution_platforms`), Bazel taking the first a test's needs allow:
+and their order (`--extra_execution_platforms`), Bazel taking the first a test's needs allow (the hermetic check alone
+appends the analysis-only `//platforms:analysis_<arch>` after them, for its reading: [the hermetic
+check](#the-hermetic-check)):
 
 | platform | from | what it is |
 |---|---|---|
