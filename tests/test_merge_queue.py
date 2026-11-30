@@ -55,8 +55,8 @@ GATE = ["sh", "-c", "! grep -rq FAILGATE --include=*.txt ."]
 class FakeHub:
     """GitHub's PRs of one repository, in memory, as `fsla_devtools.merge_queue.github.Client` reads and writes them,
     with the ruleset's verdict (`decision`): one approval of the head (a stale one, of another commit, counts for
-    nothing), any reviewer's standing request for changes, and Blake's approval alone where the PR touches what he owns
-    (`owned`: `.github/`)."""
+    nothing), any reviewer's standing request for changes, and the code owner's review where the PR touches what he
+    owns (`owned`: `.github/`), which no approval here gives: Blake, whose own PRs these are, merges those himself."""
 
     def __init__(self, repo: str, origin: Path):
         self.repo, self.origin, self.pulls, self.reviews_of, self.comments = repo, origin, {}, {}, {}
@@ -354,7 +354,7 @@ class Queue(unittest.TestCase):
         self.assertNotIn("queue/T1", git(self.origin, "branch", "--list"), "the queue's branch is deleted")
         self.assertFalse(any("review:" in r for r in done["reasons"]), "an approved PR takes no queue review")
 
-    def test_a_request_for_changes_rejects_and_blake_s_approval_overrides_it(self):
+    def test_the_bot_s_blocks_reject_and_its_approval_of_the_fix_lands_it(self):
         hub = self.on_github()
         tree = self.agent("a")
         sha = self.commit(tree, "g.txt", "new\n", "add g")
@@ -364,15 +364,17 @@ class Queue(unittest.TestCase):
         self.land_all()
         done = mq.read(record["id"])
         self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"))
+        self.assertIn("the automated review blocks it", done["reasons"][0])
         self.assertIn("[automated review] 1 block(s): BLOCK R1 -- g.txt:1", done["reasons"])
         self.assertTrue(hub.comments[number][-1].startswith("[merge queue] rejected at approval"))
         self.assertEqual(hub.pulls[number]["state"], "open")
-        hub.review(number, "Blakexx", "APPROVED", sha)
+        fixed = self.commit(tree, "g.txt", "newer\n", "the block answered")
         again = mq.submit(tree, "add g", "T1")
-        self.assertEqual(again["pr"]["number"], number)
+        self.assertEqual(again["pr"]["number"], number, "the fix is a push to the same PR")
+        hub.review(number, "github-actions[bot]", "APPROVED", fixed)
         self.land_all()
         done = mq.read(again["id"])
-        self.assertEqual((done["state"], done["approval"]["by"]), ("landed", "Blakexx"))
+        self.assertEqual((done["state"], done["approval"]["by"]), ("landed", "github-actions[bot]"), done["reasons"])
 
     def test_a_rebased_head_takes_a_fresh_branch_and_supersedes_the_old_pr(self):
         hub = self.on_github()
@@ -387,48 +389,39 @@ class Queue(unittest.TestCase):
         self.assertIn(f"superseded by #{second['pr']['number']}", hub.comments[first["pr"]["number"]][-1])
         self.assertEqual(mq.read(first["id"])["state"], "superseded")
 
-    def test_blake_s_request_for_changes_after_the_bot_s_approval_stops_the_push(self):
+    def test_a_head_moved_after_the_approval_stops_the_push(self):
         hub = self.on_github()
         tree = self.agent("a")
         sha = self.commit(tree, "g.txt", "new\n", "add g")
         record = mq.submit(tree, "add g", "T1")
         number = record["pr"]["number"]
         hub.review(number, "github-actions[bot]", "APPROVED", sha)
-        table = self.root / "state" / "repos.json"
-        settings = json.loads(table.read_text())
-        #: the gate is where Blake's review lands: it runs after the approval was read and before the push
-        settings[str(self.repo)]["gate"] = ["sh", "-c", f"touch {self.root}/gated"]
-        table.write_text(json.dumps(settings))
         before = self.remote_head()
         real = mq.gate
 
-        def gate_then_blake(*args, **kwargs):
+        #: while the gate runs, the PR's branch takes another commit: GitHub's verdict is then of another head
+        def gate_then_push(*args, **kwargs):
             real(*args, **kwargs)
-            hub.review(number, "Blakexx", "CHANGES_REQUESTED", sha, "not this way")
+            later = self.commit(tree, "g.txt", "later\n", "pushed while gating")
+            git(tree, "push", "-q", "origin", f"{later}:refs/heads/queue/T1")
 
-        with mock.patch.object(mq, "gate", gate_then_blake):
+        with mock.patch.object(mq, "gate", gate_then_push):
             self.land_all()
         done = mq.read(record["id"])
         self.assertEqual((done["state"], done["stage"]), ("rejected", "approval"), done["reasons"])
-        self.assertIn("Blakexx requested changes", done["reasons"][0])
-        self.assertIn("not this way", done["reasons"])
+        self.assertIn("its head moved", done["reasons"][0])
         self.assertEqual(self.remote_head(), before)
 
-    def test_a_pr_that_touches_what_blake_owns_waits_for_his_approval(self):
+    def test_a_pr_that_touches_what_blake_owns_never_lands_through_the_queue(self):
         hub = self.on_github()
         tree = self.agent("a")
         (tree / ".github").mkdir()
         sha = self.commit(tree, ".github/review.yml", "on: anything\n", "the reviewer rewritten")
         record = mq.submit(tree, "the reviewer rewritten", "T1")
-        number = record["pr"]["number"]
-        hub.review(number, "github-actions[bot]", "APPROVED", sha)
+        hub.review(record["pr"]["number"], "github-actions[bot]", "APPROVED", sha)
         self.land_all()
-        self.assertEqual(mq.read(record["id"])["state"], "waiting", "GitHub asks the code owner's approval too")
-        hub.review(number, "Blakexx", "APPROVED", sha)
-        self.land_all()
-        done = mq.read(record["id"])
-        self.assertEqual((done["state"], done["approval"]["by"]), ("landed", "Blakexx, github-actions[bot]"),
-                         done["reasons"])
+        self.assertEqual(mq.read(record["id"])["state"], "waiting",
+                         "GitHub asks its code owner's review, which Blake gives by merging it himself")
 
     def test_the_verdict_s_scan_refuses_a_held_secret_or_a_token_s_shape(self):
         from fsla_devtools.merge_queue import review
