@@ -1639,8 +1639,9 @@ references, on the graph's own environment. `bazel test //...` also builds the m
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, its null gate and a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.
 The merge queue (`fsla_devtools.merge_queue`) runs the whole graph on each landing, rebased onto master -- `bazel test
-//...` less every target that needs a device, `//:gate`'s checks among them; the commit hook (`.githooks/pre-commit`)
-runs only the content tripwire over the staged diff.
+//...` less every target that needs a device, `//:gate`'s checks among them, keeping no analysis state after it
+(`--nokeep_state_after_build`) on a server that exits after 5 idle minutes (Blake, 2026-11-30: the queue's servers keep
+less); the commit hook (`.githooks/pre-commit`) runs only the content tripwire over the staged diff.
 
 ## Publishing
 

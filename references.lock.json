@@ -10,7 +10,7 @@
   {"doc": "README.md", "pinned_at": "41cf0036c825", "reviewed": true, "sha256": "7b484dc80db9037f", "target": "README.md#instruments"},
   {"doc": "README.md", "pinned_at": "18d2ee76433e", "reviewed": true, "sha256": "6d563ab8d8e91156", "target": "README.md#placement"},
   {"doc": "README.md", "pinned_at": "f3a464246c41", "reviewed": true, "sha256": "d1afde4e6e138555", "target": "README.md#remote"},
-  {"doc": "README.md", "pinned_at": "860c07485a84", "reviewed": true, "sha256": "2ed9ef29094ace47", "target": "README.md#tests-and-the-gate"},
+  {"doc": "README.md", "pinned_at": "8c02d26fb86c", "reviewed": true, "sha256": "bc13f11c40562a05", "target": "README.md#tests-and-the-gate"},
   {"doc": "README.md", "pinned_at": "6038cdea3b40", "reviewed": true, "sha256": "a07a654fa53f6b67", "target": "README.md#the-bootstrap"},
   {"doc": "README.md", "pinned_at": "5cf42b873dcd", "reviewed": true, "sha256": "c5d958c711dc65b4", "target": "README.md#the-builds-limit"},
   {"doc": "README.md", "pinned_at": "860c07485a84", "reviewed": true, "sha256": "0bf48f5ba69df4a9", "target": "README.md#the-declarations-and-the-tripwire"},
