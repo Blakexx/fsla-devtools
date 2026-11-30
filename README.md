@@ -910,7 +910,7 @@ Null `host.downloads_max_age_days` trims nothing.
 `host.disk_cache_max_gb` (15 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
 idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
-28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (1200, `startup --max_idle_secs`; null leaves Bazel's three hours).
+28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (600, `startup --max_idle_secs`; null leaves Bazel's three hours).
 
 **The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
 (`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's

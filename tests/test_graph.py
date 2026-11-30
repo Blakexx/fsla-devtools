@@ -97,9 +97,9 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("build --noremote_upload_local_results\n", front_door.machine_rc().read_text())
 
     def test_the_machine_rc_exits_an_idle_server_after_the_configured_seconds(self):
-        self.assertIn("startup --max_idle_secs=1200\n", front_door.machine_rc().read_text())
-        self._host(server_idle_secs=600)
         self.assertIn("startup --max_idle_secs=600\n", front_door.machine_rc().read_text())
+        self._host(server_idle_secs=1200)
+        self.assertIn("startup --max_idle_secs=1200\n", front_door.machine_rc().read_text())
         self._host(server_idle_secs=None)
         self.assertNotIn("max_idle_secs", front_door.machine_rc().read_text())
 
