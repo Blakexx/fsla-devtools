@@ -66,7 +66,8 @@ def gh(*args: str, env: dict | None = None, data: dict | None = None, repo: str 
 
 @dataclass
 class Approval:
-    """A PR's verdict at one commit: `approved` (by `by`), `changes` (the bot's blocks in `body`) or `pending`."""
+    """A PR's verdict at one commit: `approved` (by `by`), `changes` (by `by`: the bot's blocks, or a reviewer's request
+    for changes, its text in `body`), `moved` (the head is another commit) or `pending`."""
 
     state: str
     by: str | None = None

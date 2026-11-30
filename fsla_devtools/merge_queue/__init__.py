@@ -667,8 +667,9 @@ def recheck(record: dict) -> None:
 def ready(record: dict, settings: Settings) -> bool:
     """Whether a waiting submission may land now: one with no PR, or a PR approved at the submitted commit (recorded in
     `approval`), or -- its repository's review still the queue's -- not yet approved (the queue's review takes it).
-    A request for changes at the commit rejects it with the review's blocks, and a PR of a repository whose review is
-    the PR's own that waits past `APPROVAL_SECS` is rejected; GitHub not answering leaves it waiting."""
+    The review workflow's blocks or a request for changes at the commit, or a head that moved past it, reject it with
+    their text, and a PR of a repository whose review is the PR's own that waits past `APPROVAL_SECS` is rejected;
+    GitHub not answering leaves it waiting."""
     pr = record.get("pr")
     if not pr or record.get("approval"):
         return True
