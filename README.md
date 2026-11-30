@@ -982,8 +982,8 @@ under `host.tools_dir` by
   `host.router` (`router.nativelink_config`), one supervisor a machine (the router's file lock; its state under
   `host.build_cache`'s `router/`), the start waiting for NativeLink's health (`GET /status`) answered by the NativeLink
   it started -- the process listening on its port (`router.listener`, by its socket's inode), never another router
-  that holds the port, which fails the start naming its holder; a config that changed, or a moved owner pin (the code it runs: `host.router.devtools`'s commit, the checkout's HEAD
-  where none is named), restarts it, and a start is
+  that holds the port, which fails the start naming its holder; a config that changed, or a moved owner pin (the code it runs: `host.router.devtools`'s commit, the checkout's HEAD commit,
+  never its uncommitted edits, where none is named), restarts it, and a start is
   refused, before anything runs, while a tier's directory or a key file is missing;
 - **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it serves an executor
   (its desk's workers or an executor entry: `router.executor`) `--remote_executor` at the same endpoint with

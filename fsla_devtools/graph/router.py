@@ -18,8 +18,9 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
   that holds the port (`listener`) -- and refuses naming the port's holder. What the supervisor runs is part of what a
   restart answers (`running_code`): a config that changed, a NativeLink release, the desk's image or workers'
-  settings, or the code itself -- the commit of the router's owner (`host.router.devtools`; the checkout's own HEAD where
-  no owner is named) -- restarts it at the next command's `ensure`, so a moved owner pin runs the new code there.
+  settings, or the code itself -- the commit of the router's owner (`host.router.devtools`; the checkout's own HEAD commit,
+  never its uncommitted edits, where no owner is named) -- restarts it
+  at the next command's `ensure`, so a moved owner pin runs the new code there.
 - THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed or a
   moved owner pin (`running_code`: the supervisor runs the new commit) restarts it, and otherwise only
   `bazel --router stop` or NativeLink's own exit ends it, so no build waits on a start's metadata scan but the first.
@@ -1422,8 +1423,9 @@ def owner_checkout(router: dict) -> Path | None:
 
 def running_code(router: dict) -> str:
     """What code a supervisor started here runs: the owner's commit (`host.router.devtools`; where it is named this process
-    is the owner's own, by `ensure`'s hand-on), else this checkout's state (its HEAD and uncommitted diff: `bundle.state`;
-    "" where it is no git checkout). Part of the restart digest, so moving the owner's pin restarts the supervisor."""
+    is the owner's own, by `ensure`'s hand-on), else this checkout's HEAD commit (never its uncommitted edits: they would
+    restart the router at every edit; "" where it is no git checkout). Part of the restart digest, so moving the owner's
+    pin restarts the supervisor; with no owner named, front doors of different commits restart it in turn."""
     from fsla_devtools.graph import bundle, front_door
 
     if router.get("devtools"):
@@ -1432,7 +1434,7 @@ def running_code(router: dict) -> str:
         state = bundle.state(front_door.CHECKOUT)
     except bundle.Refused:
         return ""
-    return f"{state['commit']} {state['diff_sha256']}"
+    return state["commit"]
 
 
 def _stub():
@@ -1449,10 +1451,10 @@ def _stub():
 
 
 def ensure(router: dict | None = None) -> None:
-    """The router running on this config, started where it is not (or restarted where its config changed); refused,
-    before anything starts, where a tier's directory or a key file is missing. Where the config names the router's
-    owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout does all of it
-    (`bazel --router start` there, on this machine config)."""
+    """The router running on this config, started where it is not (or restarted where its config or the code it
+    runs changed); refused, before anything starts, where a tier's directory or a key file is missing. Where the config
+    names the router's owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout
+    does all of it (`bazel --router start` there, on this machine config)."""
     from fsla_devtools.locks import host
 
     if router is None:
