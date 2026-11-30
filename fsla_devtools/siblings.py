@@ -4,8 +4,8 @@ known directory (`<dir>/<repo>@<commit>`, and `<dir>/pins.json`, {repo: [commit,
 and the automated review's Read/Grep/Glob reach the code a pull request depends on.
 
 A pin is a `git_override` or `environment.bundle` that names a `remote` and a `commit`, or an archive URL of a
-repository's commit (`.../archive/<commit>.tar.gz`). The owner is `fsla-org` or `Blakexx` (the pins' older spelling of
-the same repositories, which GitHub redirects); the checkout is always from fsla-org. A repository's pins to its own
+repository's commit (`.../archive/<commit>.tar.gz`). A pin's owner is `fsla-org` or `Blakexx` (both
+name the same repositories, which GitHub redirects); the checkout is always from fsla-org. A repository's pins to its own
 name (`--self`) are not checked out. Standard library only: it runs before any environment exists."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 OWNERS = ("fsla-org", "Blakexx")
-_REPO = r"github\.com[/:](?:%s)/([A-Za-z0-9_.-]+?)(?:\.git)?" % "|".join(OWNERS)
+_REPO = r"github\.com[/:](?:" + "|".join(OWNERS) + r")/([A-Za-z0-9_.-]+?)(?:\.git)?"
 _REMOTE = re.compile(r'remote\s*=\s*"[^"]*' + _REPO + r'"')
 _COMMIT = re.compile(r'commit\s*=\s*"([0-9a-f]{40})"')
 _ARCHIVE = re.compile(r'"https://' + _REPO + r'/archive/([0-9a-f]{40})\.tar\.gz"')
@@ -27,7 +27,7 @@ _ARCHIVE = re.compile(r'"https://' + _REPO + r'/archive/([0-9a-f]{40})\.tar\.gz"
 
 def _calls(text: str):
     """The parenthesized call bodies of a Starlark text, outermost first, by paren depth (strings and comments skipped)."""
-    stack, start, i, n = [], 0, 0, len(text)
+    stack, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
         if c == "#":
