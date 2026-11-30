@@ -1001,14 +1001,14 @@ class Owner(Machine):
         self.port = free_port()
         self.addCleanup(self.stop)
 
-    def owned(self) -> Path:
+    def owned(self, commit: str = OWNER) -> Path:
         """The owner's checkout under the build cache, as the stub makes one (files copied, its mark written)."""
         import shutil
 
-        tree = self.root / "cache" / "devtools" / OWNER
+        tree = self.root / "cache" / "devtools" / commit
         for part in ("fsla_devtools", "bazel", "pins"):
             shutil.copytree(front_door.CHECKOUT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
-        (tree.parent / f"{OWNER}.complete").touch()
+        (tree.parent / f"{commit}.complete").touch()
         return tree
 
     def test_the_owner_is_a_commit(self):
@@ -1048,6 +1048,27 @@ class Owner(Machine):
         environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
         self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
         self.assertIn(f"{router.OWNER_RUN}={OWNER}".encode(), environ)
+
+    def test_a_moved_owner_pin_restarts_the_supervisor_and_the_same_pin_does_not(self):
+        #: T190: the digest covers the code the supervisor runs, so the next ensure after a pin move restarts it
+        moved = "fedcba9876543210fedcba9876543210fedcba98"
+        self.owned()
+        self.owned(moved)
+        self.configure(devtools=OWNER)
+        self.start()
+        first = router._state()
+        self.start()
+        self.assertEqual(router._state()["nativelink"], first["nativelink"])
+        self.configure(devtools=moved)
+        self.start()
+        second = router._state()
+        self.assertNotEqual(second["nativelink"], first["nativelink"])
+        self.assertNotEqual(second["digest"], first["digest"])
+        self.assertFalse(router._alive(first["nativelink"]))
+        self.assertIn(f"PYTHONPATH={self.root / 'cache' / 'devtools' / moved}".encode(),
+                      Path(f"/proc/{second['supervisor']}/environ").read_bytes().split(b"\0"))
+        self.start()
+        self.assertEqual(router._state()["nativelink"], second["nativelink"])
 
     def test_a_start_in_the_owner_that_would_hand_it_on_again_refuses(self):
         self.owned()

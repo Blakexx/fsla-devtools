@@ -16,10 +16,13 @@ is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front
 - ONE PER MACHINE: a supervisor process (`serve`) owns NativeLink; the router's file lock serializes a start, a stop and
   a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
-  that holds the port (`listener`) -- and refuses naming the port's holder. A config that changed restarts it.
-- THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed (a
-  moved pin) restarts it, and otherwise only `bazel --router stop` or NativeLink's own exit ends it, so no build waits
-  on a start's metadata scan but the first.
+  that holds the port (`listener`) -- and refuses naming the port's holder. What the supervisor runs is part of what a
+  restart answers (`running_code`, T190): a config that changed, a NativeLink release, the desk's image or workers'
+  settings, or the code itself -- the commit of the router's owner (`host.router.devtools`; the checkout's own HEAD where
+  no owner is named) -- restarts it at the next command's `ensure`, so a moved owner pin runs the new code there.
+- THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed or a
+  moved owner pin (`running_code`: the supervisor runs the new commit) restarts it, and otherwise only
+  `bazel --router stop` or NativeLink's own exit ends it, so no build waits on a start's metadata scan but the first.
 
 The forwarding follows the router test (NativeLink v1.9.0, 2026-11-29): BuildBuddy's AC behind a completeness check (a
 bare grpc AC store cannot fill a faster tier); the Execute leg's key is the grpc scheduler's own (the fork's
@@ -1417,6 +1420,21 @@ def owner_checkout(router: dict) -> Path | None:
     return None if tree is None or tree == services.ROOT else tree
 
 
+def running_code(router: dict) -> str:
+    """The commit of the code a supervisor started here runs: the owner's (`host.router.devtools`; where it is named
+    this process is the owner's own, by `ensure`'s hand-on), else this checkout's HEAD ("" where it is no git
+    checkout): part of the restart digest, so moving the owner's pin restarts the supervisor on the new code."""
+    from fsla_devtools.graph import front_door
+
+    if router.get("devtools"):
+        return router["devtools"]
+    local = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True).stdout.split()
+    env = {k: v for k, v in os.environ.items() if k not in local}
+    done = subprocess.run(["git", "-C", str(front_door.CHECKOUT), "rev-parse", "HEAD"], env=env, capture_output=True,
+                          text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
 def _stub():
     """This checkout's front door stub (`bazel/bazel`) as a module: its pin reader and its pinned checkouts."""
     import importlib.machinery
@@ -1470,16 +1488,18 @@ def ensure(router: dict | None = None) -> None:
         image = worker.ensure_image()
         write_desk(router)
     text = json.dumps(nativelink_config(router), indent=2, sort_keys=True) + "\n"
-    #: the desk's workers' image and settings are the router's too: a change restarts it
+    #: the desk's workers' image and settings, and the code the supervisor runs, are the router's too: a change restarts it
     desk = "".join(sorted(str(p) + p.read_text() for p in desk_dir().glob("workers/*/etc/*") if p.is_file())) \
         if image else ""
-    digest = hashlib.sha256(f"{pinned.installed(PIN)}\n{text}\n{image}\n{desk}".encode()).hexdigest()
+    code = running_code(router)
+    digest = hashlib.sha256(f"{pinned.installed(PIN)}\n{text}\n{image}\n{desk}\n{code}".encode()).hexdigest()
     with host.file_lock(LOCK, label="router"):
         state = _state()
         if state and state.get("digest") == digest and healthy(state["port"]):
             return
         if state:
-            print(f"router: restarting NativeLink (pid {state.get('nativelink')}): its config changed", file=sys.stderr)
+            print(f"router: restarting NativeLink (pid {state.get('nativelink')}): its config or the code it runs changed",
+                  file=sys.stderr)
             _stop(state)
         _start(text, digest, router["port"], image)
 

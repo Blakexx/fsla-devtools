@@ -446,7 +446,7 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
         if group_of is not None:
             inside = group_of.startswith(slice_cgroup(name=ROUTER_SLICE) + "/")
             rows.append((inside, f"the router's supervisor (pid {pid}) runs in {ROUTER_SLICE}: {group_of or 'no cgroup'}",
-                         "its next start runs it there (`bazel --router stop`, then any command; or a moved pin)"))
+                         "its next start runs it there (`bazel --router stop`, then any command; or a moved owner pin)"))
     for s in servers(proc):
         inside = s.cgroup == server_cgroup(s.workspace)
         rows.append((inside, f"the Bazel server of {s.workspace} (pid {s.pid}) runs "
