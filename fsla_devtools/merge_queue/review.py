@@ -160,3 +160,108 @@ def review(tree: Path, name: str, base: str, head: str, store: Path, named: list
         store.mkdir(parents=True, exist_ok=True)
         kept.write_text(json.dumps(report, indent=1))
     return report
+
+
+# -- the review workflow's steps ---------------------------------------------------------------------------------------
+#
+# THE AUTOMATED REVIEW OF A PR (Blake, 2026-11-30: "review is decoupled from the merge queue, through real pull
+# requests"): each repository's `.github/workflows/review.yml` fetches this file from fsla-devtools at a pinned commit
+# and runs it on the standard library alone -- `prompt` writes the review's prompt for the PR's range (these
+# instructions, the repository's standards, its rules table's review rows, the messages and the diff), the reviewer
+# (claude-code-action, its tools read-only) answers in `SCHEMA` (`schema` prints it), and `verdict` turns the answer
+# into the one "[automated review]" comment and the review's decision: approve where no finding blocks, else request
+# changes with the blocks -- the approval the merge queue lands on (fsla_devtools.merge_queue.github.approval).
+
+#: what opens the review's comment on a PR: it is the workflow's bot's, never worded as Blake's own
+COMMENT_MARK = "[automated review]"
+
+
+def _named(tree: Path, entry: str) -> tuple[str, str]:
+    """A `--standard` entry's (name, text): a path in the checkout, or `NAME=https://...`, fetched (another
+    repository's standing rulings, from its default branch)."""
+    name, sep, url = entry.partition("=")
+    if sep and url.startswith("https://"):
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 -- an https URL the workflow names
+            return name, response.read().decode()
+    return entry, (tree / entry).read_text()
+
+
+def ran_model(execution: str | None) -> str | None:
+    """The model the reviewer ran, from claude-code-action's execution file (its init message), where it names one."""
+    if not execution or not Path(execution).is_file():
+        return None
+    try:
+        rows = json.loads(Path(execution).read_text())
+    except ValueError:
+        return None
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("type") == "system" and row.get("model"):
+            return row["model"]
+    return None
+
+
+def verdict(answer: dict, model: str, head: str) -> tuple[str, str, str]:
+    """The reviewer's answer as (decision, comment, review body): `approve` with no block, else `request-changes`
+    with the blocks; the comment opens with `COMMENT_MARK` and names the model and the commit reviewed."""
+    findings = answer.get("findings") or []
+    lines = [f"- **{f['severity'].upper()}** {f['rule']} -- `{f['file']}:{f['line']}`: {f['claim']}\n"
+             f"  evidence: {f['evidence']}" for f in findings]
+    blocks = [line for line, f in zip(lines, findings, strict=True) if f["severity"] == "block"]
+    decision = "request-changes" if blocks else "approve"
+    comment = (f"{COMMENT_MARK} by {model} (fsla-devtools `merge_queue/review.py`, prompt v{PROMPT_VERSION}) at "
+               f"{head[:12]}: {'changes requested' if blocks else 'approved'}\n\n{answer.get('summary', '').strip()}"
+               + ("\n\n" + "\n".join(lines) if lines else "\n\nNo findings."))
+    body = (f"{COMMENT_MARK} {len(blocks)} block(s) at {head[:12]}:\n\n" + "\n".join(blocks)) if blocks else ""
+    return decision, comment, body
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import os
+
+    ap = argparse.ArgumentParser(prog="review.py", description="the review workflow's steps (the module's end)")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    p = sub.add_parser("prompt", help="write the review's prompt for the range BASE..HEAD of the checkout here")
+    p.add_argument("--name", required=True, help="the repository's name")
+    p.add_argument("--base", required=True, help="the PR's base (its merge base with HEAD is the range's start)")
+    p.add_argument("--head", required=True)
+    p.add_argument("--standard", action="append", default=None,
+                   help="a standards document: a path in the checkout, or NAME=https://... (default: DISCOVERED)")
+    p.add_argument("--out", required=True)
+    sub.add_parser("schema", help="print the answer's JSON schema")
+    v = sub.add_parser("verdict", help="write the answer's comment.md and review.md; print the decision")
+    v.add_argument("--answer", required=True, help="the reviewer's structured output (JSON)")
+    v.add_argument("--head", required=True)
+    v.add_argument("--execution", help="claude-code-action's execution file (the model's name)")
+    v.add_argument("--dir", required=True)
+    args = ap.parse_args(argv)
+
+    if args.verb == "schema":
+        print(json.dumps(SCHEMA, separators=(",", ":")))
+        return 0
+    if args.verb == "prompt":
+        tree = Path.cwd()
+        base = _git(tree, "merge-base", args.base, args.head).strip()
+        diff = _git(tree, "diff", "--find-renames", base, args.head, "--", ".", *EXCLUDED)
+        messages = _git(tree, "log", "--format=%h %s%n%n%b", f"{base}..{args.head}")
+        docs = [_named(tree, e) for e in args.standard] if args.standard else \
+            [(d, (tree / d).read_text()) for d in DISCOVERED if (tree / d).is_file()]
+        Path(args.out).write_text(prompt(args.name, docs, review_rules(tree), messages, diff or "(no diff)"))
+        print(f"review.py: the prompt for {base[:12]}..{args.head[:12]}: {len(diff)} bytes of diff, standards "
+              f"{[d for d, _ in docs]}")
+        return 0
+    answer = json.loads(args.answer) if args.answer.strip() else None
+    if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
+        raise SystemExit(f"review.py: the reviewer gave no answer in the schema: {args.answer[:500]!r}")
+    decision, comment, body = verdict(answer, ran_model(args.execution) or os.environ.get("REVIEW_MODEL", MODEL),
+                                      args.head)
+    (Path(args.dir) / "comment.md").write_text(comment)
+    (Path(args.dir) / "review.md").write_text(body)
+    print(decision)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

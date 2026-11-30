@@ -1,6 +1,15 @@
 """THE MERGE QUEUE (Blake, 2026-11-30): every commit reaches a repository's default branch through one local queue, and
 only the queue pushes there. An agent commits freely on its own worktree and submits its HEAD with a one-line summary
-(`submit`); the queue takes the machine's submissions one at a time, across repositories and agents, and for each:
+(`submit`). EVERY SUBMISSION IS A PULL REQUEST (Blake, 2026-11-30: "review is decoupled from the merge queue, through
+real pull requests"): `submit` pushes the HEAD to the queue's branch of its task on the repository's GitHub remote
+(`queue/<task>`, a plain push, never forced: a rebased HEAD takes a fresh branch, `queue/<task>-<n>`, and its PR
+supersedes the old one) and opens its PR (the summary its title, the task in its body), or takes an open PR as it is
+(`submit --pr N`, a contributor's). The queue lands only an APPROVED PR (`github.approval`: approved at the submitted
+commit by the repository's review workflow, github-actions[bot], or by Blake, whose approval overrides); a request for
+changes at it rejects the submission with the review's blocks. Until a repository's review workflow is live (its
+`repos.json` entry's `review` is `"queue"`, the default), a PR not yet approved takes the queue's own review (2 below)
+in place of the approval. The queue takes the approved submissions one at a time, across repositories and agents, and
+for each:
 
 1. REBASES it onto the remote's current default branch in a worktree the queue owns (`Settings.worktree`, locked so no
    sweep takes it; never an agent's) -- a real conflict rejects it, naming the conflicted files;
@@ -13,7 +22,8 @@ only the queue pushes there. An agent commits freely on its own worktree and sub
    push a repository's pre-push hook lets through to its default branch, by the queue's own deploy key where its
    `repos.json` entry names one); a remote that moved meanwhile takes it from 1.
 
-Each verdict -- landed with its range, or rejected with its reasons and the log -- is the submission's record in the
+Each verdict -- landed with its range, or rejected with its reasons and the log -- is a "[merge queue]" comment on its PR
+(closed, and the queue's branch deleted, on landing; left open for the fix on a rejection), the submission's record in the
 queue's directory (`state_dir`), one line of the queue's log (`log.jsonl`), and the queue's state as JSON
 (`status.json`: the current submission, the waiting ones, the recent verdicts), which the agent reads (`status`,
 `reasons`, `submit --wait`) and a console reads.
@@ -22,6 +32,7 @@ The queue is a process started on demand (`serve`, by the first `submit` that fi
 `daemon.lock`), that exits after `IDLE_SECS` with nothing waiting. Standard library only.
 
     python3 -m fsla_devtools.merge_queue submit "the one-line summary" --task T173 [--wait]
+    python3 -m fsla_devtools.merge_queue submit "the one-line summary" --pr 12 [--task T173] [--wait]
     python3 -m fsla_devtools.merge_queue status [ID] [--json]
     python3 -m fsla_devtools.merge_queue reasons ID
 """
@@ -40,6 +51,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fsla_devtools.merge_queue import github
 from fsla_devtools.merge_queue import review as reviewer
 
 #: the queue's directory: its submissions, its log, its state, its lock
@@ -63,6 +75,12 @@ ATTEMPTS = 3
 #: the verdicts `status.json` carries
 RECENT = 30
 TERMINAL = ("landed", "rejected", "superseded")
+#: the queue's branch of a task on the GitHub remote, and the most fresh branches a task's rebased HEADs take
+BRANCH = "queue/{task}"
+BRANCHES = 20
+#: how often a waiting PR's reviews are read, and how long one waits for its approval before it is rejected
+APPROVAL_POLL_SECS = 60
+APPROVAL_SECS = 6 * 3600
 #: the gate log's lines a rejection quotes: everything but Bazel's progress chatter, its last lines
 _CHATTER = re.compile(r"^(INFO: |DEBUG: |rules_python:|Loading|Analyzing|Target |  bazel-bin|Computing main repo mapping)")
 QUOTED_LINES = 60
@@ -129,6 +147,11 @@ class Settings:
     push_key: str | None = None
     standards: list | None = None
     model: str = reviewer.MODEL
+    #: the repository on GitHub (`owner/name`): its submissions are PRs there; None, a submission is its ref alone
+    github: str | None = None
+    #: who reviews a PR not yet approved: `"queue"`, the queue's own reviewer (until the repository's review workflow
+    #: is live); `"pr"`, no one -- the queue waits for the approval
+    review: str = "queue"
 
     @classmethod
     def of(cls, repo: Path) -> Settings:
@@ -137,9 +160,13 @@ class Settings:
         base = repo.parent / "worktrees" if (repo.parent / "worktrees").is_dir() else repo.parent
         worktree = Path(named.get("worktree") or base / f"queue-{repo.name}").expanduser()
         pushed = named.get("push") or {}
+        hub = named["github"] if "github" in named else github.slug(
+            git(repo, "remote", "get-url", "origin", check=False).stdout)
+        if named.get("review", "queue") not in ("queue", "pr"):
+            raise SystemExit(f"merge queue: {table}: {repo}'s review is \"queue\" or \"pr\", not {named['review']!r}")
         return cls(worktree=worktree, gate=named.get("gate", list(GATE)), prepare=named.get("prepare", "default"),
                    push_url=pushed.get("url"), push_key=pushed.get("key"), standards=named.get("standards"),
-                   model=named.get("model", reviewer.MODEL))
+                   model=named.get("model", reviewer.MODEL), github=hub, review=named.get("review", "queue"))
 
 
 # -- the records ------------------------------------------------------------------------------------------------------
@@ -204,31 +231,88 @@ def publish() -> None:
 
 def _log(record: dict) -> None:
     with open(state_dir() / "log.jsonl", "a") as log:
-        log.write(json.dumps({k: record.get(k) for k in ("id", "finished", "state", "repo", "task", "summary", "sha",
-                                                          "landed", "reasons")}) + "\n")
+        log.write(json.dumps({k: record.get(k) for k in ("id", "finished", "state", "repo", "task", "pr", "summary",
+                                                          "sha", "landed", "reasons")}) + "\n")
 
 
 # -- submitting --------------------------------------------------------------------------------------------------------
 
 
-def submit(where: Path, summary: str, task: str, rev: str = "HEAD") -> dict:
-    """`rev` of the checkout at `where` submitted with its summary: kept by `refs/dev/<task>`, waiting in order; an
-    earlier waiting submission of the same task to the same repository is superseded by it."""
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", task):
+def _branch_push(where: Path, sha: str, task: str) -> str:
+    """`sha` pushed from the checkout at `where` to the queue's branch of `task` on origin -- a plain push, never forced:
+    where the branch holds what `sha` does not (a rebased HEAD), the next fresh branch (`queue/<task>-<n>`) takes it --
+    the branch returned."""
+    for n in range(1, BRANCHES + 1):
+        name = BRANCH.format(task=task) + (f"-{n}" if n > 1 else "")
+        run = git(where, "push", "-q", "origin", f"{sha}:refs/heads/{name}", check=False)
+        if run.returncode == 0:
+            return name
+        if not re.search(r"non-fast-forward|fetch first|\[rejected\]", run.stderr):
+            raise SystemExit(f"merge queue: the push of {sha[:12]} to origin {name} failed:\n{run.stderr.strip()}")
+    raise SystemExit(f"merge queue: every one of {task}'s {BRANCHES} queue branches holds another history")
+
+
+def _task_branch(task: str, name: str) -> bool:
+    return re.fullmatch(re.escape(BRANCH.format(task=task)) + r"(-[0-9]+)?", name) is not None
+
+
+def _open_pr(where: Path, hub: github.Client, sha: str, task: str, summary: str, branch: str) -> dict:
+    """The PR of `task`'s submission of `sha`: its HEAD pushed to the task's queue branch and that branch's open PR,
+    opened where there is none (the summary its title, the task in its body) and retitled where there is; a task's
+    other open PRs (an older branch's) closed as superseded by it."""
+    name = _branch_push(where, sha, task)
+    body = (f"Task: {task}\n\n{github.MARK} submitted by `queue.sh submit` from the queue branch `{name}`; the merge "
+            "queue lands it once it is approved (the review workflow's approval, or Blake's), then closes it.")
+    pull = hub.open_pull(name)
+    if pull is None:
+        pull = hub.create(name, branch, summary, body)
+    elif pull["title"] != summary:
+        pull = hub.edit(pull["number"], title=summary)
+    for other in hub.open_pulls(BRANCH.format(task=task)):
+        if other["number"] != pull["number"] and _task_branch(task, other["head"]["ref"]):
+            hub.comment(other["number"], f"superseded by #{pull['number']} ({task}'s HEAD was rebased)")
+            hub.close(other["number"])
+    return pull
+
+
+def submit(where: Path, summary: str, task: str | None, rev: str = "HEAD", pr: int | None = None) -> dict:
+    """`rev` of the checkout at `where` submitted with its summary (or, `pr`, that open PR's head as it is): kept by
+    `refs/dev/<task>` and, where the repository is on GitHub, its PR opened or found; waiting in order. An earlier
+    waiting submission of the same task to the same repository is superseded by it."""
+    task = task or (f"pr-{pr}" if pr is not None else None)
+    if not task or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", task):
         raise SystemExit(f"merge queue: a task is a name ([A-Za-z0-9._-]), not {task!r}")
     summary = " ".join(summary.split())
     if not summary:
         raise SystemExit("merge queue: a submission carries a one-line summary")
     repo = main_checkout(where)
-    sha = out(where, "rev-parse", "--verify", f"{rev}^{{commit}}")
     branch = default_branch(repo)
+    settings = Settings.of(repo)
+    hub = github.client(settings.github, clean_env()) if settings.github else None
+    if pr is not None and hub is None:
+        raise SystemExit(f"merge queue: {repo} is on no GitHub remote: a PR cannot be submitted there")
+    if pr is not None:
+        pull = hub.pull(pr)
+        if pull["state"] != "open" or pull["base"]["ref"] != branch:
+            raise SystemExit(f"merge queue: PR #{pr} is {pull['state']} against {pull['base']['ref']}, not open "
+                             f"against {branch}")
+        sha = pull["head"]["sha"]
+        git(repo, "fetch", "-q", "origin", f"refs/pull/{pr}/head")
+    else:
+        sha = out(where, "rev-parse", "--verify", f"{rev}^{{commit}}")
     git(repo, "fetch", "-q", "origin", branch)
     if git(repo, "merge-base", "--is-ancestor", sha, f"origin/{branch}", check=False).returncode == 0:
         raise SystemExit(f"merge queue: {sha[:12]} is already on origin/{branch}: nothing to land")
     git(repo, "update-ref", f"refs/dev/{task}", sha)
+    if hub is not None and pr is None:
+        pull = _open_pr(where, hub, sha, task, summary, branch)
     record = {"id": f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{task}-{sha[:8]}", "repo": str(repo),
               "branch": branch, "task": task, "sha": sha, "summary": summary, "submitted": _utc(), "seq": time.time_ns(),
               "state": "waiting",
+              "pr": None if hub is None else {"repo": settings.github, "number": pull["number"], "url": pull["html_url"],
+                                              "author": pull["user"]["login"], "branch": pull["head"]["ref"],
+                                              "queue_branch": pr is None},
+              "approval": None,
               "stage": None, "finished": None, "landed": None, "reasons": [], "log": None}
     with _locked("state.lock"):
         for other in records():
@@ -381,8 +465,12 @@ def land(record: dict) -> dict:
                 raise Rejected("rebase", f"{record['sha'][:12]} is already on origin/{branch}: nothing to land")
             head = rebase(tree, record["sha"], base, log)
             prepare(tree, settings, log)
-            stage("review")
-            notes = review_range(tree, repo, base, head, log, settings)
+            approved = record.get("approval")
+            if approved:
+                notes = [f"approved by {approved['by']} at {approved['commit'][:12]} (PR #{record['pr']['number']})"]
+            else:
+                stage("review")
+                notes = review_range(tree, repo, base, head, log, settings)
             stage("gate")
             gate(tree, settings, log, task)
             stage("push")
@@ -401,15 +489,82 @@ def land(record: dict) -> dict:
         record.update(state="rejected", reasons=[f"the queue faulted: {type(error).__name__}: {error}",
                                                  _quoted(getattr(error, "stderr", "") or "")])
     record["finished"] = _utc()
+    report(record)
     write(record)
     _log(record)
     return record
 
 
+def report(record: dict) -> None:
+    """The verdict on the submission's PR: a "[merge queue]" comment naming the landed range (the PR then closed and the
+    queue's branch deleted) or the rejection's reasons (the PR left open for the fix). GitHub's refusal of any of it
+    is a note in the record, never another verdict."""
+    pr = record.get("pr")
+    if not pr:
+        return
+    hub = github.client(pr["repo"], clean_env())
+    try:
+        if record["state"] == "landed":
+            landed = record["landed"]
+            hub.comment(pr["number"], f"landed {landed['base'][:12]}..{landed['head'][:12]} on {record['branch']} "
+                                      f"({record['id']}):\n\n" + "\n".join(f"- {c}" for c in landed["commits"]))
+            hub.close(pr["number"])
+            if pr.get("queue_branch"):
+                git(Path(record["repo"]), "push", "-q", "origin", f":refs/heads/{pr['branch']}", check=False)
+        else:
+            reasons = "\n".join(record.get("reasons") or [])
+            hub.comment(pr["number"], f"rejected at {record.get('stage') or 'the queue'} ({record['id']}): "
+                                      f"\n\n```\n{reasons}\n```")
+    except github.GitHubError as error:
+        record.setdefault("notes", []).append(f"the PR was not told: {error}")
+
+
+def ready(record: dict, settings: Settings) -> bool:
+    """Whether a waiting submission may land now: one with no PR, or a PR approved at the submitted commit (recorded in
+    `approval`), or -- its repository's review still the queue's -- not yet approved (the queue's review takes it).
+    A request for changes at the commit rejects it with the review's blocks, and a PR of a repository whose review is
+    the PR's own that waits past `APPROVAL_SECS` is rejected; GitHub not answering leaves it waiting."""
+    pr = record.get("pr")
+    if not pr or record.get("approval"):
+        return True
+    try:
+        verdict = github.approval(github.client(pr["repo"], clean_env()).reviews(pr["number"]), record["sha"])
+    except github.GitHubError as error:
+        print(f"merge queue: {record['id']}: the PR's reviews were not read: {error}", file=sys.stderr, flush=True)
+        return False
+    if verdict.state == "approved":
+        record.update(approval={"by": verdict.by, "commit": record["sha"], "utc": _utc()})
+        write(record)
+        return True
+    reasons = None
+    if verdict.state == "changes":
+        reasons = [f"PR #{pr['number']}: {verdict.by} requested changes at {record['sha'][:12]}", verdict.body.strip()]
+    elif settings.review == "queue":
+        return True
+    elif time.time() - _epoch(record["submitted"]) > APPROVAL_SECS:
+        reasons = [f"PR #{pr['number']} was not approved at {record['sha'][:12]} within {APPROVAL_SECS // 3600} h"]
+    if reasons:
+        record.update(state="rejected", stage="approval", reasons=reasons, finished=_utc())
+        report(record)
+        write(record)
+        _log(record)
+        return False
+    if record.get("stage") != "approval":
+        record["stage"] = "approval"
+        write(record)
+    return False
+
+
+def _epoch(utc: str) -> float:
+    import calendar
+
+    return calendar.timegm(time.strptime(utc, "%Y-%m-%dT%H:%M:%SZ"))
+
+
 def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) -> int:
     """The queue: one a machine (`daemon.lock`), the waiting submissions landed oldest first, one at a time; a
-    submission a dead queue left running is taken again from its start; it exits after `idle` seconds with none
-    waiting (or, `once`, when none is)."""
+    submission a dead queue left running is taken again from its start; a PR's is taken once it is `ready` (its reviews
+    read every `APPROVAL_POLL_SECS`); it exits after `idle` seconds with none waiting (or, `once`, when none is ready)."""
     with _locked("daemon.lock", block=False) as mine:
         if not mine:
             return 0
@@ -418,14 +573,25 @@ def serve(idle: float = IDLE_SECS, poll: float = POLL_SECS, once: bool = False) 
                 record.update(state="waiting", stage=None)
                 write(record)
         publish()
-        last = time.time()
+        last, checked = time.time(), {}
         while True:
             waiting = [r for r in records() if r["state"] == "waiting"]
-            if waiting:
-                land(waiting[0])
+            now = time.time()
+            due = [r for r in waiting if once or now - checked.get(r["id"], 0) >= APPROVAL_POLL_SECS
+                   or r.get("approval") or not r.get("pr")]
+            nxt = None
+            for record in due:
+                checked[record["id"]] = now
+                if ready(record, Settings.of(Path(record["repo"]))):
+                    nxt = record
+                    break
+            if nxt is not None:
+                land(nxt)
                 last = time.time()
                 continue
-            if once or time.time() - last > idle:
+            if waiting:
+                last = time.time()
+            if (once and not nxt) or time.time() - last > idle:
                 publish()
                 return 0
             time.sleep(poll)
@@ -449,6 +615,10 @@ def ensure_serving() -> None:
 def render(record: dict) -> str:
     head = f"{record['id']}  {record['state']}" + (f" ({record['stage']})" if record.get("stage") else "")
     lines = [head, f"  {Path(record['repo']).name} {record['branch']}  {record['task']}: {record['summary']}"]
+    if record.get("pr"):
+        pr, approved = record["pr"], record.get("approval")
+        lines.append(f"  PR #{pr['number']} by {pr['author']} ({pr['url']})"
+                     + (f", approved by {approved['by']}" if approved else ""))
     if record.get("landed"):
         landed = record["landed"]
         lines.append(f"  landed {landed['base'][:12]}..{landed['head'][:12]} ({len(landed['commits'])} commit(s))")
@@ -474,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("summary")
     s.add_argument("--task", default=os.environ.get("FSLA_TASK"), help="the task (default: FSLA_TASK)")
     s.add_argument("--rev", default="HEAD")
+    s.add_argument("--pr", type=int, help="submit this open PR's head as it is (a contributor's), not the checkout's")
     s.add_argument("--wait", action="store_true", help="wait for the verdict; exit 0 landed, 1 rejected")
     st = sub.add_parser("status", help="the queue, or one submission")
     st.add_argument("id", nargs="?")
@@ -494,12 +665,13 @@ def main(argv: list[str] | None = None) -> int:
         ensure_serving()
         return 0
     if args.verb == "submit":
-        if not args.task:
+        if not args.task and args.pr is None:
             raise SystemExit("merge queue: name the task (--task, or FSLA_TASK)")
-        record = submit(Path.cwd(), args.summary, args.task, args.rev)
+        record = submit(Path.cwd(), args.summary, args.task, args.rev, args.pr)
         ensure_serving()
         ahead = len(status()["waiting"]) - 1
-        print(f"submitted {record['id']} ({record['sha'][:12]} to {Path(record['repo']).name} {record['branch']}; "
+        pr = f", PR #{record['pr']['number']} {record['pr']['url']}" if record.get("pr") else ""
+        print(f"submitted {record['id']} ({record['sha'][:12]} to {Path(record['repo']).name} {record['branch']}{pr}; "
               f"{ahead} ahead)")
         if not args.wait:
             return 0
