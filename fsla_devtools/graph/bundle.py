@@ -229,11 +229,19 @@ def download(paths: list[str]) -> list[str]:
     return flags
 
 
+def entries_query(pattern: str) -> str:
+    """The cquery of `pattern`'s exported entries, each once: in the target configuration only. A device_session's
+    program (`<name>.program`) is the session's tool, built for its executor, so every entry it names is configured a
+    second time, in the exec configuration -- the same label twice, which the bundle would read as two packages' one
+    name (T165: fsla's //measure:memory)."""
+    return f'config(kind("_timing_entry rule", {pattern}), target)'
+
+
 def collect(checkout: Path, packages: list[str], *, own_pins: bool) -> tuple[dict[str, Path], dict[str, str], list[str]]:
     """Build the bundle in its workspace: (every file by its path in the bundle and its source in the build, the
     generated texts, the environment's top-level packages)."""
     pattern = " + ".join(packages)
-    lines = _bazel(checkout, "cquery", "--noshow_progress", f'kind("_timing_entry rule", {pattern})', "--output=starlark",
+    lines = _bazel(checkout, "cquery", "--noshow_progress", entries_query(pattern), "--output=starlark",
                    f"--starlark:file={HERE / 'bundle.cquery'}", own_pins=own_pins).splitlines()
     targets = [json.loads(line) for line in lines if line.strip()]
     if not targets:

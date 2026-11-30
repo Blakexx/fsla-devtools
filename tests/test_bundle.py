@@ -58,6 +58,12 @@ def repository(at: Path) -> Path:
 
 
 class Paths(unittest.TestCase):
+    def test_the_entries_are_read_in_the_target_configuration_once_a_session_s_program_configures_them_again(self):
+        """A device_session's program is built for its executor (exec configuration), so its entries appear twice in a
+        cquery; the bundle reads them in the target configuration only (T165: fsla's //measure:memory)."""
+        self.assertEqual(bundle.entries_query("//measure:all + //lab:all"),
+                         'config(kind("_timing_entry rule", //measure:all + //lab:all), target)')
+
     def test_a_file_is_found_by_its_place_in_the_build_and_laid_at_its_runfiles_path(self):
         root, execroot, base = Path("/c"), Path("/x/execroot/_main"), Path("/x")
         self.assertEqual(bundle.source("bazel-out/k8/bin/m/a.json", root, execroot, base),
