@@ -52,6 +52,7 @@
 {"pinned_at": "6bc741919b34", "reviewed": true, "sha256": "", "target": "fsla_devtools/disk/__init__.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/docrefs.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "5e59f79617e87d11", "target": "fsla_devtools/docrefs.py::verdict"}
+{"pinned_at": "1dca71be6bb3", "reviewed": true, "sha256": "", "target": "fsla_devtools/gate.py"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/__init__.py"}
 {"pinned_at": "1f257801f939", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_modal.py"}
 {"pinned_at": "317e47b1d560", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"}
