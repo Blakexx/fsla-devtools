@@ -1,8 +1,6 @@
 {
  "python": "3.11",
  "references": [
-  {"doc": "README.md", "pinned_at": "67a69dfb150b", "reviewed": true, "sha256": "", "target": ".claude"},
-  {"doc": "README.md", "pinned_at": "67a69dfb150b", "reviewed": true, "sha256": "", "target": ".claude/hooks/heavy_only.py"},
   {"doc": "README.md", "pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": ".github/declarations.json"},
   {"doc": "README.md", "pinned_at": "e51d567e942a", "reviewed": true, "sha256": "491f19f7f78dc593", "target": "README.md#bazel-run"},
   {"doc": "README.md", "pinned_at": "cbd3771d1a9d", "reviewed": true, "sha256": "99d78c70737e2137", "target": "README.md#bundles"},
