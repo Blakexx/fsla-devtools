@@ -552,7 +552,7 @@ class ClockLock(AgentCase):
         self.assertEqual(self.line(dead, TIMEOUT_S)[:8], "ACQUIRED")
         dead.kill()
         self.settle(lambda: fake.lines() == ["lock 1500", "unlock"], f"a dead holder's clock stayed: {fake.lines()}")
-        self.assertFalse((fake.dir / server.CLOCK_MARK).exists())
+        self.settle(lambda: not (fake.dir / server.CLOCK_MARK).exists(), "the mark stayed with nothing held")
 
     def test_an_agent_that_dies_holding_leaves_its_mark_and_the_next_resets_before_it_serves(self):
         fake = self.agent()
