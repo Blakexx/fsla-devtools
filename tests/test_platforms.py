@@ -559,3 +559,30 @@ class UnservedHint(_Config):
             out = io.BytesIO()
             self.assertEqual(front_door._wait([sys.executable, "-c", script], err=out), want)
             self.assertNotIn(b"front door:", out.getvalue())
+
+
+class Announced(unittest.TestCase):
+    def test_a_box_started_for_the_command_is_printed_on_its_output_and_another_command_s_is_not(self):
+        import io
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "placements.jsonl"
+            log.write_text(json.dumps({"op": "start", "command": "mine", "provider": "old"}) + "\n")
+            out = io.BytesIO()
+            note = front_door.Announcer("mine", out, log)
+            note.start()
+            rows = [{"op": "start", "command": "other", "provider": "modal"},
+                    {"op": "place", "command": "mine"},
+                    {"op": "start", "command": "mine", "provider": "nebius", "program": "//t:h100_recording",
+                     "step": "d" * 20, "needs": ["gpu_counters"], "task": "T227", "box": "fsla-box-t227-<time>"}]
+            with open(log, "a") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in rows))
+            note.finish()
+            text = out.getvalue().decode()
+            self.assertEqual(text.count("gpu: starting"), 1)
+            for word in ("nebius", "//t:h100_recording", "gpu_counters", "T227", "fsla-box-t227-<time>"):
+                self.assertIn(word, text)
+            self.assertNotIn("old", text)
+            self.assertNotIn("modal", text)

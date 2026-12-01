@@ -1746,7 +1746,11 @@ the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. E
 task that started it (`--task T<n>`, else `FSLA_TASK`; a start with neither is refused): in the provider's state
 (`owner`) and the box's name (`fsla-box-<task>-<time>`), so the coordinator's box watch finds a box no running task
 owns; a start on demand is owned by the command's task (the front door hands the router its `FSLA_TASK` as the
-`x-fsla-task` header), and a step whose box must start with no task owning it is not placed there. The provider's watchdog deletes the box
+`x-fsla-task` header; never the router's own `FSLA_TASK`, which a router started under another task would lend, T234), and a
+step whose box must start with no task owning it is refused, the refusal naming `FSLA_TASK=T<n> bazel ...`; the front
+door prints on the command's own output each box started on demand for its steps (provider, the step, what sent it there:
+`gpu_counters`, `gpu_clock_lock`, ... else a GPU, the owner and the box's name), reading the placer's `start` records
+by the command's id (`x-fsla-command`). The provider's watchdog deletes the box
 at the cap, and the box holds its own `shutdown -h` at the same cap. The state (`gpu/<kind>.json` in the router's state
 directory, `gpu.state_path`) names each provider's box, so
 a second start takes the same box, never a second one; a box its own guard stopped is resumed. A BOX IS ITS ROUTER'S

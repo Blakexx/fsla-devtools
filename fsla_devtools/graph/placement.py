@@ -97,8 +97,11 @@ MAX_RETRIES = 2
 TIME_VALUE_HEADER = "x-fsla-time-value"
 #: the client header naming the ledger task of the command (its `FSLA_TASK`): the owner of a box its step starts
 TASK_HEADER = "x-fsla-task"
+#: the client header naming the command itself (an id the front door makes): the start a step makes on demand is logged
+#: with it (`Placer.place`'s "start"), and the front door prints it on the command's own output (`Announcer`)
+COMMAND_HEADER = "x-fsla-command"
 #: the headers the router hands the placer (the fork's `placer.headers`)
-HEADERS = (TIME_VALUE_HEADER, TASK_HEADER)
+HEADERS = (TIME_VALUE_HEADER, TASK_HEADER, COMMAND_HEADER)
 #: `--gpu_urgency`'s words: `batch`, the cheapest money alone
 URGENCIES = {"batch": 0.0}
 #: a step's recorded durations kept, the median of which is its expected run
@@ -432,11 +435,11 @@ class Prices:
 
 
 def task_of(request: dict) -> str | None:
-    """The ledger task a step's start is owned by: its command's (`TASK_HEADER`), else the router's own (`FSLA_TASK`
-    of the command that started it), else None."""
+    """The ledger task a step's start is owned by: its command's (`TASK_HEADER`), else None. Never the router's own
+    `FSLA_TASK` (T234: a router started under one task named another command's box for it)."""
     from fsla_devtools.graph import boxes
 
-    found = (request.get("headers") or {}).get(TASK_HEADER) or os.environ.get(boxes.OWNER_ENV)
+    found = (request.get("headers") or {}).get(TASK_HEADER)
     return found if found and boxes.OWNER.fullmatch(found) else None
 
 
@@ -446,6 +449,19 @@ def task_flags(env: dict | None = None) -> list[str]:
 
     task = (os.environ if env is None else env).get(boxes.OWNER_ENV)
     return [f"--remote_exec_header={TASK_HEADER}={task}"] if task and boxes.OWNER.fullmatch(task) else []
+
+
+def command_flags(command: str) -> list[str]:
+    """The front door's Bazel flag naming the command (its id) to the router, for the start it announces."""
+    return [f"--remote_exec_header={COMMAND_HEADER}={command}"]
+
+
+def needs_of(properties: dict) -> list[str]:
+    """What sent a step to a box: each capability its platform asks (`platforms.GRANTS`), else a GPU."""
+    from fsla_devtools.graph import platforms, router
+
+    asked = [g for g in platforms.GRANTS if properties.get(g) == router.GRANTED]
+    return asked or ["gpu"]
 
 
 def _start_command(kind: str, timeout: float, replace: str | None, task: str) -> list[str]:
@@ -479,6 +495,9 @@ class Step:
     #: (its platform grants `gpu_exclusive`: one action at a time on the device)
     properties: dict = field(default_factory=dict)
     exclusive: bool = False
+    #: its command's id (`COMMAND_HEADER`) and its program, for the start's announcement
+    command: str = ""
+    program: str = ""
 
 
 class _Book:
@@ -890,10 +909,10 @@ class Placer:
                 #: a fresh box replaces it: its own start, then the step
                 out.replace, out.queue_wait = True, 0.0
                 out.start_wait, out.start_billed = wait, billed
-        task = s.task if s.task is not None else task_of({})
+        task = s.task
         if (not out.warm and not self._starting(kind)) and not task:
-            out.why = ("its box must start, and no ledger task owns the start (the command's FSLA_TASK, the "
-                       f"{TASK_HEADER} header)")
+            out.why = ("its box must start, and no ledger task owns the start: the command carries no FSLA_TASK "
+                       f"(the {TASK_HEADER} header) -- set it in the command's shell, `FSLA_TASK=T<n> bazel ...`")
             return out
         if not out.warm and out.start_wait + out.queue_wait + out.expected > lifetime - margin:
             out.why = (f"a fresh box lives {lifetime:.0f} s (minutes {settings['minutes']}), short of its start "
@@ -985,6 +1004,8 @@ class Placer:
             else step_timeout(request)
         return Step(timeout=timeout, digest=request.get("command_digest") or "", value=time_value(request),
                     need=int(props.get(router.SLOTS) or 1), task=task_of(request),
+                    command=(request.get("headers") or {}).get(COMMAND_HEADER) or "",
+                    program=str(request.get("program") or ""),
                     clock=props.get("gpu_clock_lock") == router.GRANTED or bool(props.get(router.CLOCK_MHZ)), cpu=cpu,
                     quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {},
                     properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED)
@@ -1022,6 +1043,11 @@ class Placer:
             self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.task),
                                              self.folder / f"start-{kind}.log")
             self.ready[kind] = self.now() + chosen.start_wait
+            from fsla_devtools.graph import boxes
+
+            self._log("start", {"command": s.command, "provider": kind, "task": s.task, "step": s.digest,
+                                "program": s.program, "needs": needs_of(s.properties),
+                                "box": boxes.box_name(s.task, "<time>")})
         operation = str(request.get("operation"))
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
         caps = self.entries[chosen.scheduler]["capacities"]
@@ -1287,10 +1313,10 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     return server
 
 
-__all__ = ["BUILDBUDDY", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History", "MAX_RETRIES", "Option",
-           "Placer", "Prices", "QUIET", "SOCKET", "Step", "TASK_HEADER", "TIME_VALUE_HEADER", "cold_medians",
-           "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout", "task_flags", "task_of",
-           "time_value", "urgency_flags"]
+__all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
+           "MAX_RETRIES", "Option", "Placer", "Prices", "QUIET", "SOCKET", "Step", "TASK_HEADER", "TIME_VALUE_HEADER",
+           "cold_medians", "command_flags", "needs_of", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
+           "step_timeout", "task_flags", "task_of", "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":

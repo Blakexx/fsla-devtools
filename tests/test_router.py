@@ -366,7 +366,7 @@ class NativeLinkConfig(Machine):
                 "NEBIUS_0": {"reads": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"],
                              "copy_to": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"]}}},
             "placer": {"socket": str(router.placer_socket()), "max_retries": 2,
-                       "headers": ["x-fsla-time-value", "x-fsla-task"]}})
+                       "headers": ["x-fsla-time-value", "x-fsla-task", "x-fsla-command"]}})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
             "gpu_exclusive": "exact", "gpu_image": "exact", "gpu_slots": "minimum",

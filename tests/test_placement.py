@@ -20,7 +20,7 @@ import fake_agent
 from fake_reach import declared
 
 from fsla_devtools import config
-from fsla_devtools.graph import box_modal, box_nebius, boxes, placement, router
+from fsla_devtools.graph import box_modal, box_nebius, boxes, front_door, placement, router
 
 H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [], "exec_properties": {"gpu_slots": "1"}}
 #: a box's clock-locked platform (Modal withholds the clock lock) and a quiet host's
@@ -113,6 +113,9 @@ class _Placement(unittest.TestCase):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        #: a step assessed directly belongs to the command's task (T108) unless a test names none (`task=""`)
+        plain = self.placer.assess
+        self.placer.assess = lambda *a, **k: plain(*a, **(k if len(a) > 5 else {**k, "task": k.get("task", "T108") or None}))
 
     def start(self, kind, argv, log):
         self.started.append((kind, argv))
@@ -126,6 +129,8 @@ class _Placement(unittest.TestCase):
                               "minutes": minutes}, True)
 
     def place(self, timeout: float = 30.0, operation: str = "op-1", slots: str = "1", **more) -> dict:
+        #: the command carries its task (`FSLA_TASK`, T108) unless a test says otherwise (an empty task header)
+        more = {**more, "headers": {placement.TASK_HEADER: "T108", **more.get("headers", {})}}
         return self.placer.handle({"op": "place", "operation": operation, "candidates": ["MODAL_0", "NEBIUS_1"],
                                    "timeout_s": timeout, "properties": {"gpu_arch": "sm_90a", "gpu_slots": slots},
                                    "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more})
@@ -522,12 +527,24 @@ class Owner(_Placement):
         self.assertEqual(self.place(headers={placement.TASK_HEADER: "T61"}), {"scheduler": "MODAL_0"})
         self.assertEqual(self.started[0][1][-2:], ["--task", "T61"])
         self.configure()
-        with mock.patch.dict(os.environ, {"FSLA_TASK": ""}):
-            refused = self.place()["refused"]
-            self.assertIn("no ledger task owns the start", refused)
-            #: a warm box needs no start, so no owner
-            self.warm("nebius")
-            self.assertEqual(self.place(operation="op-2"), {"scheduler": "NEBIUS_1"})
+        #: T234: the router's own FSLA_TASK (T108 here) never owns another command's start
+        refused = self.place(headers={placement.TASK_HEADER: ""})["refused"]
+        self.assertIn("no ledger task owns the start", refused)
+        self.assertIn("FSLA_TASK=T<n> bazel", refused)
+        self.assertEqual(self.started[1:], [])
+        #: a warm box needs no start, so no owner
+        self.warm("nebius")
+        self.assertEqual(self.place(operation="op-2"), {"scheduler": "NEBIUS_1"})
+
+    def test_a_start_on_demand_is_logged_for_its_command_with_its_need(self):
+        self.place(headers={placement.TASK_HEADER: "T61", placement.COMMAND_HEADER: "abc123"},
+                   properties={"gpu_arch": "sm_90a", "gpu_slots": "1", "gpu_counters": "granted"})
+        rows = [json.loads(x) for x in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+        start = next(r for r in rows if r["op"] == "start")
+        self.assertEqual((start["command"], start["task"], start["needs"], start["box"]),
+                         ("abc123", "T61", ["gpu_counters"], "fsla-box-t61-<time>"))
+        self.assertIn("gpu_counters", front_door.announcement(start))
+        self.assertIn(start["provider"], front_door.announcement(start))
 
     def test_the_front_door_names_the_command_s_task_to_the_router(self):
         self.assertEqual(placement.task_flags({"FSLA_TASK": "T108"}), ["--remote_exec_header=x-fsla-task=T108"])
@@ -783,7 +800,7 @@ class _Desk(_Placement):
         return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0", "NEBIUS_0",
                                                                                           "DESK"],
                                    "timeout_s": timeout, "properties": props, "command_digest": f"step-{operation}",
-                                   "attempt": 0, "tried": []})
+                                   "headers": {placement.TASK_HEADER: "T108"}, "attempt": 0, "tried": []})
 
     def option(self, scheduler: str) -> dict:
         return next(o for o in self.log()[-1]["options"] if o["scheduler"] == scheduler)
