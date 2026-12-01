@@ -79,7 +79,7 @@ class _Placement(unittest.TestCase):
         (self.root / "key").write_text("")
         for kind in ("modal", "nebius"):
             (self.root / f"{kind}-book.json").write_text(json.dumps({"ceiling": 100.0, "sessions": []}))
-        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.reload)
@@ -113,9 +113,6 @@ class _Placement(unittest.TestCase):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
-        #: a step assessed directly belongs to the command's task (T108) unless a test names none (`task=""`)
-        plain = self.placer.assess
-        self.placer.assess = lambda *a, **k: plain(*a, **(k if len(a) > 5 else {**k, "task": k.get("task", "T108") or None}))
 
     def start(self, kind, argv, log):
         self.started.append((kind, argv))
@@ -129,8 +126,6 @@ class _Placement(unittest.TestCase):
                               "minutes": minutes}, True)
 
     def place(self, timeout: float = 30.0, operation: str = "op-1", slots: str = "1", **more) -> dict:
-        #: the command carries its task (`FSLA_TASK`, T108) unless a test says otherwise (an empty task header)
-        more = {**more, "headers": {placement.TASK_HEADER: "T108", **more.get("headers", {})}}
         return self.placer.handle({"op": "place", "operation": operation, "candidates": ["MODAL_0", "NEBIUS_1"],
                                    "timeout_s": timeout, "properties": {"gpu_arch": "sm_90a", "gpu_slots": slots},
                                    "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more})
@@ -211,7 +206,7 @@ class Objective(_Placement):
         #: Modal's 175 s start at $30 an hour of waiting, its credits pricing it at 0; the box's 320 s and its money
         self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
         self.assertEqual(self.started[0][0], "modal")
-        self.assertEqual(self.started[0][1][-6:], ["modal", "start", "--for-secs", "30", "--task", "T108"])
+        self.assertEqual(self.started[0][1][-4:], ["modal", "start", "--for-secs", "30"])
 
     def test_a_short_step_with_a_warm_box_stays_on_the_box(self):
         self.warm("nebius")
@@ -516,39 +511,52 @@ class Clock(_Placement):
     def test_a_clock_lock_step_goes_only_to_a_box_whose_agent_offers_the_clock_lock(self):
         self.warm("nebius")
         props = {"gpu_arch": "sm_90a", "gpu_clock_lock": "granted", "gpu_exclusive": "granted", "gpu_slots": "4"}
-        option = self.placer.assess("NEBIUS_1", 30, "s", 30.0, 4, "T1", clock=True)
+        option = self.placer.assess("NEBIUS_1", 30, "s", 30.0, 4, clock=True)
         self.assertIn("offers no clock lock", option.why)
         self.states["nebius"][0]["agent"] = {"ok": True, "offers": ["lock_gpu", "lock_clock"]}
         self.assertEqual(self.place(properties=props, candidates=["NEBIUS_1"]), {"scheduler": "NEBIUS_1"})
 
 
-class Owner(_Placement):
-    def test_a_start_on_demand_is_owned_by_the_command_s_task_and_none_starts_without_one(self):
-        self.assertEqual(self.place(headers={placement.TASK_HEADER: "T61"}), {"scheduler": "MODAL_0"})
-        self.assertEqual(self.started[0][1][-2:], ["--task", "T61"])
+class Command(_Placement):
+    def test_a_start_on_demand_names_the_command_and_no_task(self):
+        self.assertEqual(self.place(headers={placement.COMMAND_HEADER: "abc123", placement.PID_HEADER: "4242"}),
+                         {"scheduler": "MODAL_0"})
+        self.assertEqual(self.started[0][1][-4:], ["--command", "abc123", "--pid", "4242"])
+        self.assertNotIn("--task", self.started[0][1])
+        #: a command with no header is still placed: no task owns a start
         self.configure()
-        #: T234: the router's own FSLA_TASK (T108 here) never owns another command's start
-        refused = self.place(headers={placement.TASK_HEADER: ""})["refused"]
-        self.assertIn("no ledger task owns the start", refused)
-        self.assertIn("FSLA_TASK=T<n> bazel", refused)
-        self.assertEqual(self.started[1:], [])
-        #: a warm box needs no start, so no owner
-        self.warm("nebius")
-        self.assertEqual(self.place(operation="op-2"), {"scheduler": "NEBIUS_1"})
+        self.assertEqual(self.place(operation="op-2"), {"scheduler": "MODAL_0"})
+
+    def test_each_place_is_logged_with_its_command_pid_needs_and_hold(self):
+        self.place(headers={placement.COMMAND_HEADER: "abc123", placement.PID_HEADER: "4242",
+                            placement.IDLE_HOLD_HEADER: "0"},
+                   properties={"gpu_arch": "sm_90a", "gpu_slots": "1", "gpu_counters": "granted"})
+        rows = [json.loads(x) for x in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+        placed = next(r for r in rows if r["op"] == "place")
+        self.assertEqual((placed["command"], placed["pid"], placed["needs"], placed["box"], placed["idle_hold_s"]),
+                         ("abc123", "4242", ["gpu_counters"], "modal", 0))
+
+    def test_the_idle_hold_flag_is_a_header_in_seconds_and_refused_out_of_range(self):
+        self.assertEqual(placement.idle_hold_flags(["//a", "--gpu_idle_hold=2.5", "--x"]),
+                         (["//a", "--x"], ["--remote_exec_header=x-fsla-idle-hold=150"]))
+        self.assertEqual(placement.idle_hold_flags(["--", "--gpu_idle_hold=1"]), (["--", "--gpu_idle_hold=1"], []))
+        for bad in ("-1", "x", "99999"):
+            with self.assertRaises(SystemExit):
+                placement.idle_hold_flags([f"--gpu_idle_hold={bad}"])
+
+    def test_a_start_carries_its_commands_idle_hold(self):
+        self.place(headers={placement.COMMAND_HEADER: "abc123", placement.IDLE_HOLD_HEADER: "0"})
+        self.assertEqual(self.started[0][1][-2:], ["--idle-hold", "0"])
 
     def test_a_start_on_demand_is_logged_for_its_command_with_its_need(self):
-        self.place(headers={placement.TASK_HEADER: "T61", placement.COMMAND_HEADER: "abc123"},
+        self.place(headers={placement.COMMAND_HEADER: "abc123"},
                    properties={"gpu_arch": "sm_90a", "gpu_slots": "1", "gpu_counters": "granted"})
         rows = [json.loads(x) for x in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
         start = next(r for r in rows if r["op"] == "start")
-        self.assertEqual((start["command"], start["task"], start["needs"], start["box"]),
-                         ("abc123", "T61", ["gpu_counters"], "fsla-box-t61-<time>"))
+        self.assertEqual((start["command"], start["needs"], start["box"]),
+                         ("abc123", ["gpu_counters"], "fsla-box-modal-<time>-abc123"))
         self.assertIn("gpu_counters", front_door.announcement(start))
         self.assertIn(start["provider"], front_door.announcement(start))
-
-    def test_the_front_door_names_the_command_s_task_to_the_router(self):
-        self.assertEqual(placement.task_flags({"FSLA_TASK": "T108"}), ["--remote_exec_header=x-fsla-task=T108"])
-        self.assertEqual(placement.task_flags({}), [])
 
 
 class Money(_Placement):
@@ -800,7 +808,7 @@ class _Desk(_Placement):
         return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0", "NEBIUS_0",
                                                                                           "DESK"],
                                    "timeout_s": timeout, "properties": props, "command_digest": f"step-{operation}",
-                                   "headers": {placement.TASK_HEADER: "T108"}, "attempt": 0, "tried": []})
+                                   "attempt": 0, "tried": []})
 
     def option(self, scheduler: str) -> dict:
         return next(o for o in self.log()[-1]["options"] if o["scheduler"] == scheduler)

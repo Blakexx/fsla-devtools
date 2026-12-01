@@ -1728,7 +1728,8 @@ no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants 
 names one; the router's placement starts a box on demand, `start --for-secs`):
 
 ```bash
-bazel --gpu [--provider KIND] start [--task T<n>] [--minutes N] [--for-secs S]   # rent (or resume) the box, reach it, open the tunnel, start its worker
+bazel --gpu [--provider KIND] start [--command ID] [--pid N] [--idle-hold S] [--minutes N] [--for-secs S]   # rent (or resume) the box, reach it, open the tunnel, start its worker
+bazel --gpu boxes [--json]        # the boxes the router's log says are up, their state and idle time
 bazel --gpu status                # the box by its provider's two reads, the tunnel, the worker, the book
 bazel --gpu prepare               # run the prepared image's recipe on the running box
 bazel --gpu image FAMILY          # stop the box and save its disk as an image of FAMILY
@@ -1742,15 +1743,28 @@ bazel --gpu reconcile             # the book against the provider's billed total
 
 A start is refused when the book plus its worst case passes the ceiling, or a provider's own caps (`limits`): a start
 by hand's is the cap's minutes at the cap price; a start on demand's (`--for-secs`, one step's timeout) its cold start,
-the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. Every start names its OWNER, the ledger
-task that started it (`--task T<n>`, else `FSLA_TASK`; a start with neither is refused): in the provider's state
-(`owner`) and the box's name (`fsla-box-<task>-<time>`), so the coordinator's box watch finds a box no running task
-owns; a start on demand is owned by the command's task (the front door hands the router its `FSLA_TASK` as the
-`x-fsla-task` header; never the router's own `FSLA_TASK`, which a router started under another task would lend, T234), and a
-step whose box must start with no task owning it is refused, the refusal naming `FSLA_TASK=T<n> bazel ...`; the front
-door prints on the command's own output each box started on demand for its steps (provider, the step, what sent it there:
-`gpu_counters`, `gpu_clock_lock`, ... else a GPU, the owner and the box's name), reading the placer's `start` records
-by the command's id (`x-fsla-command`). The provider's watchdog deletes the box
+the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. NO TASK OR AGENT OWNS A BOX (Blake,
+2026-12-01: the router knows Bazel, not our tasks; boxes are the router's resource, shared as it decides): a box is named
+for its provider, its start time and the id of the command that started it (`fsla-box-<provider>-<time>-<command>`;
+`hand` for a start by hand, `--command ID --pid N` as the placer passes them), and the router's log is its record. The
+front door sends each build and test command's id and process to the router (`x-fsla-command`, `x-fsla-pid`
+headers); it prints on the command's own output each box started on demand for its steps (provider, the step, what sent
+it there: `gpu_counters`, `gpu_clock_lock`, ... else a GPU, and the box's name), reading the placer's `start` records by
+the command's id. THE BOX LOG is `placements.jsonl` in the router's state directory (graph/boxlog.py), the
+placer's own log extended rather than a SQLite beside it: each process that rents a box (the start, its minder, a stop)
+appends one whole line with one `O_APPEND` write, which needs no lock, and the front door already tails it. It holds each
+action placed (`place`: step digest, `program` its mnemonic, `needs`, the `box` provider and `chosen` executor, the
+`command` and `pid` that asked, the time, the idle hold it asked; `done` ends it) and each box's lifecycle (`box` lines:
+`start`, `ready`, `idle` since and its hold, `busy`, `hold`, `stop`, `end` with the session's minutes and dollars).
+`bazel --gpu boxes [--json]` prints the boxes the log says are up now, each with its state (`starting`, `busy`, `idle`,
+`stopped`) and idle time, and flags one idle past its hold (its minder gone); the machine's box watch reads it.
+A COMMAND'S OWN IDLE HOLD: `--gpu_idle_hold=<minutes>` on a build or test command (0: none) is how long a box its steps ran
+on stays after its last step, carried as the `x-fsla-idle-hold` header (no part of any action's key) and logged on the
+`place` line. The box keeps the longest hold any command asked within the last hour (the log's `HoldWatch`), else the default
+hold, never past the box's lifetime or the money left; a hold of 0 is 30 s (`ZERO_HOLD_SECS`: the settle between
+a command's steps) and waits for an action that began after the ask. The minder (and a Modal sandbox, given its hold at
+its start by `--idle-hold`) ends the box itself, so no recipe starts or destroys one by hand.
+The provider's watchdog deletes the box
 at the cap, and the box holds its own `shutdown -h` at the same cap. The state (`gpu/<kind>.json` in the router's state
 directory, `gpu.state_path`) names each provider's box, so
 a second start takes the same box, never a second one; a box its own guard stopped is resumed. A BOX IS ITS ROUTER'S

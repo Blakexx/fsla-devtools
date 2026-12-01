@@ -55,7 +55,7 @@ It records THE WORKSPACE'S PINNED ARCHIVES (`fsla_devtools.graph.warmup.record`)
 archives its locks and pins name, by URL and digest, in the build cache's `warm/` when its locks change, which a
 provider's start fetches and unpacks on the provider itself (its warm-up).
 
-It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|status|stop|destroy|
+It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|boxes|status|stop|destroy|
 image|prepare|ssh` starts, reads, stops and ends the provider's box, its worker on the provider's scheduler through
 ssh's tunnel.
 
@@ -282,8 +282,7 @@ def announcement(record: dict) -> str:
     """The line a step's start of a box on demand is announced by (a "start" of the placer's log)."""
     step = record.get("program") or record.get("step") or "a step"
     return (f"gpu: starting a {record.get('provider')} box on demand for {step} (step {str(record.get('step'))[:12]}): "
-            f"it needs {', '.join(record.get('needs') or [])}; owned by {record.get('task')}, named "
-            f"{record.get('box')}\n")
+            f"it needs {', '.join(record.get('needs') or [])}; named {record.get('box')}\n")
 
 
 class Announcer(threading.Thread):
@@ -429,12 +428,12 @@ def main(argv: list[str], workspace: Path) -> int:
     #: THE COMMAND'S TIME VALUE (`--gpu_urgency`, the front door's own): a header the router's placement reads, no part
     #: of any action's key (fsla_devtools.graph.placement.urgency_flags)
     rest, urgency = placement.urgency_flags(rest)
-    #: THE COMMAND'S TASK (`FSLA_TASK`), the owner of a box its GPU step starts on demand
-    named = command in BUILDS or command in TESTS or command == "run"
-    #: THE COMMAND'S ID, with which the router's log names a box it starts for this command's step (`Announcer`)
+    #: ITS OWN IDLE HOLD (`--gpu_idle_hold=<minutes>`, 0: none): how long a box its steps ran on stays after its last
+    rest, hold = placement.idle_hold_flags(rest)
+    #: THE COMMAND'S ID and process, with which the router's log names a box it starts for this command's step and the
+    #: actions it places for it (`Announcer`, `boxlog`)
     announce = uuid.uuid4().hex[:12] if command in BUILDS or command in TESTS else None
-    rest = [*urgency, *(placement.task_flags() if named else []),
-            *(placement.command_flags(announce) if announce else []), *rest]
+    rest = [*urgency, *hold, *(placement.command_flags(announce, os.getpid()) if announce else []), *rest]
     if command == "coverage":
         raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's, and the graph has "
                          "no coverage target")

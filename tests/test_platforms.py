@@ -576,13 +576,13 @@ class Announced(unittest.TestCase):
             rows = [{"op": "start", "command": "other", "provider": "modal"},
                     {"op": "place", "command": "mine"},
                     {"op": "start", "command": "mine", "provider": "nebius", "program": "//t:h100_recording",
-                     "step": "d" * 20, "needs": ["gpu_counters"], "task": "T227", "box": "fsla-box-t227-<time>"}]
+                     "step": "d" * 20, "needs": ["gpu_counters"], "box": "fsla-box-nebius-<time>-abc"}]
             with open(log, "a") as f:
                 f.write("".join(json.dumps(r) + "\n" for r in rows))
             note.finish()
             text = out.getvalue().decode()
             self.assertEqual(text.count("gpu: starting"), 1)
-            for word in ("nebius", "//t:h100_recording", "gpu_counters", "T227", "fsla-box-t227-<time>"):
+            for word in ("nebius", "//t:h100_recording", "gpu_counters", "fsla-box-nebius-<time>-abc"):
                 self.assertIn(word, text)
             self.assertNotIn("old", text)
             self.assertNotIn("modal", text)

@@ -380,7 +380,7 @@ class ModalWarm(_Recorded):
         report = {"archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 5}
         p, calls = self.provider({"warmed": (0, {"marks": [D["jinja"]]}, ""),
                                   "warm": (0, {"id": "sb-w", "returncode": 0, "out": json.dumps(report), "secs": 120}, "")})
-        got = p.warm(self.held, self.book, "T113")
+        got = p.warm(self.held, self.book, "c113")
         self.assertEqual([c[0] for c in calls], ["warmed", "warm"])
         _, arg, program = calls[1]
         #: cores alone, the Volume, the archive its markers lack and nothing else, synced at its end
@@ -389,7 +389,7 @@ class ModalWarm(_Recorded):
         self.assertIn(D["torch"], program)
         self.assertNotIn(D["jinja"], program)
         self.assertTrue(program.rstrip().endswith(f"sync {box_modal.MOUNT}"))
-        self.assertTrue(arg["name"].startswith("fsla-box-t113-warm-"))
+        self.assertTrue(arg["name"].startswith("fsla-box-modal-warm-"))
         self.assertEqual((got["archives"], got["skipped"], got["fetched"]), (2, 1, 1))
         #: booked as its own session, its cores and memory for its two minutes
         session = json.loads(self.book.path.read_text())["sessions"][-1]
