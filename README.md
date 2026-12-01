@@ -11,6 +11,7 @@ carry it. It is a development dependency: nothing a user installs imports it.
 | `fsla_devtools.siblings` | the pinned siblings: every fsla-org repository a `MODULE.bazel` pins, checked out read-only at its pinned commit (the composite action `.github/actions/pinned-siblings` runs it, so the CI gate builds from them) |
 | `fsla_devtools.tripwire` | the content checks over a staged diff or a pushed range, run by each repository's pre-commit and pre-push hooks |
 | `fsla_devtools.docrefs` | the doc references: every citation a repository's docs make of its tree pinned to the content it was read against, run by each repository's `docrefs_test` |
+| `fsla_devtools.rules` | the rules and specifications: their file form, the shared rules every repository inherits, the check each repository's gate runs, the edit hook that shows an agent the rules and specs of a path at its first edit there, and the one-liners for a brief, [below](#the-rules-and-specifications) |
 | `fsla_devtools.cells` | the central cell registry: every input an FSLA measurement or test runs on (carry, layer, producer, QKV), its draw, its seed and the regime it proves, named once; bases and the cells derived from them; each cell's DESCRIPTION (its record and the digest of the code that draws it), a Bazel target (`@<cells>//:<cell>`), and its fields (`@<cells>//:cells.bzl`) |
 | `fsla_devtools.timing` | the timing system: the session program a device action runs (`fsla_devtools.timing.session`: interleaved, its calls spread over the processes of each bundle and pooled, stored), over entries of one or several commits' bundles; the memory pass; the entry workers |
 | `fsla_devtools.diff` | the diff: two sides over the same cells, each produced in its own bundle (`side`), compared under one rule (bit-identity, the per-slot clause rule, support equality) by a verdict (`verdict`), with a claim a gate can fail on -- a difference expected or refused |
@@ -115,6 +116,78 @@ A repository turns it on with a `docrefs_test` (`bazel/defs.bzl`), whose attribu
 
 The test runs in the checkout, outside the sandbox and never cached: its input is the tracked tree and its history.
 This repository's own (`//:docrefs`, in the gate) pins this README's citations in `README.md.refs`.
+
+## The rules and specifications
+
+A repository's docs are three kinds: guides (plain pages under docs/guides/: how to do a thing properly), rules (under
+docs/rules/, by area: what every change in their paths must do) and specifications (under docs/specs/, by topic: what
+something is and why it is so). `fsla_devtools.rules` holds the form of a rule and a spec, the rules every repository
+shares, the check each gate runs, the edit hook and the one-liners for a brief. A rule or spec is one file, a front
+matter and then its body:
+
+```
+---
+id: kernels/uniform-switch
+rule: Every CTA-uniform branch on structure is a uniform switch over a generated set.
+applies-to:
+  - "csrc/src/**"
+enforced-by: //tools/lint:drift_guards
+guide: docs/guides/switches.md
+---
+## Good
+...
+## Bad
+...
+```
+
+`id` is lowercase words joined by `-` and `/`, unique among the repository's docs and the shared rules. `rule:` or
+`spec:` (exactly one: the file's kind, whose folder it sits in) is the one-line statement, which a brief shows alone.
+`applies-to` is the paths it governs, globs from the repository's root (`*` within a path segment, `**` across segments,
+`?` one character), as a list or one glob inline. A rule's `enforced-by` names the gate, lint or hook target that
+enforces it, or `review:` and why it cannot be mechanical. `guide` (optional) names the guide holding the how. A rule's
+body holds a `## Good` and a `## Bad` example, a spec's a `## What` and a `## Why`; every why a spec states is its
+owner's.
+
+**The shared rules** live once, in `fsla_devtools/rules/shared/` (today the documentation rules: a doc states the current
+state only, a change keeps true the docs it touches, docs have the form above), and apply in every repository beside its
+own; a shared glob that matches nothing in a repository does not apply there.
+
+**The check**, `python -m fsla_devtools.rules check` (this workspace's `rules` test, and every repository's: a
+`tree_test` of the command over its tree, `git = True`), refuses a file out of form, a doc outside its kind's folder, a
+guide the tree does not hold, an id two docs carry, and a glob of the repository's own docs that matches no tracked file
+(a stale path). A refusal is a line `RULES REFUSED: path: what`.
+
+**The edit hook**, `python -m fsla_devtools.rules hook` (the call on stdin): on an Edit, Write, MultiEdit or NotebookEdit
+of a path of the repository, every rule and spec whose globs match it is put in the agent's context in full -- the
+statement, the enforcement, the guide, the body -- once a session and agent. The shown set is one file per (session id,
+agent id) under `$XDG_STATE_HOME/fsla-devtools/rules/` (`~/.local/state` without it; `FSLA_RULES_STATE` names another
+folder): a subagent's call carries its parent's session id and its own `agent_id`, the main thread's none. A doc is
+keyed by its id and its content's digest, so one edited since it was shown is shown again. On SessionStart with source
+`compact` the hook clears the compacted agent's set, so its next in-scope edit shows the docs again. A repository wires
+it through its hook dispatcher, for PreToolUse (Edit, Write, MultiEdit, NotebookEdit) and SessionStart, as a script of
+its checkout that runs the hook from the fsla-devtools commit the checkout pins (the front door stub's `devtools`):
+
+```python
+#!/usr/bin/env python3
+"""The rules and specs edit hook: fsla_devtools.rules' hook, from the fsla-devtools commit this checkout pins."""
+import importlib.util
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+loader = SourceFileLoader("front_door_stub", str(ROOT / "bazel" / "bazel"))
+stub = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(stub)
+sys.path.insert(0, str(stub.devtools(ROOT)))
+from fsla_devtools.rules import hook  # noqa: E402
+
+sys.exit(hook.main(ROOT))
+```
+
+**The one-liners for a brief**: `python -m fsla_devtools.rules for PATH...` prints `<kind> <id>: <statement>` for every
+rule and spec applying to the paths (a directory: to any tracked file under it); `--root` names the repository when the
+command runs outside it.
 
 ## <a id="timing"></a>The timing system
 
@@ -1688,8 +1761,8 @@ refuses the other's starts; a box recorded where an older devtools kept the stat
 bazel test //:gate
 ```
 
-The gate is ruff, its blank-line family, the tests, the declaration check, the Bazel release check and the doc
-references, on the graph's own environment. `bazel test //...` also builds the measurement rules' own targets
+The gate is ruff, its blank-line family, the tests, the declaration check, the Bazel release check, the doc
+references and the rules' check, on the graph's own environment. `bazel test //...` also builds the measurement rules' own targets
 (`tests/rules/`: a bundle of the stub sides and entries, two diff sides, a session, one at two processes a bundle and
 a memory pass) and
 runs the verdict between the sides and its gate (`//tests/rules:planted_test`), which must see the planted difference.

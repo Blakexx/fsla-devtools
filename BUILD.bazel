@@ -109,6 +109,17 @@ tree_test(
     git = True,
 )
 
+#: THE RULES' CHECK (fsla_devtools.rules check): every rule and spec under docs/rules/ and docs/specs/ and every shared rule in
+#: form, in its folder, its id its own, its guide held and each of the repository's own globs matching a tracked file; every
+#: workspace's gate holds the same target
+tree_test(
+    name = "rules",
+    size = "small",
+    cmd = ["python3", "-m", "fsla_devtools.rules", "check"],
+    data = [":tree"],
+    git = True,
+)
+
 #: every citation the README makes of the tree pinned and read (fsla_devtools.docrefs, this workspace's own)
 docrefs_test(
     name = "docrefs",
@@ -142,6 +153,7 @@ hermetic_test(
         ":docrefs",
         ":ruff",
         ":ruff_e3",
+        ":rules",
         ":starlark_layout",
         ":stub",
         ":tests",
@@ -166,6 +178,7 @@ test_suite(
         ":hermetic",
         ":ruff",
         ":ruff_e3",
+        ":rules",
         ":starlark_layout",
         ":stub",
         ":tests",
