@@ -22,6 +22,8 @@ include = ["fsla_devtools*"]
 "fsla_devtools.graph" = ["box_seccomp_default.json"]
 # the results index's views
 "fsla_devtools.results" = ["views/*.sql"]
+# the shared rules, every repository's
+"fsla_devtools.rules" = ["shared/*/*.md"]
 
 [tool.ruff]
 line-length = 127
