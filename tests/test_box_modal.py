@@ -89,7 +89,7 @@ class _Modal(unittest.TestCase):
         (self.sdk / "python").write_text(FAKE_SDK)
         (self.sdk / "python").chmod(0o755)
         (self.sdk / "state.json").write_text("{}")
-        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.reload)

@@ -4,7 +4,7 @@
 {"pinned_at": "580d738b91ca", "reviewed": true, "sha256": "8551b56c2c1315e5", "target": "README.md#bazel-run"}
 {"pinned_at": "cbd3771d1a9d", "reviewed": true, "sha256": "99d78c70737e2137", "target": "README.md#bundles"}
 {"pinned_at": "02189ab5ac5f", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "README.md#device-actions"}
-{"pinned_at": "bdde82453f68", "reviewed": true, "sha256": "0d3ff941f3d6e012", "target": "README.md#gpu-boxes"}
+{"pinned_at": "cfa269884ef5", "reviewed": true, "sha256": "3c3ac0549ce46318", "target": "README.md#gpu-boxes"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "ff64f8f612a17bea", "target": "README.md#gpu-routing"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "c0b065a0309ab7e5", "target": "README.md#instruments"}
 {"pinned_at": "18d2ee76433e", "reviewed": true, "sha256": "6d563ab8d8e91156", "target": "README.md#placement"}
@@ -32,7 +32,7 @@
 {"pinned_at": "13130fcbef3f", "reviewed": true, "sha256": "51ae7bf6045d72f5", "target": "README.md#the-starlark-layout"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "596929e5572090c4", "target": "README.md#the-store-step"}
 {"pinned_at": "580d738b91ca", "reviewed": true, "sha256": "6e2ef48fae6dcad0", "target": "README.md#the-stub"}
-{"pinned_at": "bdde82453f68", "reviewed": true, "sha256": "182345319c0869b5", "target": "README.md#the-warm-up"}
+{"pinned_at": "cfa269884ef5", "reviewed": true, "sha256": "72c0f18d5e8433c9", "target": "README.md#the-warm-up"}
 {"pinned_at": "12c27ccb664e", "reviewed": true, "sha256": "b5269cc75439bc1f", "target": "README.md#timing"}
 {"pinned_at": "8941d7d91b2a", "reviewed": true, "sha256": "", "target": "bazel"}
 {"pinned_at": "eb83074961e5", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json"}

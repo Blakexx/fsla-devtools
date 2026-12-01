@@ -87,7 +87,7 @@ import time
 from pathlib import Path
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import box_sandbox, boxes, warmup
+from fsla_devtools.graph import box_sandbox, boxes, boxlog, warmup
 
 #: the box's layout: its CAS and the actions' directories on one filesystem (the worker hardlinks between them)
 BOX_ROOT = "/var/lib/fsla-box"
@@ -784,7 +784,7 @@ WARM_SECS = 1200
 
 
 def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address: str | None = None,
-         owner: str | None = None) -> dict | None:
+         command: str | None = None) -> dict | None:
     """THE PROVIDER'S WARM-UP, a step of its start before its worker starts (fsla_devtools.graph.warmup): every
     archive the workspaces recorded (`warmup.manifest`) fetched from its origin by the provider itself and stored by
     digest in its own store that outlives a box -- a box's in its worker's CAS on its disk (`BOX_ROOT`, over ssh at
@@ -796,7 +796,7 @@ def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address:
         return None
     began = time.time()
     if hasattr(provider, "warm"):
-        found = provider.warm(held, book, owner)
+        found = provider.warm(held, book, command)
     else:
         try:
             done = ssh(settings, address, "bash -s", WARM_SECS,
@@ -1017,6 +1017,9 @@ def mind(kind: str | None = None) -> int:
     if not first:
         return 0
     box, since, said = first["box"]["id"], time.time(), None
+    #: the idle holds commands asked, from the router's log (`--gpu_idle_hold`)
+    watch = boxlog.HoldWatch()
+    shown, shown_busy = "unset", None
     while True:
         time.sleep(MIND_SECS)
         state = read_state(kind)
@@ -1025,15 +1028,18 @@ def mind(kind: str | None = None) -> int:
             return 0
         if getattr(provider, "ends_idle", False) and settle_gone(kind, provider, settings, box):
             return 0
-        hold = book.hold(provider.cold_start_secs, settings, provider.avoids,
-                         hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"]),
-                         state.get("cold_starts", []))
+        bound = hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"])
+        asked = watch.asked(kind)
+        hold = commanded(book.hold(provider.cold_start_secs, settings, provider.avoids, bound, state.get("cold_starts", [])),
+                         asked, bound)
         if hold != said:
             #: the box's own guard holds the same hold, whatever becomes of this minder
             wrote = getattr(provider, "ends_idle", False) or write_hold(settings, state["box"]["address"], hold)
             print(f"gpu: the {kind} box {box}'s idle hold {hold} s" + ("" if wrote else " (not written to the box: "
                   "its guard keeps the last)"), flush=True)
             said = hold
+            boxlog.event("hold", kind, box, state["box"].get("name", ""), hold=hold,
+                         asked=None if asked is None else asked[0])
         try:
             done = ssh(settings, state["box"]["address"], marks_command(), 60)
         except subprocess.TimeoutExpired:
@@ -1041,6 +1047,12 @@ def mind(kind: str | None = None) -> int:
         if done.returncode:
             continue
         marks = read_marks(done.stdout)
+        #: THE BOX'S IDLE TIME in the router's log: idle since its last action began (or the minder's start), and busy again
+        seen = None if marks["busy"] else round(max(since, marks["last"] or 0.0))
+        if (seen, marks["busy"]) != (shown, shown_busy):
+            boxlog.event("busy" if marks["busy"] else "idle", kind, box, state["box"].get("name", ""),
+                         **({} if marks["busy"] else {"since": seen, "hold": hold}))
+            shown, shown_busy = seen, marks["busy"]
         if state.get("cold") is None and state.get("start"):
             times = cold_start(state, marks)
             if times is not None:
@@ -1058,7 +1070,9 @@ def mind(kind: str | None = None) -> int:
             #: it ends itself; the minder watches for its end (`settle_gone`), so its state never outlives it
             continue
         idle = time.time() - max(since, marks["last"] or 0.0)
-        if not marks["busy"] and idle >= hold:
+        #: a command's hold of none waits for an action that began after the ask (the box's first step is still to come)
+        waiting = bool(asked and asked[0] == 0 and (marks["last"] or 0.0) < asked[1])
+        if not marks["busy"] and idle >= hold and not waiting:
             print(f"gpu: the {kind} box {box} idle {idle:.0f} s, its hold {hold} s: "
                   f"{'stopping' if provider.stops else 'destroying'} it", flush=True)
             with host.file_lock(LOCK, label="gpu mind"):
@@ -1069,6 +1083,15 @@ def mind(kind: str | None = None) -> int:
                 state["idle_secs"] = round(state.get("idle_secs", 0.0) + idle, 1)
                 write_state(state, kind)
             return stop(kind) if provider.stops else destroy(kind)
+
+
+def commanded(hold: int, asked: tuple[int, float] | None, bound: float | None = None) -> int:
+    """The idle hold a box keeps: the default `hold`, or, where a recent command asked one (`boxlog.HoldWatch.asked`: the
+    longest), that -- a 0 is `boxlog.ZERO_HOLD_SECS` -- never past `bound` (`hold_bound`)."""
+    if asked is None:
+        return hold
+    secs = max(asked[0], boxlog.ZERO_HOLD_SECS) if asked[0] == 0 else asked[0]
+    return int(min(secs, bound) if bound is not None else secs)
 
 
 def settle_gone(kind: str, provider: object, settings: dict, box_id: str) -> bool:
@@ -1114,13 +1137,14 @@ def worst_minutes(provider: object, settings: dict, book: boxes.Book, minutes: i
     return min(minutes + margin, (wait + for_secs + hold + boxes.IDLE_MARGIN_SECS) / 60.0)
 
 
-def start(minutes: int | None, kind: str | None = None, for_secs: int | None = None, task: str | None = None) -> int:
+def start(minutes: int | None, kind: str | None = None, for_secs: int | None = None, command: str | None = None,
+          pid: int | None = None, idle_hold: int | None = None) -> int:
     from fsla_devtools.graph import router
     from fsla_devtools.locks import host
 
     asked = time.time()
-    #: THE START'S OWNER, the ledger task: in the provider's state and the box's name (`boxes.owner`)
-    owner = boxes.owner(task)
+    #: THE STARTING COMMAND's id (`--command`, which the router's placer passes: `placement.COMMAND_HEADER`) and its
+    #: process: in the box's name (`boxes.box_name`) and the router's box log (`boxlog`); none owns the box
     kind, settings, names, entry = _served(kind)
     provider = boxes.provider(kind, settings)
     minutes = minutes or settings["minutes"]
@@ -1136,6 +1160,8 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
                              f"then remove the file; this router's boxes are at {state_path(kind).parent}")
         #: a start is cold when its provider makes or resumes the box (`warm` runs then)
         cold_now = False
+        #: a box this machine already has, taken again (resumed, or reached again): the same box in the router's log
+        resumed = False
         if up(state):
             print(f"gpu: the {kind} box {state['box']['id']} is up ({state['box']['address']})")
             return 0
@@ -1167,6 +1193,7 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
                 print(f"gpu: the {kind} box {box.id} stopped itself (its idle guard, or its cap): resuming it",
                       file=sys.stderr)
         if state and state.get("state") == "running":
+            resumed = True
             box = boxes.Box.from_json(state["box"])
             seen = provider.status(box)
             if seen.state != "RUNNING" or not seen.address:
@@ -1174,27 +1201,30 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
                                  f"`bazel --gpu --provider {kind} status`, or `bazel --gpu --provider {kind} destroy`")
             box.address = seen.address
         elif state and state.get("state") == "stopped":
+            resumed = True
             book.refuse(provider.cost(worst, worst), **limits)
             cold_now = True
             box = provider.resume(boxes.Box.from_json(state["box"]))
             state["state"], state["box"], state["cold"] = "running", box.to_json(), None
             state["start"] = {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
                               "env": environment_digest()}
-            state["owner"] = owner
+            state["command"] = command
             _mark(state, "resumed, running")
         else:
             book.refuse(provider.cost(worst, worst), **limits)
             cold_now = True
             #: a provider that warms its own store (`warm`: Modal's Volume) warms it before its box mounts it
-            warmed = warm(kind, provider, settings, book, owner=owner) if hasattr(provider, "warm") else None
+            warmed = warm(kind, provider, settings, book, command=command) if hasattr(provider, "warm") else None
             #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
             provider.direct = entry.get("buildbuddy")
-            box = provider.start(settings.get("image"), minutes, owner=owner)
+            box = provider.start(settings.get("image"), minutes, command=command)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
-                     "minutes": minutes, "cold": None, "owner": owner,
+                     "minutes": minutes, "cold": None, "command": command,
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
                                "env": environment_digest(), **({"warm": warmed} if warmed else {})}}
         write_state(state, kind)
+        boxlog.event("start", kind, box.id, box.name, command=command, pid=pid, minutes=minutes,
+                     resumed=resumed)
         print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: about ${provider.cost(worst, worst):.2f} at "
               f"most{' for its step and idle hold' if for_secs else ''}, capped at {minutes} min", file=sys.stderr)
         if not reach(settings, box.address):
@@ -1210,8 +1240,10 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             state["start"]["volume_warm"] = bool(listed.returncode == 0 and listed.stdout.strip())
         if hasattr(provider, "setup"):
             #: a box that ends itself holds the hold it is given now, bounded by its lifetime and the money
-            hold = book.hold(provider.cold_start_secs, settings, provider.avoids,
-                             hold_bound(provider, settings, book, state["box"], minutes), state.get("cold_starts", []))
+            bound = hold_bound(provider, settings, book, state["box"], minutes)
+            hold = commanded(book.hold(provider.cold_start_secs, settings, provider.avoids, bound,
+                                       state.get("cold_starts", [])),
+                             None if idle_hold is None else (idle_hold, time.time()), bound)
             done = ssh(settings, box.address, "bash -s", 120, stdin=provider.setup(BOX_ROOT, hold))
             if done.returncode:
                 raise SystemExit(f"gpu: the box's setup failed (exit {done.returncode}): {done.stderr[-600:]}")
@@ -1246,9 +1278,10 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             hello = state["agent"] or {}
             print(f"gpu: the box's host agent: {agent.describe(hello) if hello.get('ok') else 'none'}", file=sys.stderr)
             #: the box's own idle guard holds this hold from now, whatever becomes of this machine
-            write_hold(settings, box.address, book.hold(provider.cold_start_secs, settings, provider.avoids,
-                                                        hold_bound(provider, settings, book, state["box"], minutes),
-                                                        state.get("cold_starts", [])))
+            bound = hold_bound(provider, settings, book, state["box"], minutes)
+            write_hold(settings, box.address, commanded(
+                book.hold(provider.cold_start_secs, settings, provider.avoids, bound, state.get("cold_starts", [])),
+                None if idle_hold is None else (idle_hold, time.time()), bound))
         owed = bool(state.get("start") and state["start"].pop("warm_owed", False))
         if (cold_now or owed) and not hasattr(provider, "warm"):
             #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start); a
@@ -1273,6 +1306,7 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             print("gpu: the worker has not registered yet (`bazel --gpu status`)", file=sys.stderr)
         else:
             _mark(state, "worker registered")
+            boxlog.event("ready", kind, box.id, box.name)
             #: the cold start's clock: its start's request, the worker registered; its first action's staging ends it
             #: (`mind`); a live worker reused (a tunnel reopened) is no cold start and records nothing
             if state.get("start") and state.get("cold") is None:
@@ -1302,6 +1336,11 @@ def stop(kind: str | None = None) -> int:
         _log_egress(kind, settings, state, provider)
         close_tunnel(state)
         status = provider.stop(box)
+        stopped = time.time()
+        minutes = (stopped - box.created) / 60.0
+        running = (box.running_secs + (stopped - box.running_since if box.running_since else 0.0)) / 60.0
+        boxlog.event("stop", kind, box.id, box.name, minutes=round(minutes, 1), running_minutes=round(running, 1),
+                     dollars=provider.cost(running, minutes))
         state["state"], state["box"] = "stopped", box.to_json()
         _mark(state, "stopped")
         write_state(state, kind)
@@ -1368,6 +1407,8 @@ def _book_session(kind: str, settings: dict, provider: object, state: dict, box:
         **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
         **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {}),
         **({"buildbuddy": state["buildbuddy"]} if state.get("buildbuddy") else {})})
+    boxlog.event("end", kind, box.id, box.name, minutes=round(minutes, 1), running_minutes=round(running, 1),
+                 dollars=dollars, gone=gone)
     print(f"gpu: the book {book.path}: {book.publish(f'{kind} box {box.id}: its session booked')}", file=sys.stderr)
     return minutes, running, dollars, book
 
@@ -1386,6 +1427,7 @@ def image(family: str, kind: str | None = None) -> int:
         close_tunnel(state)
         made = provider.save_image(box, family, recipe_digest_of(grants_of(names)))
         state["state"], state["box"], state["image"] = "stopped", box.to_json(), made
+        boxlog.event("stop", kind, box.id, box.name, image=made)
         _mark(state, "image saved")
         write_state(state, kind)
         print(f"gpu: image {made} of family {family} from box {box.id}'s disk; the box is stopped")
@@ -1462,17 +1504,22 @@ def status(kind: str | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
-    """`bazel --gpu [--provider KIND] start [--minutes N] | status | stop | destroy | image FAMILY | prepare | ssh
+    """`bazel --gpu [--provider KIND] start [--minutes N] | boxes | status | stop | destroy | image FAMILY | prepare | ssh
     COMMAND`."""
     ap = argparse.ArgumentParser(prog="bazel --gpu", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--provider", help="the router's provider entry of this kind (default: the first)")
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("start", help="start (or resume) the box, open the tunnel, start its worker")
     p.add_argument("--minutes", type=int, help="this start's cap (default: the provider's `minutes`)")
-    p.add_argument("--task", help=f"the ledger task that owns the box (default: ${boxes.OWNER_ENV}; a start with "
-                   "neither is refused)")
+    p.add_argument("--command", help="the id of the command whose step this start is for (the router's placer passes "
+                   "it): in the box's name and the router's box log")
+    p.add_argument("--idle-hold", type=int, help="seconds this start's command asked the box to stay after its last step "
+                   "(0: none; the router's placer passes it, `--gpu_idle_hold`): a box that ends itself is given it")
+    p.add_argument("--pid", type=int, help="that command's front door's process, for the router's box log")
     p.add_argument("--for-secs", type=int, help="a start on demand for one step of this timeout: its worst case is the "
                    "cold start, the step and the idle hold (the router's placement)")
+    p = sub.add_parser("boxes", help="the boxes the router's log says are up now, with their state and idle time")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("price", help="the provider's price: its source of truth's, else its estimate, and the config's")
     sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives one")
     sub.add_parser("status", help="the box by its provider's two reads, the tunnel and the worker")
@@ -1487,7 +1534,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     if a.action == "start":
-        return start(a.minutes, a.provider, a.for_secs, a.task)
+        return start(a.minutes, a.provider, a.for_secs, a.command, a.pid, a.idle_hold)
+    if a.action == "boxes":
+        return boxlog.report(a.json)
     if a.action in ("price", "reconcile"):
         from fsla_devtools.graph import placement
 

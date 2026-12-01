@@ -13,8 +13,8 @@ safeguards of the sessions it replaces (the 2026-11-15 rules, after a VM ran 13 
 Credentials stay in each provider's own config: a provider's program reads them, this module never does.
 
 THE INTERFACE (`Provider`):
-- `start(image, minutes, owner) -> Box`: a box booted from the image family, its watchdog armed at `minutes`, its name
-  carrying its owner (the ledger task that started it: `OWNER`) where the provider names boxes;
+- `start(image, minutes, command) -> Box`: a box booted from the image family, its watchdog armed at `minutes`, its name
+  carrying its provider, start time and the starting command's id (`box_name`) where the provider names boxes;
 - `status(box) -> Status`: its state and address, `verified` when the two reads agree;
 - `stop(box)` / `resume(box)`: a stopped box keeps its disk (and its warm cache) and is billed for its disk alone, where
   the provider says so (`Provider.stops`); `resume` boots it again;
@@ -135,7 +135,7 @@ class Provider(Protocol):
     #: whether a stopped box is billed for its disk alone (else it is destroyed, never stopped)
     stops: bool
 
-    def start(self, image: str, minutes: int, owner: str | None = None) -> Box: ...
+    def start(self, image: str, minutes: int, command: str | None = None) -> Box: ...
     def status(self, box: Box) -> Status: ...
     def stop(self, box: Box) -> Status: ...
     def resume(self, box: Box) -> Box: ...
@@ -194,26 +194,12 @@ PLACEMENT_SETTINGS = {
 }
 
 
-#: A BOX'S OWNER: the ledger task that started it (`bazel --gpu start --task T<n>`, or `FSLA_TASK`), in its provider's
-#: state and its name, so the coordinator's box watch finds a box no running task owns
-OWNER_ENV = "FSLA_TASK"
-OWNER = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,31}")
-
-
-def owner(given: str | None = None) -> str:
-    """The task that owns a start: `given` (`--task`), else `FSLA_TASK`; a start with neither is refused."""
-    found = given or os.environ.get(OWNER_ENV)
-    if not found:
-        raise SystemExit(f"bazel --gpu start: name the ledger task that owns the box (--task T<n>, or {OWNER_ENV}): a box "
-                         "no running task owns is an orphan to the box watch")
-    if not OWNER.fullmatch(found):
-        raise SystemExit(f"bazel --gpu start: a task is letters, digits, _ . - (at most 32), got {found!r}")
-    return found
-
-
-def box_name(owner: str | None, stamp: str) -> str:
-    """A box's name: `fsla-box-<owner>-<stamp>`, the owner lowercased, `_` and `.` as `-` (a provider's names)."""
-    return "fsla-box-" + (f"{re.sub(r'[^a-z0-9-]', '-', owner.lower())}-" if owner else "") + stamp
+#: A BOX'S NAME (`box_name`): its provider, its start's time and the id of the command that started it. No task or agent
+#: owns a box: the router's log (`fsla_devtools.graph.boxlog`) is its record
+def box_name(kind: str, stamp: str, command: str | None = None) -> str:
+    """A box's name: `fsla-box-<provider>-<stamp>-<command id>`, the command's id (`placement.COMMAND_HEADER`, or `hand`
+    for a start by hand) lowercased with anything a provider's names refuse as `-`."""
+    return f"fsla-box-{kind}-{stamp}-{re.sub(r'[^a-z0-9-]', '-', (command or 'hand').lower())[:24]}"
 
 
 def invalid_settings(schema: dict[str, Setting], value: Any) -> str | None:
@@ -696,5 +682,5 @@ __all__ = ["BOOK_SETTINGS", "COLD_STARTS", "DEADLINE", "DEADLINE_BIN", "END_FILE
            "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD", "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS",
            "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book", "Box", "Price", "Provider",
            "Setting", "Status", "arm_watchdog", "attribute", "book", "box_end", "deadline_script", "end_line",
-           "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "owner", "provider", "schemas",
-           "step_run", "withheld", "OWNER", "OWNER_ENV", "box_name"]
+           "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "provider", "schemas",
+           "step_run", "withheld", "box_name"]

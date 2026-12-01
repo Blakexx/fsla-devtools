@@ -27,7 +27,7 @@ import fake_agent
 from fake_reach import declared
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import box_nebius, box_sandbox, boxes, gpu, platforms, router
+from fsla_devtools.graph import box_nebius, box_sandbox, boxes, boxlog, gpu, platforms, router
 
 IDENT = "NVIDIA H100 80GB HBM3 / 580"
 SHARED = {"name": "h100", "arch": "sm_90a", "backend": "executor", "grants": [],
@@ -50,7 +50,7 @@ class _Box(unittest.TestCase):
         (self.root / "key.pub").write_text("ssh-ed25519 AAAA test\n")
         self.book = self.root / "book.json"
         self.book.write_text(json.dumps({"ceiling": 10.0, "sessions": []}))
-        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root), "FSLA_TASK": "T108"})
+        patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.reload)
@@ -869,9 +869,9 @@ class FakeProvider:
     def __init__(self):
         self.calls = []
 
-    def start(self, image, minutes, owner=None):
+    def start(self, image, minutes, command=None):
         self.calls.append(("start", image, minutes))
-        self.owner = owner
+        self.command = command
         now = time.time()
         return boxes.Box(kind="nebius", id="vm-1", name="fsla-box-x", address="203.0.113.7", created=now - 60,
                          running_since=now - 30, phases={}, start_kind="from_image")
@@ -1156,16 +1156,49 @@ class Lifecycle(_Box):
         commands = [c.args[2] for c in self.ssh.call_args_list]
         self.assertIn(f"mkdir -p /etc/fsla-box && echo 320 > {boxes.HOLD_FILE}", commands)
 
-    def test_a_start_names_its_owner_task_and_none_without_one_is_refused(self):
-        with mock.patch.dict(os.environ, {"FSLA_TASK": ""}):
-            with self.assertRaisesRegex(SystemExit, "name the ledger task that owns the box"):
-                gpu.start(30)
-            self.assertEqual(self.fake.calls, [])
-            self.assertEqual(gpu.start(30, task="T77"), 0)
-        self.assertEqual((gpu.read_state()["owner"], self.fake.owner), ("T77", "T77"))
-        self.assertEqual(boxes.box_name("T77", "20261129-101500"), "fsla-box-t77-20261129-101500")
-        with self.assertRaisesRegex(SystemExit, "a task is letters"):
-            boxes.owner("T 1; rm")
+    def test_a_start_names_its_command_not_a_task_and_is_logged_in_the_routers_log(self):
+        self.assertEqual(gpu.start(30, command="Abc123", pid=77), 0)
+        self.assertEqual((gpu.read_state()["command"], self.fake.command), ("Abc123", "Abc123"))
+        self.assertEqual(boxes.box_name("nebius", "20261129-101500", "Abc123"), "fsla-box-nebius-20261129-101500-abc123")
+        self.assertEqual(boxes.box_name("modal", "20261129-101500"), "fsla-box-modal-20261129-101500-hand")
+        found = boxlog.current(boxlog.read(), time.time())
+        self.assertEqual([(b["provider"], b["box"], b["command"], b["pid"]) for b in found],
+                         [("nebius", "vm-1", "Abc123", 77)])
+        self.assertEqual(found[0]["state"], "busy" if found[0]["state"] != "starting" else "starting")
+
+    def test_the_log_folds_to_the_boxes_up_with_their_idle_time_and_a_hold_asked_by_a_command(self):
+        t = 1000.0
+        records = [
+            {"t": t, "op": "box", "event": "start", "provider": "nebius", "box": "a", "name": "n-a", "command": "c1"},
+            {"t": t + 5, "op": "box", "event": "ready", "provider": "nebius", "box": "a"},
+            {"t": t + 50, "op": "box", "event": "idle", "provider": "nebius", "box": "a", "since": t + 40, "hold": 60},
+            {"t": t, "op": "box", "event": "start", "provider": "modal", "box": "b", "name": "n-b"},
+            {"t": t + 9, "op": "box", "event": "end", "provider": "modal", "box": "b", "gone": True, "dollars": 0.1},
+            {"t": t, "op": "box", "event": "start", "provider": "modal", "box": "c", "name": "n-c"},
+            {"t": t + 9, "op": "box", "event": "stop", "provider": "modal", "box": "c", "dollars": 0.2},
+        ]
+        found = {b["box"]: b for b in boxlog.current(records, t + 100)}
+        self.assertEqual(sorted(found), ["a", "c"])
+        self.assertEqual((found["a"]["state"], found["a"]["idle_secs"], found["a"]["past_hold"]), ("idle", 60.0, False))
+        self.assertTrue(boxlog.current(records, t + 300)[0]["past_hold"])
+        self.assertEqual((found["c"]["state"], found["c"]["dollars"]), ("stopped", 0.2))
+
+    def test_a_commands_idle_hold_replaces_the_default_the_longest_of_the_recent_asks(self):
+        log = Path(self.tmp.name) / "holds.jsonl"
+        now = time.time()
+        rows = [{"t": now - 10, "op": "place", "box": "nebius", "idle_hold_s": 0},
+                {"t": now - 5, "op": "place", "box": "nebius", "idle_hold_s": 600},
+                {"t": now - 5, "op": "place", "box": "modal", "idle_hold_s": 5},
+                {"t": now - 99999, "op": "place", "box": "nebius", "idle_hold_s": 9000},
+                {"t": now - 1, "op": "place", "box": "nebius", "idle_hold_s": None}]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        watch = boxlog.HoldWatch(log)
+        self.assertEqual(watch.asked("nebius", now)[0], 600)
+        self.assertIsNone(watch.asked("buildbuddy", now))
+        self.assertEqual(gpu.commanded(320, None), 320)
+        self.assertEqual(gpu.commanded(320, (600, now)), 600)
+        self.assertEqual(gpu.commanded(320, (600, now), 400), 400)
+        self.assertEqual(gpu.commanded(320, (0, now)), boxlog.ZERO_HOLD_SECS)
 
     def test_a_start_past_the_ceiling_rents_nothing(self):
         self.book.write_text(json.dumps({"ceiling": 1.0, "sessions": []}))

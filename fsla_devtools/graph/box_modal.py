@@ -451,7 +451,7 @@ class Modal:
         return Billed(round(sum(i["dollars"] for i in items), 4), end,
                       f"Modal's hourly billing report of app {self.s['app']} from {start}", items=items)
 
-    def warm(self, held: dict, book, owner: str | None = None) -> dict:
+    def warm(self, held: dict, book, command: str | None = None) -> dict:
         """THE WARM-UP of the Volume (the module docstring): the archives its markers do not name stored by a sandbox
         of cores alone, booked as its own session; the warm-up's report (`warm_store`), or `{"error"}`."""
         from fsla_devtools.graph import warmup
@@ -471,8 +471,8 @@ class Modal:
             return {"error": f"the warm-up's sandbox is refused: {refused}"}
         program = (warmup.program({"archives": todo}, f"{MOUNT}/cas", self.s["cache_max_gb"] * 1024**3, WARM_AT)
                    + f"sync {MOUNT}\n")
-        #: named for its start's owner, as a box is (`boxes.box_name`), the box watch's cross-check
-        name = box_name(owner, "warm-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"))
+        #: named as a box is (`boxes.box_name`), for its start's command
+        name = box_name(self.kind, "warm-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"), command)
         #: the program in a file the client reads (its text is longer than an argument may be)
         with tempfile.NamedTemporaryFile("w", prefix="fsla-warm-", suffix=".sh") as text:
             text.write(program)
@@ -503,11 +503,11 @@ class Modal:
         argv = [self.s["python"], "-I", str(SDK), "terminate", json.dumps({"id": box.id})]
         return " ".join(f"'{a}'" for a in argv)
 
-    def start(self, image: str | None, minutes: int, owner: str | None = None) -> Box:
+    def start(self, image: str | None, minutes: int, command: str | None = None) -> Box:
         if minutes > MAX_MINUTES:
             raise SystemExit(f"modal: a sandbox lives at most {MAX_MINUTES} minutes (Modal's limit), asked {minutes}")
         now = time.time()
-        name = box_name(owner, dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"))
+        name = box_name(self.kind, dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"), command)
         pub = Path(self.s["ssh_key"] + ".pub").read_text().strip()
         code, reply, err = self.call("create", {
             "app": self.s["app"], "name": name, "image": image_spec(),

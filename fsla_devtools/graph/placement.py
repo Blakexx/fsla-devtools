@@ -95,13 +95,17 @@ MAX_GIVEN_SECS = 30 * 86400
 MAX_RETRIES = 2
 #: the client header that sets one command's time value (the front door's `--gpu_urgency`), dollars an hour
 TIME_VALUE_HEADER = "x-fsla-time-value"
-#: the client header naming the ledger task of the command (its `FSLA_TASK`): the owner of a box its step starts
-TASK_HEADER = "x-fsla-task"
 #: the client header naming the command itself (an id the front door makes): the start a step makes on demand is logged
 #: with it (`Placer.place`'s "start"), and the front door prints it on the command's own output (`Announcer`)
 COMMAND_HEADER = "x-fsla-command"
+#: the client header naming the command's front door process (its pid), for the router's log of the actions it places
+PID_HEADER = "x-fsla-pid"
+#: the client header carrying the command's own idle hold, seconds (`--gpu_idle_hold=<minutes>`; 0: end its box as soon
+#: as its steps finish): how long a box its steps ran on stays after its last step. The router holds a box for the
+#: longest any recent command asked (`boxlog.asked_hold`), else the default (`boxes.hold`)
+IDLE_HOLD_HEADER = "x-fsla-idle-hold"
 #: the headers the router hands the placer (the fork's `placer.headers`)
-HEADERS = (TIME_VALUE_HEADER, TASK_HEADER, COMMAND_HEADER)
+HEADERS = (TIME_VALUE_HEADER, COMMAND_HEADER, PID_HEADER, IDLE_HOLD_HEADER)
 #: `--gpu_urgency`'s words: `batch`, the cheapest money alone
 URGENCIES = {"batch": 0.0}
 #: a step's recorded durations kept, the median of which is its expected run
@@ -254,6 +258,27 @@ def urgency_flags(rest: list[str]) -> tuple[list[str], list[str]]:
         if dph < 0:
             raise SystemExit(f"front door: --gpu_urgency's time value is at least 0, got {dph}")
         flags = [f"--remote_exec_header={TIME_VALUE_HEADER}={dph:g}"]
+    return kept, flags
+
+
+def idle_hold_flags(rest: list[str]) -> tuple[list[str], list[str]]:
+    """The front door's `--gpu_idle_hold=<minutes>` (0: none) taken out of a command's arguments, and the Bazel flag that
+    carries it to the router (a header, like `urgency_flags`'s)."""
+    kept, flags, patterns = [], [], False
+    for word in rest:
+        if patterns or not word.startswith("--gpu_idle_hold="):
+            kept.append(word)
+            patterns = patterns or word == "--"
+            continue
+        value = word.split("=", 1)[1]
+        try:
+            minutes = float(value)
+        except ValueError:
+            raise SystemExit(f"front door: --gpu_idle_hold is the minutes a box stays after this command's last step "
+                             f"(0: none), got {value!r}") from None
+        if not 0 <= minutes <= 24 * 60:
+            raise SystemExit(f"front door: --gpu_idle_hold is 0 to 1440 minutes, got {minutes:g}")
+        flags = [f"--remote_exec_header={IDLE_HOLD_HEADER}={round(minutes * 60)}"]
     return kept, flags
 
 
@@ -434,26 +459,11 @@ class Prices:
         return data[kind]
 
 
-def task_of(request: dict) -> str | None:
-    """The ledger task a step's start is owned by: its command's (`TASK_HEADER`), else None. Never the router's own
-    `FSLA_TASK` (T234: a router started under one task named another command's box for it)."""
-    from fsla_devtools.graph import boxes
-
-    found = (request.get("headers") or {}).get(TASK_HEADER)
-    return found if found and boxes.OWNER.fullmatch(found) else None
-
-
-def task_flags(env: dict | None = None) -> list[str]:
-    """The front door's Bazel flag naming the command's task to the router (its `FSLA_TASK`), none without one."""
-    from fsla_devtools.graph import boxes
-
-    task = (os.environ if env is None else env).get(boxes.OWNER_ENV)
-    return [f"--remote_exec_header={TASK_HEADER}={task}"] if task and boxes.OWNER.fullmatch(task) else []
-
-
-def command_flags(command: str) -> list[str]:
-    """The front door's Bazel flag naming the command (its id) to the router, for the start it announces."""
-    return [f"--remote_exec_header={COMMAND_HEADER}={command}"]
+def command_flags(command: str, pid: int | None = None) -> list[str]:
+    """The front door's Bazel flags naming the command (its id, and its process) to the router: the start it announces,
+    and the router's log of the actions placed for it."""
+    return [f"--remote_exec_header={COMMAND_HEADER}={command}",
+            *([f"--remote_exec_header={PID_HEADER}={pid}"] if pid else [])]
 
 
 def needs_of(properties: dict) -> list[str]:
@@ -464,11 +474,23 @@ def needs_of(properties: dict) -> list[str]:
     return asked or ["gpu"]
 
 
-def _start_command(kind: str, timeout: float, replace: str | None, task: str) -> list[str]:
-    """The detached start of a provider's box for a step of `timeout` (`bazel --gpu start --for-secs`), owned by `task`,
-    after ending a box too short-lived (`replace`: its stop or destroy)."""
+def _secs(value: Any) -> int | None:
+    """A header's whole seconds, or None where it is absent or no number."""
+    try:
+        return max(0, int(str(value))) if value not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _start_command(kind: str, timeout: float, replace: str | None, command: str = "", pid: str = "",
+                   idle_hold: int | None = None) -> list[str]:
+    """The detached start of a provider's box for a step of `timeout` (`bazel --gpu start --for-secs`), for the
+    requesting command `command` (its id and process, for the box's name and the router's log), after ending a box too
+    short-lived (`replace`: its stop or destroy)."""
     gpu = [sys.executable, "-m", "fsla_devtools.graph.gpu", "--provider", kind]
-    start = [*gpu, "start", "--for-secs", str(int(timeout)), "--task", task]
+    start = [*gpu, "start", "--for-secs", str(int(timeout)), *(["--command", command] if command else []),
+             *(["--pid", pid] if pid.isdigit() else []),
+             *(["--idle-hold", str(idle_hold)] if idle_hold is not None else [])]
     if not replace:
         return start
     import shlex
@@ -479,14 +501,13 @@ def _start_command(kind: str, timeout: float, replace: str | None, task: str) ->
 @dataclass
 class Step:
     """One step as the placer weighs it: its timeout, its command's digest, the time value, the slots it asks (GPU, and
-    CPU), its owner, whether it locks the clock, whether it is CPU work (Bazel's host platform's, or a test's XML spawn)
+    CPU), whether it locks the clock, whether it is CPU work (Bazel's host platform's, or a test's XML spawn)
     or needs a quiet host, and what each candidate's reads lack of its inputs (the fork's survey, by scheduler)."""
 
     timeout: float
     digest: str
     value: float
     need: int = 1
-    task: str | None = None
     clock: bool = False
     cpu: bool = False
     quiet: bool = False
@@ -497,6 +518,9 @@ class Step:
     exclusive: bool = False
     #: its command's id (`COMMAND_HEADER`) and its program, for the start's announcement
     command: str = ""
+    pid: str = ""
+    #: its command's own idle hold (`IDLE_HOLD_HEADER`), seconds, or None
+    idle_hold: int | None = None
     program: str = ""
 
 
@@ -735,13 +759,12 @@ class Placer:
     # -- one executor's answer -------------------------------------------------------------------------------------
 
     def assess(self, scheduler: str, timeout: float, step: str, value_dph: float, need: int = 1,
-               task: str | None = None, clock: bool = False, cpu: bool = False, quiet: bool = False,
-               absent: dict | None = None) -> Option:
+               clock: bool = False, cpu: bool = False, quiet: bool = False, absent: dict | None = None) -> Option:
         """One executor's answer to a step of `timeout` seconds (its command's digest `step`) asking `need` of a box's
         GPU slots (`gpu_slots`) -- or one CPU slot, CPU work (`cpu`); every slot, a quiet host (`quiet`) -- at
         `value_dph` dollars an hour of waiting, its reads lacking `absent` of its inputs (the fork's survey): the
         filter, then the cost."""
-        return self._assess(scheduler, Step(timeout, step, value_dph, need, task, clock, cpu, quiet,
+        return self._assess(scheduler, Step(timeout, step, value_dph, need, clock, cpu, quiet,
                                             {scheduler: absent} if absent else {}))
 
     def _assess(self, scheduler: str, s: Step) -> Option:
@@ -909,11 +932,6 @@ class Placer:
                 #: a fresh box replaces it: its own start, then the step
                 out.replace, out.queue_wait = True, 0.0
                 out.start_wait, out.start_billed = wait, billed
-        task = s.task
-        if (not out.warm and not self._starting(kind)) and not task:
-            out.why = ("its box must start, and no ledger task owns the start: the command carries no FSLA_TASK "
-                       f"(the {TASK_HEADER} header) -- set it in the command's shell, `FSLA_TASK=T<n> bazel ...`")
-            return out
         if not out.warm and out.start_wait + out.queue_wait + out.expected > lifetime - margin:
             out.why = (f"a fresh box lives {lifetime:.0f} s (minutes {settings['minutes']}), short of its start "
                        f"{out.start_wait:.0f} s, its queue {out.queue_wait:.0f} s, this step's expected run "
@@ -1003,8 +1021,10 @@ class Placer:
         timeout = float(boxes.XML_SECS) if xml and not 0 < float(request.get("timeout_s") or 0) <= MAX_GIVEN_SECS \
             else step_timeout(request)
         return Step(timeout=timeout, digest=request.get("command_digest") or "", value=time_value(request),
-                    need=int(props.get(router.SLOTS) or 1), task=task_of(request),
+                    need=int(props.get(router.SLOTS) or 1),
                     command=(request.get("headers") or {}).get(COMMAND_HEADER) or "",
+                    pid=(request.get("headers") or {}).get(PID_HEADER) or "",
+                    idle_hold=_secs((request.get("headers") or {}).get(IDLE_HOLD_HEADER)),
                     program=str(request.get("program") or ""),
                     clock=props.get("gpu_clock_lock") == router.GRANTED or bool(props.get(router.CLOCK_MHZ)), cpu=cpu,
                     quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {},
@@ -1040,14 +1060,14 @@ class Placer:
             #: `minutes` (its watchdog's cap, `gpu.start`'s end), so a stop and a start would hand back the same short
             #: life and every step after would replace it again (live, T143 2026-11-29: four resumes of one box)
             replace = "destroy" if chosen.replace else None
-            self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.task),
+            self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.command, s.pid, s.idle_hold),
                                              self.folder / f"start-{kind}.log")
             self.ready[kind] = self.now() + chosen.start_wait
             from fsla_devtools.graph import boxes
 
-            self._log("start", {"command": s.command, "provider": kind, "task": s.task, "step": s.digest,
+            self._log("start", {"command": s.command, "provider": kind, "step": s.digest,
                                 "program": s.program, "needs": needs_of(s.properties),
-                                "box": boxes.box_name(s.task, "<time>")})
+                                "box": boxes.box_name(kind, "<time>", s.command)})
         operation = str(request.get("operation"))
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
         caps = self.entries[chosen.scheduler]["capacities"]
@@ -1066,7 +1086,9 @@ class Placer:
         self._log("place", {"operation": operation, "step": s.digest, "timeout_s": s.timeout, "time_value_dph": s.value,
                             "waited_us": getattr(self, "waited_us", 0),
                             "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"),
-                            "chosen": chosen.scheduler, "options": [dict(vars(o)) for o in options]})
+                            "needs": needs_of(s.properties), "command": s.command, "pid": s.pid,
+                            "idle_hold_s": s.idle_hold, "box": kind, "chosen": chosen.scheduler,
+                            "options": [dict(vars(o)) for o in options]})
         return {"scheduler": chosen.scheduler}
 
     def check(self, request: dict) -> dict:
@@ -1115,6 +1137,7 @@ class Placer:
             self.history.record(digest, max(0.0, self.now() - held.begin), str(request.get("scheduler")), cpu, cut)
         self._log("done", {**{k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
                                                             "duration_s", "retried", "error")},
+                           "box": entry["kind"] if entry is not None else None,
                            **({"cut_at_box_end": True, "cut_at": round(held.cut_at, 1), "timeout_s": held.timeout}
                               if cut else {})})
         if request.get("outcome") == "result" and request.get("exit_code") == REFUSED_EXIT:
@@ -1314,9 +1337,9 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 
 
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
-           "MAX_RETRIES", "Option", "Placer", "Prices", "QUIET", "SOCKET", "Step", "TASK_HEADER", "TIME_VALUE_HEADER",
-           "cold_medians", "command_flags", "needs_of", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
-           "step_timeout", "task_flags", "task_of", "time_value", "urgency_flags"]
+           "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "SOCKET", "Step",
+           "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of", "queue_wait", "reconcile",
+           "serve", "socket_path", "spawn", "step_timeout", "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":

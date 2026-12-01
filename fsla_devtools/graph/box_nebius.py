@@ -210,8 +210,8 @@ class Nebius:
                 f"for i in json.load(sys.stdin).get('items',[]) if i['metadata'].get('name')=='{box.name}-boot'))\"); "
                 f"do {cli} compute disk delete --id $d; done")
 
-    def start(self, image: str, minutes: int, owner: str | None = None) -> Box:
-        name = box_name(owner, time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
+    def start(self, image: str, minutes: int, command: str | None = None) -> Box:
+        name = box_name(self.kind, time.strftime("%Y%m%d-%H%M%S", time.gmtime()), command)
         public = Path(self.s["ssh_key"] + ".pub").read_text().strip()
         started = time.time()
         code, out, err = self.cli(
