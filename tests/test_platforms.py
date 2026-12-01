@@ -565,7 +565,6 @@ class Announced(unittest.TestCase):
     def test_a_box_started_for_the_command_is_printed_on_its_output_and_another_command_s_is_not(self):
         import io
         import json
-        import sys
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
