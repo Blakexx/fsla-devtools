@@ -71,12 +71,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from pathlib import Path
 
 from fsla_devtools import agent, config, pinned
@@ -275,7 +278,53 @@ def _pump(fd: int, out, keep: bytearray) -> None:
         del keep[:-SCAN_BYTES]
 
 
-def _wait(argv: list[str], err=None) -> int:
+def announcement(record: dict) -> str:
+    """The line a step's start of a box on demand is announced by (a "start" of the placer's log)."""
+    step = record.get("program") or record.get("step") or "a step"
+    return (f"gpu: starting a {record.get('provider')} box on demand for {step} (step {str(record.get('step'))[:12]}): "
+            f"it needs {', '.join(record.get('needs') or [])}; owned by {record.get('task')}, named "
+            f"{record.get('box')}\n")
+
+
+class Announcer(threading.Thread):
+    """Prints, on the command's own output, each box the router starts on demand for a step of this command: the
+    placer's log (`placements.jsonl`) read from where it was at the command's start, the "start" records naming
+    `command` (the id the front door sent in `placement.COMMAND_HEADER`)."""
+
+    def __init__(self, command: str, out, log: Path | None = None):
+        super().__init__(daemon=True)
+        self.command, self.out = command, out
+        self.log = log if log is not None else router.state_dir() / "placements.jsonl"
+        self.at = self.log.stat().st_size if self.log.exists() else 0
+        self.stop = threading.Event()
+
+    def poll(self) -> None:
+        try:
+            with open(self.log, "rb") as f:
+                f.seek(self.at)
+                data = f.read()
+        except OSError:
+            return
+        whole = data.rfind(b"\n") + 1
+        self.at += whole
+        for line in data[:whole].splitlines():
+            with contextlib.suppress(ValueError):
+                record = json.loads(line)
+                if record.get("op") == "start" and record.get("command") == self.command:
+                    self.out.write(announcement(record).encode())
+                    self.out.flush()
+
+    def run(self) -> None:
+        while not self.stop.wait(0.5):
+            self.poll()
+
+    def finish(self) -> None:
+        self.stop.set()
+        self.join(5)
+        self.poll()
+
+
+def _wait(argv: list[str], err=None, command: str | None = None) -> int:
     """Run Bazel's client to its end: an interrupt reaches it too (one process group), and it stops its server's work.
     Its stderr passes through as it is written (a terminal gets a pseudo-terminal, so Bazel's progress is what it was)
     and, where it ends in a refusal of a device test no platform serves, the hint after it
@@ -285,6 +334,9 @@ def _wait(argv: list[str], err=None) -> int:
 
     out = err if err is not None else sys.stderr.buffer
     keep = bytearray()
+    announcer = Announcer(command, out) if command else None
+    if announcer:
+        announcer.start()
     tty = err is None and sys.stderr.isatty()
     if tty:
         master, slave = os.openpty()
@@ -303,6 +355,8 @@ def _wait(argv: list[str], err=None) -> int:
             break
         except KeyboardInterrupt:
             continue
+    if announcer:
+        announcer.finish()
     if code:
         hint = platforms.unserved_hint(keep.decode(errors="replace"))
         if hint:
@@ -311,9 +365,10 @@ def _wait(argv: list[str], err=None) -> int:
     return code
 
 
-def building(head: list[str], command: str, rest: list[str]) -> int:
-    """A build or test command, to its end (`_wait`: a device test no platform serves is refused with the hint)."""
-    return _wait([*head, command, *rest])
+def building(head: list[str], command: str, rest: list[str], announce: str | None = None) -> int:
+    """A build or test command, to its end (`_wait`: a device test no platform serves is refused with the hint, and a
+    box the router starts on demand for one of its steps is announced, by the id `announce`)."""
+    return _wait([*head, command, *rest], command=announce)
 
 
 def heavy(argv: list[str]) -> int:
@@ -375,8 +430,11 @@ def main(argv: list[str], workspace: Path) -> int:
     #: of any action's key (fsla_devtools.graph.placement.urgency_flags)
     rest, urgency = placement.urgency_flags(rest)
     #: THE COMMAND'S TASK (`FSLA_TASK`), the owner of a box its GPU step starts on demand
-    rest = [*urgency, *(placement.task_flags() if command in BUILDS or command in TESTS or command == "run" else []),
-            *rest]
+    named = command in BUILDS or command in TESTS or command == "run"
+    #: THE COMMAND'S ID, with which the router's log names a box it starts for this command's step (`Announcer`)
+    announce = uuid.uuid4().hex[:12] if command in BUILDS or command in TESTS else None
+    rest = [*urgency, *(placement.task_flags() if named else []),
+            *(placement.command_flags(announce) if announce else []), *rest]
     if command == "coverage":
         raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's, and the graph has "
                          "no coverage target")
@@ -407,5 +465,5 @@ def main(argv: list[str], workspace: Path) -> int:
             *([f"--bazelrc={own}"] if own else [])]
     build_limit.hold(workspace, head, command)
     if command in BUILDS or command in TESTS:
-        return building(head, command, rest)
+        return building(head, command, rest, announce)
     os.execv(real, [*head, *([command] if command else []), *rest])
