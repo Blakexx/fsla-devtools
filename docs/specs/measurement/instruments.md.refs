@@ -3,8 +3,4 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json::mounts"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "596929e5572090c4", "target": "docs/specs/measurement/instruments.md#the-store-step"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "docs/specs/router/gpu-routing.md#device-actions"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/platforms.py"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "2b23ba400a133181", "target": "fsla_devtools/graph/platforms.py::results_mount"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/instrument.py"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/record.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/results/store_step.py"}

@@ -56,20 +56,19 @@ override is an environment variable that says why: `DISK_FLOOR_OVERRIDE="<why>" 
 machine's memory guard reads for its own floor). Every other command -- `clean`, `shutdown`, `query`, the worktree
 tool -- runs under the floor, so a full disk can still be freed.
 
-**The download trim.** Bazel's repository cache (`host.repository_cache`, by default `host.cold_cache`'s `repository`, else
-`host.build_cache`'s `bazel/repository`: the machine's one `--repository_cache`, the archives cold; the extracted
-`contents/` are its `contents/`, passed as `--repo_contents_cache` where the cache is not the default's) keeps every archive a repository rule downloads, by the sha256 the rule pins it to, and deletes
+**The download trim.** Bazel's repository cache (`host.repository_cache`: the `--repository_cache` the machine's rc passes;
+the extracted repositories are `host.repo_contents_cache`, `--repo_contents_cache`) keeps every archive a repository rule downloads, by the sha256 the rule pins it to, and deletes
 none. Every Bazel command through the front door deletes the downloads (`content_addressable/`) unused for
 `host.downloads_max_age_days` (30), at most once a day (a stamp's time is all it reads when none is due), under a lock
 a second trimmer does not wait for, and prints one line of what it deleted. A download is safe to delete: the next
 fetch that needs it downloads it again and checks it against the same pinned digest, so a deletion costs a download,
 never a different result. "Unused" is the entry's `file`'s modification time, which Bazel 9.3 updates on every cache
-hit. The repo contents cache beside it (`contents/`) is Bazel's own to collect, and nothing else of a cache is deleted.
+hit. The repo contents cache is Bazel's own to collect, and nothing else of a cache is deleted.
 Null `host.downloads_max_age_days` trims nothing.
 
 **Bazel's caches are bounded** (the machine's rc file, from the dev config): the shared disk cache at
-`host.disk_cache_max_gb` (8 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
-idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
+`host.disk_cache_gc_max_size` (8 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
+idled, and the extracted repositories at `host.repo_contents_cache_gc_max_age` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
 28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (180, `startup --max_idle_secs`; null leaves Bazel's three
 hours; a command's own `--max_idle_secs` wins, the merge queue's lanes' five minutes).
@@ -85,7 +84,7 @@ options, so a server running without them (or with other values) RESTARTS ONCE a
 restarts it likewise.
 
 <a id="the-contents-cap"></a>**The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
-(`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's
+(`host.repo_contents_cache`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's
 time is all it reads when none is due), under a lock a second trimmer does not wait for, and prints one line of what it
 deleted. An entry is `contents/<hash>/<uuid>` with its `<uuid>.recorded_inputs`, whose modification time (Bazel touches
 it on each use) is its last use. An entry a live server's output base links to is never deleted: the trim reads each
@@ -93,26 +92,24 @@ output base's `external/` symlinks (under `host.bazel_output_roots`) for each wh
 running process. A deleted entry is extracted again when a fetch needs it. Null `host.repo_contents_max_gb` trims
 nothing.
 
-<a id="the-cache-tiers"></a>**The cache tiers** (Blake, 2026-11-29 and 2026-12-02; `fsla_devtools.disk.tiers`). The machine's caches sit on
-two tiers. THE COLD TIER is the cache disk, `host.cold_cache` (null: none, every cache under `host.build_cache`), the
-mount point of E:\\wsl\\fsla-cache.vhdx at `/mnt/wsl/fslacache` under WSL: Bazel's download cache and its extracted repositories
-(`<cold_cache>/repository` and its `contents/`: ONE copy, where `host.repository_cache` is null) and the router's slowest local
-tier (NativeLink's store, `host.router.cache`'s last path entry). THE WARM TIER is the fast disk, small and bounded by
-`host.warm_cache_max_gb` (20 GiB): Bazel's disk cache (`host.disk_cache_max_gb`, 8, evicted by Bazel's own collection),
-the desk worker's store (`host.router.desk.work_gb`, 6, NativeLink's `max_bytes`, least recently used first) and the router's
-local tiers outside the cold disk (`size_gb`, 5 in the sample), whose bounds together stay under the limit. The desk
-worker also empties its work directory when it starts ([the worker](../router/worker.md#the-one-worker)): the action
-folders a crash left. No measurement set these numbers: they are the ruled design, finished.
+<a id="the-cache-tiers"></a>**Where the caches live** (Blake, 2026-12-02: "the whole point of our system is NOT to couple our code to the persons
+machine, thats why we work so hard for hermetic bazel, for isolation, containers, one time small setup"; "we make our own
+unified bazelrc only we read, then its fine to have the cache settings in our global config, since we develop multiple
+repos"). The code has no notion of a disk: no cold or warm disk, mount point, drive or virtual disk, and no check or
+refusal that a cache sits anywhere in particular. Each cache has a location and a bound in the machine's config
+(`host.json`), honoured as given, and the front door writes them into the machine's rc, the one file only our repositories
+read (never the person's own `~/.bazelrc`):
 
-A cold disk that is not attached (not a mount point: after a reboot, WSL has not mounted the vhdx) is REFUSED BY NAME: every
-`build`, `test` or `run` through the front door, and the front door's bundle build, stops before Bazel with the disk named
-and how to attach it, and a cold tier's directory is never made on the root filesystem in its place. The machine check
-(`bazel run //:check`, `router.checks`) has the rows: the disk mounted; Bazel's download cache, its repo contents cache and
-the router's slowest local tier under `host.cold_cache`, each failing with its path where it stands on the fast disk; a
-leftover `host.build_cache/bazel/repository/content_addressable` or `contents` named by its path; the warm parts' bounds
-added up against the limit (a part unbounded fails); and the warm tier's size on disk against the limit (a tenth over is a
-write in flight). No row exists where `host.cold_cache` is null.
+| Key | Default | Bazel flag |
+|---|---|---|
+| `host.disk_cache` | `~/.cache/fsla/build/bazel/disk` | `--disk_cache` |
+| `host.disk_cache_gc_max_size` (GiB; null: unbounded) | 8 | `--experimental_disk_cache_gc_max_size` |
+| `host.repository_cache` | `~/.cache/fsla/build/bazel/repository` | `--repository_cache` |
+| `host.repo_contents_cache` | `~/.cache/fsla/build/bazel/repository/contents` | `--repo_contents_cache` |
+| `host.repo_contents_cache_gc_max_age` (days; null: never) | 3 | `--repo_contents_cache_gc_max_age` |
 
-## Why
-
-No why is stated beyond the what.
+The router's local tiers are `host.router.cache` (fastest first: name, path, size_gb) and the desk worker's store is bounded
+by `host.router.desk.work_gb`, each evicting least recently used first. Where a machine keeps a cache on a slower disk, its
+config says so in these paths; nothing else knows. The desk worker empties its work directory when it starts ([the
+worker](../router/worker.md#the-one-worker)): the action folders a crash left. The machine check's one row per local router tier says only
+that its directory exists and is writable (the router never makes it).

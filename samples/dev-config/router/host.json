@@ -1,11 +1,10 @@
 {
   "remote": "router",
-  "cold_cache": "/mnt/wsl/fslacache",
   "router": {
     "port": 50051,
     "cache": [
       {"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 5},
-      {"name": "e", "path": "/mnt/wsl/fslacache/nativelink", "size_gb": 100},
+      {"name": "e", "path": "~/.cache/fsla/nativelink-large", "size_gb": 100},
       {"name": "buildbuddy", "buildbuddy": {"key_file": "~/.config/fsla/buildbuddy-router.key",
                                             "providers_key_file": "~/.config/fsla/buildbuddy-providers.key"}}
     ],

@@ -47,8 +47,6 @@ ROUTER_DEFAULT = {"cache": [{"name": "ssd", "path": "~/.cache/fsla/nativelink", 
 
 MACHINE: dict[str, dict[str, Key]] = {
     "host": {
-        "nvcc_threads": Key("int", 2, "the nvcc -t the front door hands an older commit a `bundle` builds by its own "
-                            "pins (FSLA_NVCC_THREADS); today's graph compiles with a unit's architecture count"),
         #: THE MACHINE'S DEVICES (fsla_devtools.graph.devices), chosen here and never detected: what every device test
         #: run here (this machine's platform's `gpu_devices`) and every instrument on the device (the `host_gpu`
         #: repository) is keyed on, held to the driver's by the machine check
@@ -102,38 +100,28 @@ MACHINE: dict[str, dict[str, Key]] = {
                     "lower their own CPU and IO priority; a measurement never does"),
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
-        "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: Bazel's disk and repository caches "
-                           "(`bazel/`), the bundles by content and the commits they are built from (`bundles/`), the "
+        "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: the machine rc and workspaces' rc "
+                           "files (`bazel/`; Bazel's own caches are placed by their own keys), the bundles by content and the commits they are built from (`bundles/`), the "
                            "fsla-devtools commits the repositories pin, each checked out once for its front door "
                            "(`devtools/`, bazel/bazel), the hermetic sandbox's shell layers by digest (`shell/`), the results "
                            "index (`results/`), the machine's execution "
                            "platforms' repository the front door writes (`platforms/`, fsla_devtools.graph.platforms); "
                            "wipeable"),
-        #: BAZEL'S CACHES ARE BOUNDED (Blake, 2026-11-28): the front door hands both to every command (the machine's rc)
-        "disk_cache_max_gb": Key("int?", 8, "the bound of Bazel's shared disk cache "
-                                 "(`build_cache`'s `bazel/disk`) in GiB, `--experimental_disk_cache_gc_max_size`: "
-                                 "Bazel collects it once a server has idled; part of the warm tier "
-                                 "(`warm_cache_max_gb`); null: unbounded"),
-        #: THE CACHE TIERS (Blake, 2026-11-29 and 2026-12-02): a small bounded warm tier on the fast disk and the large cold
-        #: tier on the cache disk (fsla_devtools.disk.tiers); the warm tier's parts are bounded one by one, and the machine
-        #: check fails where they add up past this or a cold cache stands on the fast disk
-        "cold_cache": Key("path?", None, "THE COLD TIER: the mount point of the machine's cache disk "
-                          "(E:\\wsl\\fsla-cache.vhdx at /mnt/wsl/fslacache): Bazel's download cache and its "
-                          "extracted repositories (`repository_cache`'s `contents/`) and the router's slowest local "
-                          "tier live there. A build "
-                          "through the front door is refused, naming the disk, while it is not mounted (never a silent "
-                          "fall-back to the fast disk). Null: no cold tier, every cache under `build_cache`"),
-        "warm_cache_max_gb": Key("int", 20, "THE WARM TIER'S LIMIT in GiB: Bazel's disk cache (`disk_cache_max_gb`), the desk "
-                                 "worker's store (`router.desk.work_gb`) and the router's local tiers on the fast disk "
-                                 "(`router.cache` entries outside `cold_cache`) together; with a `cold_cache`, the "
-                                 "machine check fails where their bounds add up past it or their size on disk does"),
-        #: THE DOWNLOAD ARCHIVES MAY LIVE ON A SLOWER DISK (Blake, 2026-11-29: fast C:, slow E:): they are cold, the
-        #: extracted repositories (`bazel/repository/contents`, capped by `repo_contents_max_gb`) are hot and stay under
-        #: `build_cache`
-        "repository_cache": Key("path?", None, "where Bazel's repository cache keeps the archives a repository rule "
-                                "downloads (`--repository_cache`, its `content_addressable/`); null: `cold_cache`'s "
-                                "`repository`, else `build_cache`'s `bazel/repository`. The extracted repositories "
-                                "(`contents/`) are its `contents/`, one copy of the downloads' cache"),
+        #: BAZEL'S CACHES (Blake, 2026-12-02: "we make our own unified bazelrc only we read, then its fine to have the
+        #: cache settings in our global config, since we develop multiple repos"; the code never couples to a machine): each
+        #: cache's location and bound, named for Bazel's own flag, written into the machine's rc (fsla_devtools.graph.
+        #: front_door) that only our repositories read; where a cache lives is this machine's choice, honoured as given
+        "disk_cache": Key("path", "~/.cache/fsla/build/bazel/disk", "where Bazel's shared disk cache lives (`--disk_cache`: "
+                          "action results and outputs), in the machine's rc"),
+        "disk_cache_gc_max_size": Key("int?", 8, "the bound of the disk cache in GiB "
+                                      "(`--experimental_disk_cache_gc_max_size`): Bazel collects it once a server has "
+                                      "idled; null: unbounded"),
+        "repository_cache": Key("path", "~/.cache/fsla/build/bazel/repository", "where Bazel's repository cache keeps the archives a "
+                                "repository rule downloads (`--repository_cache`, its `content_addressable/`); the "
+                                "front door's download trim (`downloads_max_age_days`) reads the same path"),
+        "repo_contents_cache": Key("path", "~/.cache/fsla/build/bazel/repository/contents", "where Bazel keeps the extracted repositories "
+                                   "(`--repo_contents_cache`); the front door's contents cap (`repo_contents_max_gb`) "
+                                   "reads the same path"),
         #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30; three minutes 2026-12-01): a checkout's server exits after three
         #: idle minutes (a command may name its own: the merge queue's lanes name five)
         "server_idle_secs": Key("int?", 180, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
@@ -152,10 +140,10 @@ MACHINE: dict[str, dict[str, Key]] = {
         "server_heap_min_free_percent": Key("int?", 10, "the share of a Bazel server's heap kept free after a collection "
                                             "before it grows, in percent (`-XX:MinHeapFreeRatio`, never above the "
                                             "maximum; the JVM's own is 40); null: the JVM's"),
-        "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
-                                          "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
-                                          "(each move of a module's pin extracts its toolkits again); null: never"),
-        "repo_contents_max_gb": Key("int?", 20, "the bound of the repository cache's `contents/` in GiB: the front door "
+        "repo_contents_cache_gc_max_age": Key("int?", 3, "an extracted repository in `repo_contents_cache` unused this "
+                                              "many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
+                                              "(each move of a module's pin extracts its toolkits again); null: never"),
+        "repo_contents_max_gb": Key("int?", 20, "the bound of `repo_contents_cache` in GiB: the front door "
                                     "deletes the least recently used extracted repositories no live Bazel server's "
                                     "output base links to until it is under, before a build; null: none"),
         #: TWO BUILD PATHS (Blake, 2026-11-29): the default, plain local Bazel, and the router, NativeLink on this machine
@@ -365,17 +353,13 @@ def machine(dotted: str) -> Any:
 
 
 def repository_cache() -> Path:
-    """Bazel's repository cache, the archives' directory (`host.repository_cache`, else `host.cold_cache`'s
-    `repository`, else `host.build_cache`'s `bazel/repository`)."""
-    own, cold = machine("host.repository_cache"), machine("host.cold_cache")
-    if own:
-        return Path(own)
-    return Path(cold) / "repository" if cold else Path(machine("host.build_cache")) / "bazel" / "repository"
+    """Bazel's repository cache, the archives' directory (`host.repository_cache`)."""
+    return Path(machine("host.repository_cache"))
 
 
 def repo_contents_cache() -> Path:
-    """Bazel's repo contents cache, the extracted repositories: the repository cache's `contents/`, one place."""
-    return repository_cache() / "contents"
+    """Bazel's repo contents cache, the extracted repositories (`host.repo_contents_cache`)."""
+    return Path(machine("host.repo_contents_cache"))
 
 
 def reload() -> None:

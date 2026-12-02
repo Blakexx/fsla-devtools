@@ -51,7 +51,7 @@ under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0
 
 **The desk worker's work directory is emptied when the worker starts** (T324; `worker_program.clear_work`, before NativeLink
 runs): a folder a killed or crashed action left is never collected otherwise, and piled up. Its store is bounded by
-`host.router.desk.work_gb` and evicts least recently used first ([the cache tiers](../machine/disk.md#the-cache-tiers)).
+`host.router.desk.work_gb` and evicts least recently used first ([where the caches live](../machine/disk.md#the-cache-tiers)).
 
 ## Why
 

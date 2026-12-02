@@ -76,23 +76,23 @@ class FrontDoor(unittest.TestCase):
     def test_a_workspace_that_does_not_gets_no_override(self):
         self.assertIsNone(front_door.workspace_rc(self._workspace('module(name = "w")\nbazel_dep(name = "other")\n')))
 
-    def test_the_machine_rc_names_the_machine_s_caches(self):
+    def test_the_machine_rc_names_the_machine_s_caches_where_the_config_places_them(self):
         text = front_door.machine_rc().read_text()
-        self.assertIn(f"--disk_cache={self.root / 'cache' / 'bazel' / 'disk'}", text)
-        self.assertIn(f"--repository_cache={self.root / 'cache' / 'bazel' / 'repository'}", text)
-        self.assertNotIn("--repo_contents_cache=", text)
-
-    def test_a_repository_cache_of_its_own_holds_the_archives_and_the_contents_with_them(self):
-        self._host(repository_cache=str(self.root / "slow"))
+        base = Path.home() / ".cache" / "fsla" / "build" / "bazel"
+        self.assertIn(f"--disk_cache={base / 'disk'}", text)
+        self.assertIn(f"--repository_cache={base / 'repository'}", text)
+        self.assertIn(f"--repo_contents_cache={base / 'repository' / 'contents'}", text)
+        self.assertIn("--experimental_disk_cache_gc_max_size=8G", text)
+        self.assertIn("--repo_contents_cache_gc_max_age=3d", text)
+        self.assertNotIn("FSLA_GRAPH_STORE", text)
+        self.assertNotIn("FSLA_NVCC_THREADS", text)
+        self._host(disk_cache=str(self.root / "d"), disk_cache_gc_max_size=None, repository_cache=str(self.root / "r"),
+                   repo_contents_cache=str(self.root / "c"), repo_contents_cache_gc_max_age=None)
         text = front_door.machine_rc().read_text()
-        self.assertIn(f"--repository_cache={self.root / 'slow'}", text)
-        self.assertIn(f"--repo_contents_cache={self.root / 'slow' / 'contents'}", text)
-
-    def test_a_cold_cache_holds_both_caches_of_the_downloads(self):
-        self._host(cold_cache=str(self.root / "cold"))
-        text = front_door.machine_rc().read_text()
-        self.assertIn(f"--repository_cache={self.root / 'cold' / 'repository'}", text)
-        self.assertIn(f"--repo_contents_cache={self.root / 'cold' / 'repository' / 'contents'}", text)
+        self.assertIn(f"--disk_cache={self.root / 'd'}", text)
+        self.assertIn(f"--repository_cache={self.root / 'r'}", text)
+        self.assertIn(f"--repo_contents_cache={self.root / 'c'}", text)
+        self.assertNotIn("gc_max", text)
 
     def test_the_machine_rc_hands_the_config_s_devices_to_the_repositories(self):
         text = front_door.machine_rc().read_text()

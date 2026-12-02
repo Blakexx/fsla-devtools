@@ -48,7 +48,7 @@ under `host.tools_dir` by
 
 | key | what it is |
 |---|---|
-| `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
+| `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router (a tier whose directory is missing or unwritable is refused); `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
 | `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (the default's) the desk runs steps on [its one worker](#the-desk-worker) -- `slots` (its CPU actions at once, by default half the cores), `work_gb` (its own disk, 10), `sandbox` (the features every action of the desk's runs under, by default `["filesystem", "network"]`: [the one worker](worker.md#the-one-worker)), `cpus` and `memory_gb` (its container's limit: by default every core, and its one part of the machine's memory budget, by default a third of the budget; [the build's limit](../../guides/build-limit.md#the-builds-limit): the desk's part and the builds' sum under the machine's memory), `gpu_cpus` and `gpu_memory_gb` (an older pin's, never read) -- and every card of `host.devices` is the worker's, [the desk's cards](#the-desk-s-cards) |
 | `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}` -- each provider's settings may name its `sandbox` features (`router.PROVIDER_SANDBOX`: Nebius `["filesystem", "network"]`, Modal `[]`) -- which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](placement.md#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
@@ -245,10 +245,9 @@ executor's key is its grpc scheduler's own (the fork's `header_files`, v1.9.0-fs
 `key_file` itself and sets the header on every Execute, WaitExecution and GetCapabilities it sends, a client's header of
 that name never forwarded -- so Bazel holds no key, and the machine rc names no credential helper.
 The machine check (fsla's `bazel run //:check`,
-`router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
+`router.checks`) names what is missing: an absent or unwritable tier, a key file absent or readable by others -- by its
 existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
-machine does not declare, the release, and the cache tiers' rows ([the cache tiers](../machine/disk.md#the-cache-tiers): the cache disk
-unmounted, a cold cache on the fast disk, the warm tier past its limit) -- a tier on the cache disk is never made while it is not mounted.
+machine does not declare, the release, and whether NativeLink runs.
 
 <a id="provider-resources"></a>**Provider resources** (Blake, 2026-12-02, 2026-12-02-p93-each-provider-manages-its-own-provider-side-reso;
 it supersedes "the router owns its provider apps"): each provider manages its own provider-side resources inside the
@@ -261,7 +260,7 @@ does not answer stops nothing and never fails the poll. The Nebius provider has 
 and its saved images, which it already prunes itself at a save (`prune_images`).
 
 **The samples** (`samples/dev-config/`): `local/host.json` is the default, the local-only router spelled out: one tier
-and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 5 GiB, warm) and the cache disk's (`e`, 100 GiB, cold: `host.cold_cache`) before
+and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 5 GiB) and a larger one (`e`, 100 GiB) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform
 (`host.gpu_platforms`), its key file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler; the
 desk an executor of 8 slots and the Nebius box running Bazel's host platform too (the CPU route placed among the desk,

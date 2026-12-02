@@ -3,7 +3,4 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "596929e5572090c4", "target": "docs/specs/measurement/instruments.md#the-store-step"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "d0e3a6b88d898ded", "target": "docs/specs/results/store.md#the-results-store"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "dd52d82e3473a717", "target": "docs/specs/router/gpu-routing.md#device-actions"}
-{"pinned_at": "50c0f4a7cc7b", "reviewed": true, "sha256": "13aaa351f2e9acf7", "target": "docs/specs/router/worker.md#the-one-worker"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "6db6c0e5b7d614c8", "target": "fsla_devtools/locks/clock.py::locked"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "c2beb9eeb3a62f37", "target": "fsla_devtools/timing/__init__.py::Timed"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/timing/session.py"}
+{"pinned_at": "7ac74d4aba1a", "reviewed": true, "sha256": "3544977ef2b11b53", "target": "docs/specs/router/worker.md#the-one-worker"}

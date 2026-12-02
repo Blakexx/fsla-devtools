@@ -1,3 +1,0 @@
-{"python": "3.11"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/build_limit.py"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "d09a065a75bc0c81", "target": "fsla_devtools/graph/build_limit.py::split"}

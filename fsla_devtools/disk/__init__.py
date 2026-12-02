@@ -10,8 +10,6 @@ front door (`fsla_devtools.graph.front_door`) with no Bazel started.
 - `contents`: the cap of the repository cache's extracted repositories (`host.repo_contents_max_gb`), least recently
   used first, never one a live server's output base links to.
 
-- `tiers`: the cold tier (the cache disk, `host.cold_cache`: refused by name while unmounted) and the warm tier's limit
-  (`host.warm_cache_max_gb`), and the machine check's rows for both.
 
 Standard library only: the front door runs under the machine's `python3` before any environment exists. Docs:
 docs/specs/machine/disk.md#the-machines-disk.
