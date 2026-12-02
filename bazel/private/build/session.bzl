@@ -59,6 +59,7 @@ def _session_program_impl(ctx):
         "mode": "session",
         "claim": ctx.attr.claim,
         "rounds": ctx.attr.rounds,
+        "first_round": ctx.attr.first_round,
         "reps": ctx.attr.reps,
         "warmup": ctx.attr.warmup,
         "processes_per_bundle": ctx.attr.processes_per_bundle,
@@ -76,6 +77,7 @@ _session_program = rule(
         "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
         "clock": attr.label(providers = [TimingEntryInfo], doc = "the clock reader that proves a locked clock"),
         "rounds": attr.int(default = 8),
+        "first_round": attr.int(doc = "a round action's index in its session (the first round it times)"),
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
         "processes_per_bundle": attr.int(default = 1, doc = "the processes of each bundle an entry's calls are spread over"),
@@ -88,12 +90,11 @@ _session_program = rule(
     },
 )
 
-def _device_session_impl(ctx):
-    measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
+def _run_session(ctx, measured):
+    """The session program on the device, writing `measured`: one device action."""
     own = device_backend(ctx)
-    session = ctx.attr.session[DefaultInfo].files_to_run
     ctx.actions.run(
-        executable = session,
+        executable = ctx.attr.session[DefaultInfo].files_to_run,
         arguments = ["--action", measured.path],
         inputs = own.inputs,
         outputs = [measured],
@@ -102,6 +103,10 @@ def _device_session_impl(ctx):
         mnemonic = "DeviceSession",
         progress_message = "Measuring %{label} on its platform",
     )
+
+def _device_session_impl(ctx):
+    measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
+    _run_session(ctx, measured)
     return [DefaultInfo(files = depset([store_action(ctx, [measured])]), runfiles = ctx.runfiles(files = [measured]))]
 
 _device_session = rule(
@@ -114,6 +119,51 @@ _device_session = rule(
     },
 )
 
+def _device_round_impl(ctx):
+    measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
+    _run_session(ctx, measured)
+    return [DefaultInfo(files = depset([measured]))]
+
+#: ONE ROUND OF A SESSION, a device action of its own (the session program on a manifest of one round): its output is
+#: the round's sample directory, cached on its own, so a box lost under one round reruns that round alone
+_device_round = rule(
+    implementation = _device_round_impl,
+    exec_groups = DEVICE_EXEC_GROUPS,
+    attrs = {
+        "session": attr.label(mandatory = True, executable = True, cfg = config.exec(DEVICE),
+                              doc = "the round's program (`_session_program` of one round)"),
+        "venv": VENV_ATTR,
+    },
+)
+
+def _session_rounds_impl(ctx):
+    measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
+    env = environment(ctx)
+    rounds = [d for r in ctx.attr.rounds for d in r[DefaultInfo].files.to_list()]
+    args = ctx.actions.args()
+    args.add_all(["-I", "-m", "fsla_devtools.timing.rounds", "--action", measured.path])
+    args.add_all(rounds, expand_directories = False)
+    ctx.actions.run(
+        executable = env.tool,
+        arguments = [args],
+        inputs = depset(rounds + [env.key]),
+        outputs = [measured],
+        mnemonic = "SessionRounds",
+        progress_message = "Assembling %{label}'s rounds",
+    )
+    return [DefaultInfo(files = depset([store_action(ctx, [measured])]), runfiles = ctx.runfiles(files = [measured]))]
+
+#: THE SESSION OF ITS ROUNDS: their sample directories assembled into the session's one sample (`fsla_devtools.timing
+#: .rounds`), which the store step stores at the session's label, once
+_session_rounds = rule(
+    implementation = _session_rounds_impl,
+    exec_groups = STORE_EXEC_GROUPS,
+    attrs = STORE_ATTRS | {
+        "rounds": attr.label_list(mandatory = True, doc = "the round actions (`_device_round`), in round order"),
+        "venv": VENV_ATTR,
+    },
+)
+
 def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", processes_per_bundle = 1,
                    memory = False, calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None,
                    **kwargs):
@@ -122,34 +172,35 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
     at the card's default or `clock_mhz`), its worker holding what the needs name, and stores the sample at the
     session's own label through the store step (store.bzl), once; `timeout_s` its stated timeout (`device.bzl`'s
-    `TIMEOUT`).
+    `TIMEOUT`), each action's own.
 
     A session (`entries`, `clock` the reader that proves a locked clock, `rounds`, `reps`, `warmup`, `claim`: `locked`
     runs only on a locked clock, `processes_per_bundle` the processes of each bundle an entry's calls are spread over and
     pooled, its record holding each entry's pooled time and its spread across them -- the bench's 2 and more, its
-    verdict refusing a difference under the spread); or a MEMORY PASS (`memory`: each member alone, the caching
-    allocator's peak over `calls` and what it holds outside it). `workspace` the repository's module name
-    (`native.module_name()` by default): the first part of the stored label, `@<workspace>//<package>:<name>`. A machine
-    that serves no platform for the needs, or mounts no store, refuses it by name; it is `manual`, so only a build naming
-    it measures."""
-    _session_program(
-        name = name + ".program",
-        entries = entries,
-        clock = clock,
-        claim = claim,
-        processes_per_bundle = processes_per_bundle,
-        memory = memory,
-        calls = calls,
-        rounds = rounds,
-        reps = reps,
-        warmup = warmup,
-        stored_as = name,
-        workspace = workspace or native.module_name(),
-        venv = venv,
-        tags = ["manual"],
-    )
+    verdict refusing a difference under the spread). EACH ROUND IS AN ACTION OF ITS OWN (`<name>.round<i>`, a session of
+    `rounds` above one; a spot box lost under a round reruns that round alone, Blake, 2026-12-02): the round times every
+    entry once interleaved in one set of processes on one box, its sample directory cached on its own, and the
+    session's target assembles the rounds (`fsla_devtools.timing.rounds`: what a record then means is that module's) and
+    stores the result. Or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what
+    it holds outside it), one action. `workspace` the repository's module name (`native.module_name()` by default): the
+    first part of the stored label, `@<workspace>//<package>:<name>`. A machine that serves no platform for the needs,
+    or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures."""
     routing = device_routing(name, needs, timeout_s, clock_mhz)
     stored = store_routing(kwargs)
-    _device_session(name = name, session = ":%s.program" % name, venv = venv, **(routing | stored | {
-        "target_compatible_with": routing["target_compatible_with"] + stored["target_compatible_with"],
-    }))
+    compatible = routing["target_compatible_with"] + stored["target_compatible_with"]
+    program = dict(clock = clock, claim = claim, processes_per_bundle = processes_per_bundle, memory = memory,
+                   calls = calls, reps = reps, warmup = warmup, stored_as = name,
+                   workspace = workspace or native.module_name(), venv = venv, tags = ["manual"])
+    if memory or rounds < 2:
+        _session_program(name = name + ".program", entries = entries, rounds = rounds, **program)
+        _device_session(name = name, session = ":%s.program" % name, venv = venv, **(routing | stored | {
+            "target_compatible_with": compatible,
+        }))
+        return
+    parts = []
+    for i in range(rounds):
+        part = "%s.round%d" % (name, i)
+        _session_program(name = part + ".program", entries = entries, rounds = 1, first_round = i, **program)
+        _device_round(name = part, session = ":%s.program" % part, venv = venv, tags = ["manual"], **routing)
+        parts.append(":" + part)
+    _session_rounds(name = name, rounds = parts, venv = venv, **stored)
