@@ -1,2 +1,4 @@
 {"python": "3.11"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/cells/carry.json"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "155f72ada283d7eb", "target": "fsla_devtools/cells/form.py::Cell"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/cells/regimes.py"}
