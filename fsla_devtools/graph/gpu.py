@@ -1184,8 +1184,32 @@ def worst_minutes(provider: object, settings: dict, book: boxes.Book, minutes: i
     return min(minutes + margin, (wait + for_secs + hold + boxes.IDLE_MARGIN_SECS) / 60.0)
 
 
+#: A PREEMPTION IS RETRIED AT ONCE (T373, Blake 2026-12-02: spot boxes stay, made resumable): a start whose box the provider
+#: reclaimed (`boxes.Preempted`) resumes it again, or, where the resume is refused for capacity, starts a new box; this
+#: many times, no hold between
+PREEMPT_RETRIES = 3
+
+
 def start(minutes: int | None, kind: str | None = None, for_secs: int | None = None, command: str | None = None,
           pid: int | None = None, idle_hold: int | None = None) -> int:
+    """`_start_once`, a spot preemption under it retried at once (`PREEMPT_RETRIES`); one that outlasts the retries exits
+    `boxes.PREEMPTED_EXIT`, which the placer holds no provider unhealthy for (a preemption is no fault)."""
+    fresh = False
+    for attempt in range(PREEMPT_RETRIES + 1):
+        try:
+            return _start_once(minutes, kind, for_secs, command, pid, idle_hold, new_box=fresh)
+        except boxes.Preempted as gone:
+            print(f"gpu: preempted (attempt {attempt + 1} of {PREEMPT_RETRIES + 1}): {gone}", file=sys.stderr)
+            if attempt == PREEMPT_RETRIES:
+                raise
+            fresh = gone.capacity
+            print("gpu: " + ("a new box (the resume was refused for capacity)" if fresh else "resuming it at once"),
+                  file=sys.stderr)
+    return 1
+
+
+def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | None = None, command: str | None = None,
+                pid: int | None = None, idle_hold: int | None = None, new_box: bool = False) -> int:
     from fsla_devtools.locks import host
 
     asked = time.time()
@@ -1199,6 +1223,13 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
     worst = worst_minutes(provider, settings, book, minutes, for_secs)
     with host.file_lock(LOCK, label="gpu start"):
         state = read_state(kind)
+        #: a stopped box its provider refused to resume for capacity: its record dropped, a new box below, the old one
+        #: ended once the new one runs
+        orphan = None
+        if new_box and state and state.get("state") == "stopped":
+            orphan = boxes.Box.from_json(state["box"])
+            write_state(None, kind)
+            state = None
         older = legacy_record(kind) if state is None else None
         if older:
             raise SystemExit(f"gpu: a {kind} box is recorded at {older}, where an older fsla-devtools kept "
@@ -1263,7 +1294,17 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             warmed = warm(kind, provider, settings, book, command=command) if hasattr(provider, "warm") else None
             #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
             provider.direct = entry.get("buildbuddy")
-            box = provider.start(settings.get("image"), minutes, command=command)
+            try:
+                box = provider.start(settings.get("image"), minutes, command=command)
+            except boxes.Preempted as gone:
+                if gone.box is not None:
+                    #: reclaimed while it booted: its record kept as stopped, so the retry resumes it
+                    write_state({"kind": kind, "box": gone.box.to_json(), "state": "stopped", "platforms": names,
+                                 "tunnel": None, "minutes": minutes, "cold": None, "command": command}, kind)
+                raise
+            if orphan is not None:
+                with contextlib.suppress(BaseException):
+                    provider.destroy(orphan)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
                      "minutes": minutes, "cold": None, "command": command,
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
@@ -1283,9 +1324,9 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
                     box.running_since = None
                 state["state"], state["box"] = "stopped", box.to_json()
                 write_state(state, kind)
-                raise SystemExit(f"gpu: the {kind} box {box.id} was stopped under the start (preempted: {kind} says "
-                                 "STOPPED by two reads, no stop of ours): its disk is kept, its state set to stopped, and "
-                                 "the next start resumes it")
+                raise boxes.Preempted(f"gpu: the {kind} box {box.id} was stopped under the start (preempted: {kind} says "
+                                      "STOPPED by two reads, no stop of ours): its disk is kept, its state set to stopped, "
+                                      "and the next start resumes it", box)
             raise SystemExit(f"gpu: the box {box.id} took no ssh key: `bazel --gpu --provider {kind} destroy` ends it")
         _mark(state, "reached")
         #: THE BOX'S OWN BACKSTOP: a guest power-off at the cap (a stopped box, never restarted); and THE BOX'S END, the
@@ -1617,7 +1658,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     if a.action == "start":
-        return start(a.minutes, a.provider, a.for_secs, a.command, a.pid, a.idle_hold)
+        try:
+            return start(a.minutes, a.provider, a.for_secs, a.command, a.pid, a.idle_hold)
+        except boxes.Preempted as gone:
+            print(f"gpu: {gone}", file=sys.stderr)
+            return boxes.PREEMPTED_EXIT
     if a.action == "boxes":
         return boxlog.report(a.json)
     if a.action in ("price", "reconcile"):

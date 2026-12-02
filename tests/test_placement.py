@@ -365,6 +365,17 @@ class Filter(_Placement):
         self.assertIn("its start failed", retry["why"])
         self.assertIn("unhealthy", self.placer.assess("MODAL_0", 30, "s", 30.0).why)
 
+    def test_a_preempted_start_holds_its_provider_healthy_and_its_step_retries(self):
+        """T373: a start that ended preempted (`boxes.PREEMPTED_EXIT`, past its retries) is no fault: the step's retry is
+        told, the provider is not held unhealthy"""
+        self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
+        self.procs["modal"].returncode = boxes.PREEMPTED_EXIT
+        (self.root / "router" / "start-modal.log").write_text("gpu: preempted\n")
+        fault = self.placer.handle({"op": "check", "operation": "op-1", "scheduler": "MODAL_0"}).get("fault", "")
+        self.assertIn("exit 75", fault)
+        self.assertTrue(self.placer.assess("MODAL_0", 30, "s", 30.0).ok)
+        self.assertNotIn("modal", self.placer.faults)
+
     def test_a_box_warm_after_its_failed_start_is_healthy_again(self):
         #: an on-demand start stops at an image this recipe has not prepared (exit 3): the provider is faulted
         self.assertEqual(self.place(), {"scheduler": "MODAL_0"})

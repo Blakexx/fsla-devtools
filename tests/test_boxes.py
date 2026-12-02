@@ -1261,6 +1261,51 @@ class Lifecycle(_Box):
             gpu.start(30)
         self.assertIn("took no ssh key", str(refused.exception))
 
+    def test_a_preemption_under_a_resume_is_resumed_again_at_once(self):
+        """T373: a preemption is no fault: the start retries its resume at once and succeeds"""
+        state = {"kind": "nebius", "state": "stopped", "tunnel": None,
+                 "box": boxes.Box(kind="nebius", id="vm-1", name="n", created=time.time() - 600).to_json()}
+        gpu.write_state(state)
+        real, tries = self.fake.resume, []
+
+        def resume(box):
+            tries.append(box.id)
+            if len(tries) == 1:
+                raise boxes.Preempted("box vm-1 did not start: STOPPED (preempted)", box)
+            return real(box)
+
+        with mock.patch.object(self.fake, "resume", resume), redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(gpu.start(30), 0)
+        self.assertEqual(tries, ["vm-1", "vm-1"])
+        self.assertIn("resuming it at once", said.getvalue())
+        self.assertEqual(gpu.read_state()["state"], "running")
+
+    def test_a_resume_refused_for_capacity_starts_a_new_box_and_ends_the_old(self):
+        state = {"kind": "nebius", "state": "stopped", "tunnel": None,
+                 "box": boxes.Box(kind="nebius", id="old-1", name="n", created=time.time() - 600).to_json()}
+        gpu.write_state(state)
+
+        def resume(box):
+            raise boxes.Preempted("not resumed: capacity", box, capacity=True)
+
+        with mock.patch.object(self.fake, "resume", resume), redirect_stderr(io.StringIO()):
+            self.assertEqual(gpu.start(30), 0)
+        self.assertIn(("start", "fsla-box", 30), self.fake.calls)
+        self.assertIn(("destroy", "old-1"), self.fake.calls)
+        self.assertEqual(gpu.read_state()["box"]["id"], "vm-1")
+
+    def test_a_preemption_past_its_retries_exits_the_preempted_status_not_a_fault(self):
+        state = {"kind": "nebius", "state": "stopped", "tunnel": None,
+                 "box": boxes.Box(kind="nebius", id="vm-1", name="n", created=time.time() - 600).to_json()}
+        gpu.write_state(state)
+
+        def resume(box):
+            raise boxes.Preempted("preempted again", box)
+
+        with mock.patch.object(self.fake, "resume", resume), redirect_stderr(io.StringIO()):
+            self.assertEqual(gpu.main(["start", "--minutes", "30"]), boxes.PREEMPTED_EXIT)
+        self.assertEqual(gpu.read_state()["state"], "stopped")
+
     def test_a_start_on_demand_is_bounded_by_its_step_and_hold_never_its_whole_cap(self):
         book = boxes.Book(self.book)
         #: by hand: the cap and its margin; for one step: the cold start (320 s declared), the step, the hold (320 s)
@@ -1590,6 +1635,7 @@ class NebiusCli(_Box):
             self.nebius.resume(box)
         said = str(raised.exception)
         self.assertIn("did not start: STOPPED", said)
+        self.assertIsInstance(raised.exception, boxes.Preempted)
         self.assertIn("Nebius preempted it during the start, exit 62", said)
         self.assertIn("a later start resumes it", said)
         state["start_exit"] = 1
@@ -1600,6 +1646,13 @@ class NebiusCli(_Box):
         state.pop("start_exit")
         self.state(state)
         self.assertEqual(self.nebius.resume(box).address, "198.51.100.4")
+
+    def test_a_resume_refused_for_capacity_is_told_from_a_preemption_and_a_fault(self):
+        refused = box_nebius.Nebius.refused_for_capacity
+        self.assertTrue(refused(1, "", "ResourceExhausted: no capacity for the preset"))
+        self.assertFalse(refused(62, "", "operation was aborted due to vm preemption: capacity"))
+        self.assertFalse(refused(1, "", "permission denied"))
+        self.assertFalse(refused(0, "", "capacity"))
 
     def test_a_saved_image_is_labelled_by_its_recipe_and_its_family_keeps_the_last_two(self):
         #: amendment 8: the box image is a cached build output, labelled by the recipe's digest, its last two kept

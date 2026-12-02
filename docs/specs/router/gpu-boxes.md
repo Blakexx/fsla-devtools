@@ -303,6 +303,17 @@ private router (a dev config and build cache of its own) and the machine's never
 refuses the other's starts; a box recorded where an older devtools kept the state (`host.build_cache`'s `gpu/`,
 `gpu.legacy_path`) refuses a start of its kind until that box is ended and its file removed.
 
+### <a id="preemption"></a>Preemption
+
+A SPOT PREEMPTION IS NORMAL, NOT A FAULT (Blake, 2026-12-02: "Spot boxes stay, made resumable"; T373). A preemption is told from a
+fault by the provider's own record: the box ran (STARTING or RUNNING read) and reads STOPPED by two reads with no stop of ours, or the
+provider's CLI says it preempted the start (Nebius's `instance was preempted`, exit 62). Any other STOPPED, an ERROR, or a refusal that
+is no capacity is a fault. A start that meets a preemption (`boxes.Preempted`) keeps the box's state `stopped` (its disk kept, no
+destroy), holds no hold, and retries at once, up to `gpu.PREEMPT_RETRIES` times: it resumes the box, or, where the resume is refused for
+capacity, starts a new box and ends the old one. A start still preempted past its retries exits `boxes.PREEMPTED_EXIT` (75), and the
+placer records no fault for it (the provider stays healthy; the step's retry places a start again); the `FAULT_SECS` hold (600 s) stays
+for real faults. No preemption rate is priced into the router's cost.
+
 ## Why
 
 Blake (2026-12-01): "Why do we have to manually kill the box, why can't we like tell the router the box timeout or
