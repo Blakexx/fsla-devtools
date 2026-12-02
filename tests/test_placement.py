@@ -758,6 +758,117 @@ class Reconciliation(unittest.TestCase):
             self.assertEqual(provider.billed.call_count, 2)
 
 
+class Holds(_Placement):
+    """T320: a placed step's worst case holds its provider's budget (2026-12-02: session 6 was refused on every GPU step
+    with $35 held by 34 steps whose Bazel clients were long gone). Each way a step can end releases it."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure()
+        self.warm("nebius")
+        self.gone: set[int] = set()
+        self.placer.alive = lambda pid: pid not in self.gone
+
+    def hold(self, operation: str, pid: int = 4242, timeout: float = 1800.0) -> dict:
+        return self.place(timeout=timeout, operation=operation, slots="1", headers={placement.PID_HEADER: str(pid)})
+
+    def holding(self) -> float:
+        return sum(r.worst for r in self.placer.reserved.values())
+
+    def released(self) -> list[dict]:
+        lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
+        return [r for r in map(json.loads, lines) if r["op"] == "done" and r.get("outcome") == "released"]
+
+    def test_a_step_that_ended_releases_its_hold(self):
+        self.assertEqual(self.hold("a"), {"scheduler": "NEBIUS_1"})
+        self.assertGreater(self.holding(), 0)
+        self.placer.handle({"op": "done", "operation": "a", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "duration_s": 3.0})
+        self.assertEqual(self.holding(), 0)
+
+    def test_a_step_bazel_cancelled_releases_its_hold(self):
+        """The Execute stream closed: the fork tells the placer `cancelled`, or `fault` for an attempt that failed."""
+        for outcome in ("cancelled", "fault", "timeout"):
+            self.hold(f"op-{outcome}")
+            self.placer.handle({"op": "done", "operation": f"op-{outcome}", "scheduler": "NEBIUS_1",
+                                "outcome": outcome, "error": "stream closed"})
+        self.assertEqual(self.holding(), 0)
+        self.assertEqual(self.placer.reserved, {})
+
+    def test_a_hold_whose_client_is_gone_is_released_though_nothing_told_the_placer(self):
+        """The fork's report was lost (its connect refused, EAGAIN): the Bazel client's process is gone."""
+        self.hold("dead-1", pid=111)
+        self.hold("dead-2", pid=111)
+        self.hold("live", pid=222)
+        self.gone.add(111)
+        #: looked at again after CLIENT_LOOK_SECS, never on every place
+        self.now += 1
+        self.placer._expire()
+        self.assertEqual(sorted(self.placer.reserved), ["dead-1", "dead-2", "live"])
+        self.now += placement.CLIENT_LOOK_SECS
+        self.placer._expire()
+        self.assertEqual(sorted(self.placer.reserved), ["live"])
+        why = self.released()
+        self.assertEqual({r["operation"] for r in why}, {"dead-1", "dead-2"})
+        self.assertEqual({r["released"] for r in why}, {"client_gone"})
+
+    def test_a_refused_step_is_let_in_once_a_dead_clients_holds_are_released(self):
+        self.fakes["nebius"].cost = lambda running, minutes: 40.0
+        self.assertEqual(self.hold("a", pid=111), {"scheduler": "NEBIUS_1"})
+        self.assertEqual(self.hold("b", pid=111), {"scheduler": "NEBIUS_1"})
+        refused = self.hold("c", pid=222)
+        self.assertIn("refused", refused)
+        self.assertIn("placed steps hold $80.00", refused["refused"])
+        self.gone.add(111)
+        self.now += placement.CLIENT_LOOK_SECS + 1
+        self.assertEqual(self.hold("c", pid=222), {"scheduler": "NEBIUS_1"})
+
+    def test_a_hold_past_its_steps_timeout_is_released(self):
+        self.hold("slow", timeout=100.0)
+        self.now += 100 + placement.RESERVE_GRACE_SECS - 1
+        self.placer._expire(force=True)
+        self.assertIn("slow", self.placer.reserved)
+        self.now += 2
+        self.assertEqual(self.placer._expire(force=True), ["slow"])
+        self.assertEqual(self.released()[-1]["released"], "expired")
+
+    def test_a_restart_carries_no_hold_over_only_the_live_steps_hold(self):
+        """The placer is rebuilt empty: the holds are the steps placed since, never the ones the old placer held."""
+        for n in range(3):
+            self.hold(f"old-{n}")
+        self.assertEqual(len(self.placer.reserved), 3)
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            fresh = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now, starter=self.start)
+        fresh._box = lambda kind: self.states.get(kind, (None, False))
+        self.assertEqual(fresh.reserved, {})
+        self.assertEqual(fresh.reap({})["in_flight"], 0)
+        fresh.handle({"op": "place", "operation": "live", "candidates": ["NEBIUS_1"], "timeout_s": 30.0,
+                      "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}, "command_digest": "s", "attempt": 0})
+        #: the old placer's step ending is told to the new one: nothing held for it, nothing broken
+        fresh.handle({"op": "done", "operation": "old-0", "scheduler": "NEBIUS_1", "outcome": "result"})
+        self.assertEqual(sorted(fresh.reserved), ["live"])
+
+    def test_the_reconcile_op_lets_go_the_stale_holds_and_counts_what_remains(self):
+        self.hold("dead", pid=111)
+        self.hold("live", pid=222)
+        self.gone.add(111)
+        answer = self.placer.handle({"op": "reap"})
+        self.assertEqual((answer["released"], answer["in_flight"], answer["operations"]), (1, 1, ["dead"]))
+        self.assertEqual(list(answer["holding"]), ["NEBIUS_1"])
+        self.assertEqual(self.placer.handle({"op": "reap"})["released"], 0)
+
+    def test_the_drain_counts_only_steps_whose_client_lives(self):
+        self.hold("dead", pid=111)
+        self.hold("live", pid=222)
+        self.gone.add(111)
+        self.assertEqual(self.placer.handle({"op": "drain", "on": True})["operations"], ["live"])
+
+    def test_the_socket_takes_a_burst_of_connections(self):
+        """The stream server's backlog of 5 refused the fork's connection at once under a burst (EAGAIN), losing its
+        report of a cancelled step."""
+        self.assertGreaterEqual(placement._Server.request_queue_size, 1024)
+
+
 class Socket(_Placement):
     def test_the_router_s_requests_are_answered_on_the_socket_one_line_each_way(self):
         path = self.root / "router" / placement.SOCKET

@@ -145,6 +145,13 @@ PRICE_SECS = 86400
 CREDITS_SECS = 600
 #: a placement the router never reported the end of is let go this long after its worst case would have ended
 RESERVE_GRACE_SECS = 600
+#: T320: a hold whose Bazel client (the front door's process, `PID_HEADER`) is gone is let go -- the fork's report of a
+#: cancelled step can be lost (its connection to the placer refused, EAGAIN, when a burst filled the socket's backlog:
+#: 482 reports lost on 2026-12-02, 28 holds never ended) -- the processes looked at again at most this often, seconds
+CLIENT_LOOK_SECS = 5.0
+#: the placer's socket accepts this many waiting connections (the stream server's own is 5, which a burst of placements
+#: overflows: the fork's connect then fails at once and its `done` is lost)
+BACKLOG = 1024
 #: the placer's socket in the router's state directory (fsla_devtools.graph.router.state_dir)
 SOCKET = "placer.sock"
 #: THE DRAIN (T315): the most a needed router restart waits for the steps placed and not ended to end, seconds; and the
@@ -245,6 +252,27 @@ class Reserved:
     properties: dict = field(default_factory=dict)
     #: its program, its run's class among its executor's CPU steps (`program_class`)
     program: str = ""
+    #: its Bazel client's front door process (`PID_HEADER`), 0 where none was named: the hold goes with it
+    pid: int = 0
+
+
+def _pid(text: object) -> int:
+    """A client's process id from its header, 0 where it names none."""
+    try:
+        return max(0, int(str(text)))
+    except ValueError:
+        return 0
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process exists (a process of another user too)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def step_timeout(request: dict) -> float:
@@ -633,8 +661,11 @@ class Placer:
     the starts it made, the faults it saw and each executor's last step's end."""
 
     def __init__(self, routing: dict, folder: Path, now: Callable[[], float] = time.time,
-                 starter: Callable[[str, list[str], Path], Any] | None = None, watch: Path | None = None):
+                 starter: Callable[[str, list[str], Path], Any] | None = None, watch: Path | None = None,
+                 alive: Callable[[int], bool] = pid_alive):
         self.folder = folder
+        self.alive = alive
+        self.client_looked = 0.0
         self.now = now
         self.starter = starter or self._spawn
         self.routing = routing
@@ -1140,7 +1171,8 @@ class Placer:
 
     def handle(self, request: dict) -> dict:
         op = request.get("op")
-        handler = {"place": self.place, "check": self.check, "done": self.done, "drain": self.drain}.get(op)
+        handler = {"place": self.place, "check": self.check, "done": self.done, "drain": self.drain,
+                   "reap": self.reap}.get(op)
         if handler is None:
             return {"refused": f"the placer has no op {op!r}"}
         if op == "place" and not int(request.get("attempt") or 0):
@@ -1169,16 +1201,45 @@ class Placer:
             if self.admitting.is_set():
                 self.drain_until = time.time() + DRAIN_SECS + DRAIN_SLACK_SECS
             self.admitting.clear()
-            self._expire()
+            self._expire(force=True)
             return {"in_flight": len(self.reserved), "operations": sorted(self.reserved)[:20]}
         self.admitting.set()
         return {"in_flight": len(self.reserved)}
 
-    def _expire(self) -> None:
+    def _expire(self, force: bool = False) -> list[str]:
+        """EVERY HOLD'S END THE PLACER ITSELF SEES (T320): a hold past its worst case's end (its timeout, or its box's end,
+        and the grace), and a hold whose Bazel client process is gone (`CLIENT_LOOK_SECS`; `force`: now) -- the fork's
+        report of a cancelled step can be lost, and a hold nothing ends keeps its worst case against the book. Each is
+        logged as its `done` (`expired`, `client_gone`); the operations let go."""
         now = self.now()
+        looked = force or now - self.client_looked >= CLIENT_LOOK_SECS or now < self.client_looked
+        if looked:
+            self.client_looked = now
+        gone: dict[int, bool] = {}
+        let_go = []
         for operation, held in list(self.reserved.items()):
+            why = None
             if now > held.until:
-                del self.reserved[operation]
+                why = "expired"
+            elif looked and held.pid and gone.setdefault(held.pid, not self.alive(held.pid)):
+                why = "client_gone"
+            if why is None:
+                continue
+            del self.reserved[operation]
+            let_go.append(operation)
+            self._log("done", {"operation": operation, "scheduler": held.scheduler, "attempt": held.attempt,
+                               "outcome": "released", "box": held.kind, "released": why,
+                               "worst_usd": round(held.worst, 4), "pid": held.pid})
+        return let_go
+
+    def reap(self, request: dict) -> dict:
+        """`{"op": "reap"}`, the one-shot reconcile of the holds: those past their end or whose client is gone let go now;
+        the answer counts what is left and what it holds of each provider's budget."""
+        let_go = self._expire(force=True)
+        holding: dict[str, float] = {}
+        for held in self.reserved.values():
+            holding[held.scheduler] = round(holding.get(held.scheduler, 0.0) + held.worst, 2)
+        return {"released": len(let_go), "operations": let_go[:50], "in_flight": len(self.reserved), "holding": holding}
 
     def step(self, request: dict) -> Step:
         """The step a place request asks about (`Step`): CPU work where it carries no GPU architecture or is a test's
@@ -1256,7 +1317,7 @@ class Placer:
                                             last + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
                                             timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
-                                            program=s.program,
+                                            program=s.program, pid=_pid(s.pid),
                                             memory=self.memory_units(self.entries[chosen.scheduler], s),
                                             card=chosen.card, quiet=s.quiet)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
@@ -1457,6 +1518,7 @@ class _Handler(socketserver.StreamRequestHandler):
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = BACKLOG
 
 
 def socket_path(folder: Path) -> Path:
@@ -1537,8 +1599,8 @@ __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_ST
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
            "SOCKET", "Step", "DRAIN_SECS", "ask",
            "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
-           "overdue_ends", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout",
-           "time_value", "urgency_flags"]
+           "overdue_ends", "pid_alive", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
+           "step_timeout", "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":
