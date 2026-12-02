@@ -1034,15 +1034,32 @@ class Burst(_Placement):
         self.assertTrue(slow.is_alive())
 
     def test_a_history_write_holds_no_place(self):
+        """The property, not a runner's milliseconds: a place is answered while the write is held mid-serialize."""
         self.warm("nebius")
         self.placer.history.data = {f"old-{n}": [{"secs": 3.0, "scheduler": "NEBIUS_1", "at": 1}] * 5 for n in range(8000)}
         self.placer.history.dirty = True
+        inside, gate = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+        real = placement.json
+
+        class Held:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def dumps(self, *args, **kwargs):
+                if threading.current_thread() is write:
+                    inside.set()
+                    gate.wait(30)
+                return real.dumps(*args, **kwargs)
+
         write = threading.Thread(target=self.placer.history.flush)
-        write.start()
-        began = time.perf_counter()
-        self.place(operation="during")
-        self.assertLess(time.perf_counter() - began, 0.05)
-        write.join()
+        with mock.patch.object(placement, "json", Held()):
+            write.start()
+            self.assertTrue(inside.wait(10))
+            self.assertIn("scheduler", self.place(operation="during"))
+            self.assertTrue(write.is_alive())
+            gate.set()
+            write.join()
 
     def test_a_client_gone_before_its_answer_is_said_once_and_leaves_no_traceback(self):
         folder = self.serve()
