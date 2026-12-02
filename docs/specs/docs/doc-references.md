@@ -14,7 +14,7 @@ read against, so a change to the cited code shows as the docs it makes stale. A 
 a link: `fsla_devtools/mirror.py`'s `scan`, a dotted name whose first component is one of the repository's package
 roots (`fsla_devtools.docrefs.verdict`), a path (`fsla_devtools/tripwire.py`), a path into the pinned data (the path
 prefixed "data:"), or a markdown link ([the gate](../../guides/gate.md#tests-and-the-gate)); a fenced block cites nothing. Its TARGET
-is a Python function, method, class or constant (read by `ast`, following re-exports), a C++/CUDA function or
+is a Python function, method, class or constant (read by `ast`, following re-exports, those a module states under `if TYPE_CHECKING:` among them), a C++/CUDA function or
 `//: @ref NAME` ... `//: @end` region, a markdown section (its heading to the next at its level or above), or a whole
 file or directory, checked only to exist. A target is hashed normalized -- Python through `ast.unparse` with its
 docstrings dropped, the rest with comments dropped and whitespace collapsed -- so a reformat or a comment edit moves

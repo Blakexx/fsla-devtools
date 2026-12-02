@@ -308,11 +308,25 @@ def _binds(stmt: ast.stmt, name: str) -> bool:
     return any(isinstance(t, ast.Name) and t.id == name for t in targets)
 
 
+def _module_scope(body: list[ast.stmt]) -> list[ast.stmt]:
+    """A module's statements, those under a top-level ``if TYPE_CHECKING:`` among them: the re-exports a lazily loading module (PEP 562) states
+    for its type checkers, which name where each public name is defined."""
+    scope: list[ast.stmt] = []
+    for stmt in body:
+        guard = stmt.test if isinstance(stmt, ast.If) else None
+        if (isinstance(guard, ast.Name) and guard.id == "TYPE_CHECKING") or (
+                isinstance(guard, ast.Attribute) and guard.attr == "TYPE_CHECKING"):
+            scope.extend(stmt.body)
+        else:
+            scope.append(stmt)
+    return scope
+
+
 def _python(version: Version, path: str, name: str) -> tuple[str, str] | None:
     """``(source, normalized)`` of ``name`` in ``path``, following up to four `from x import name` re-exports."""
     for _ in range(5):
         text = version.text(path)
-        scope: list[ast.stmt] = _parsed(text).body
+        scope: list[ast.stmt] = _module_scope(_parsed(text).body)
         parts, node, moved = name.split("."), None, False
         for i, part in enumerate(parts):
             node = next((stmt for stmt in scope if _binds(stmt, part)), None)
