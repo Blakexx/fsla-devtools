@@ -162,6 +162,11 @@ SOCKET = "placer.sock"
 #: slack past it after which a placer left draining admits again by itself (a restart that never came)
 DRAIN_SECS = 600
 DRAIN_SLACK_SECS = 60
+#: THE ROUTER'S DEADLINE FOR THE PLACER'S ANSWER (the fork's `placer.timeout_s`, default 10 s): a new step's `place` is HELD
+#: while the router drains (`Placer._admit`, up to the drain's bound and slack), so the deadline outlasts the hold, else
+#: every step arriving in a drain failed "placer did not answer within 10 s" (T371: the gate flakes of 2026-12-02, each
+#: inside a drain of drain.log: 13:07, 13:19, 13:57, 14:10); an answer is otherwise from memory in well under a ms
+PLACE_ANSWER_SECS = DRAIN_SECS + DRAIN_SLACK_SECS + 30
 #: THE SPEED OF THE DISPATCH PATH: a key file's row is read again after this many seconds, an idle hold after this many,
 #: and the steps' durations are written at most this often
 KEY_SECS = 10
@@ -1777,7 +1782,7 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
-           "SOCKET", "Step", "DRAIN_SECS", "ask",
+           "SOCKET", "Step", "DRAIN_SECS", "PLACE_ANSWER_SECS", "ask",
            "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
            "overdue_ends", "pid_alive", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
            "step_timeout", "time_value", "urgency_flags"]

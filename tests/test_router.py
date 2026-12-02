@@ -28,7 +28,7 @@ import fake_agent
 from fake_reach import declared
 
 from fsla_devtools import config, pinned
-from fsla_devtools.graph import cache_reach, front_door, gpu, platforms, router
+from fsla_devtools.graph import cache_reach, front_door, gpu, placement, platforms, router
 
 KEY = "dummy-router-key-0123456789"
 #: a provider's platform (every grant, its pool and a resource) and a BuildBuddy pool's
@@ -366,6 +366,7 @@ class NativeLinkConfig(Machine):
                 "NEBIUS_0": {"reads": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"],
                              "copy_to": ["TIER_SSD", "TIER_HDD", "TIER_BUILDBUDDY"]}}},
             "placer": {"socket": str(router.placer_socket()), "max_retries": 2,
+                       "timeout_s": placement.PLACE_ANSWER_SECS,
                        "headers": ["x-fsla-time-value", "x-fsla-command", "x-fsla-pid", "x-fsla-idle-hold"]}})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
