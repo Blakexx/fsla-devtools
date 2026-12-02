@@ -31,8 +31,8 @@ timing_bundle(
     name = "bundle",
     binds = ["tests.fake_sides"],
     data = [
-        "//:tests/fake_entries.py",
-        "//:tests/fake_sides.py",
+        "//tests:fake_entries.py",
+        "//tests:fake_sides.py",
     ],
     python = "@devtools_env//:python",
     venv = VENV,
@@ -143,9 +143,9 @@ device_session(
 #: writes into the store, in this machine's sandbox, whose results mount is all it sees of the host (docs/specs/measurement/instruments.md#the-store-step)
 instrument(
     name = "probe",
-    arguments = ["$(rootpath //:tests/fake_entries.py)"],
-    data = ["//:tests/fake_entries.py"],
-    tool = "//:tests/fake_instrument.py",
+    arguments = ["$(rootpath //tests:fake_entries.py)"],
+    data = ["//tests:fake_entries.py"],
+    tool = "//tests:fake_instrument.py",
     venv = VENV,
 )
 

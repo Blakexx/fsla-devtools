@@ -18,10 +18,10 @@ def _hermetic_impl(rctx):
 hermetic_repo = repository_rule(
     implementation = _hermetic_impl,
     attrs = {
-        "_check": attr.label(default = "//:fsla_devtools/hermetic.py"),
-        "_store": attr.label(default = "//:fsla_devtools/results/store.py"),
-        "_needs": attr.label(default = "//:fsla_devtools/needs.py"),
-        "_layout": attr.label(default = "//:fsla_devtools/starlark_layout.py"),
+        "_check": attr.label(default = "//fsla_devtools:hermetic.py"),
+        "_store": attr.label(default = "//fsla_devtools/results:store.py"),
+        "_needs": attr.label(default = "//fsla_devtools:needs.py"),
+        "_layout": attr.label(default = "//fsla_devtools:starlark_layout.py"),
     },
     doc = "The hermetic check's and the layout lint's code (`@<name>//:check`, `fsla_devtools.hermetic`, " +
           "`fsla_devtools.starlark_layout`), which a `hermetic_test` or a `starlark_layout_test` on a workspace's own " +

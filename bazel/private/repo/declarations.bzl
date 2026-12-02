@@ -9,6 +9,6 @@ def _declarations_impl(rctx):
 
 declarations_repo = repository_rule(
     implementation = _declarations_impl,
-    attrs = {"_tool": attr.label(default = "//:fsla_devtools/mirror.py")},
+    attrs = {"_tool": attr.label(default = "//fsla_devtools:mirror.py")},
     doc = "The declarations check (`@<name>//:mirror.py`, `fsla_devtools.mirror`), which a `declarations_test` runs.",
 )

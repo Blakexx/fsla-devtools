@@ -26,3 +26,10 @@ filegroup(
     srcs = glob(["*"], exclude = ["BUILD.bazel"]) + ["BUILD.bazel"],
     visibility = ["//visibility:public"],
 )
+
+#: every pin, which a test that reads the pins (the router's, the warmup's, the boxes') takes
+filegroup(
+    name = "files",
+    srcs = glob(["*.json"]) + ["bazel_version"],
+    visibility = ["//visibility:public"],
+)

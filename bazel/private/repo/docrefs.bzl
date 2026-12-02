@@ -9,6 +9,6 @@ def _docrefs_impl(rctx):
 
 docrefs_repo = repository_rule(
     implementation = _docrefs_impl,
-    attrs = {"_tool": attr.label(default = "//:fsla_devtools/docrefs.py")},
+    attrs = {"_tool": attr.label(default = "//fsla_devtools:docrefs.py")},
     doc = "The doc references' tool (`@<name>//:docrefs.py`, `fsla_devtools.docrefs`), which a `docrefs_test` runs.",
 )

@@ -33,7 +33,7 @@ def starlark_layout_test(**kwargs):
 
 def docrefs_test(**kwargs):
     """The doc references, on the environment's interpreter, in this checkout."""
-    _docrefs_test(python = Label("@devtools_env//:python"), tool = Label("//:fsla_devtools/docrefs.py"),
+    _docrefs_test(python = Label("@devtools_env//:python"), tool = Label("//fsla_devtools:docrefs.py"),
                   anchor = Label("//:MODULE.bazel"), **kwargs)
 
 def rules_test(**kwargs):
