@@ -1,2 +1,4 @@
 {"python": "3.11"}
+{"pinned_at": "50c0f4a7cc7b", "reviewed": true, "sha256": "13aaa351f2e9acf7", "target": "docs/specs/router/worker.md#the-one-worker"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/disk/__init__.py"}
+{"pinned_at": "defc6ba1b333", "reviewed": true, "sha256": "", "target": "fsla_devtools/disk/tiers.py"}

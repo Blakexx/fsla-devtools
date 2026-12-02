@@ -31,6 +31,8 @@ action's connect; `run` serves a door, a socket the container's root owns (fsla_
 to the agent's, which every action's sandbox mounts at the agent's own path -- the quiet lock a CPU tier's shard takes,
 the clock lock a device step takes itself. `agent LISTEN TARGET` is the same door alone.
 
+`run` first empties the work directory its config names (`clear_work`): the folders a killed or crashed action left.
+
 `run` ends when NativeLink does, with its exit code, and stops NativeLink on SIGTERM; `host` and `agent` serve until
 ended.
 """
@@ -39,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -168,7 +171,34 @@ def relays(spec: dict, side: str) -> list[socket.socket]:
     return [listener for listener, _ in out]
 
 
+def clear_work(config: str) -> list[str]:
+    """THE WORKER'S LEFTOVERS: every work directory its config names (`workers[].local.work_directory`) holds a folder a
+    killed or crashed action left, which nothing collects; they are emptied before NativeLink starts, when no action of
+    this worker runs. Returns the entries removed."""
+    gone = []
+    for w in json.loads(Path(config).read_text()).get("workers", []):
+        folder = w.get("local", {}).get("work_directory")
+        if not folder or not os.path.isdir(folder):
+            continue
+        for entry in os.listdir(folder):
+            path = os.path.join(folder, entry)
+            if os.path.isdir(path) and not os.path.islink(path):
+                #: an action's folder may hold read-only directories
+                for top, dirs, _files in os.walk(path):
+                    for d in [top, *(os.path.join(top, x) for x in dirs)]:
+                        with contextlib.suppress(OSError):
+                            os.chmod(d, 0o700)
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.unlink(path)
+            gone.append(path)
+    return gone
+
+
 def run(nativelink: str, config: str, relay_file: str | None) -> int:
+    gone = clear_work(config)
+    if gone:
+        print(f"fsla-worker: cleared {len(gone)} leftover action folders from its work directory", file=sys.stderr)
     if relay_file:
         relays(json.loads(Path(relay_file).read_text()), "run")
     env = {**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "info"), "NO_COLOR": "1"}
