@@ -138,7 +138,17 @@ def _write(path: Path, text: str) -> Path:
 #: outputs of the targets it was asked for and what a local action or test reads, never the intermediates, so an output
 #: base holds what the checkout runs; an output the cache evicted mid-build is rebuilt, the build retried. Bazel 9's
 #: defaults, written here so a user rc read before this one cannot widen them; without a remote they change nothing
-REMOTE_ALWAYS = ("--remote_download_outputs=toplevel", "--experimental_remote_cache_eviction_retries=5")
+#: THE RETRY THAT OUTLASTS A ROUTER RESTART (T313, 2026-12-02: nine merge-queue gates and twenty-five agent logs failed with
+#: `Exit 34: UNAVAILABLE: io exception`, each within seconds of the router's restart -- a devtools landing moves
+#: `router.devtools`, the next front door restarts NativeLink under every other workspace's running build, and the start
+#: takes 13 to 107 s with the endpoint closed). Bazel's default (5 retries, backoff capped at 5 s) gives up after about 10 s;
+#: 25 retries capped at 10 s keep one call retrying for about 3 minutes, past the longest start seen, and an action the
+#: restart killed runs again. It covers a transient loss of the router's endpoint; a router that stays down longer, and an
+#: action that fails (its exit code is no RPC error), still fail -- and a refusal the router gives at dispatch (no executor
+#: covers the step, a tier's budget) takes as long to surface.
+REMOTE_RETRIES = ("--remote_retries=25", "--remote_retry_max_delay=10s")
+REMOTE_ALWAYS = ("--remote_download_outputs=toplevel", "--experimental_remote_cache_eviction_retries=5",
+                 *REMOTE_RETRIES)
 #: THE BUILD WITHOUT RUNFILE LINKS: `bazel build` writes each target's runfiles manifest and no tree of links in `bazel-bin`
 NO_RUNFILE_LINKS = "--nobuild_runfile_links"
 #: THE SPAWN STRATEGIES under the router: its workers, and here only an action tagged `local`, `no-remote` or
