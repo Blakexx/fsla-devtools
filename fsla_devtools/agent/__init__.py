@@ -42,7 +42,7 @@ SUDOERS = Path("/etc/sudoers.d/fsla-host-agent")
 #: how long a start waits for the agent's socket to answer (its clock backend's probe runs first: WSL's takes ~2 s)
 START_SECS = 20
 #: the locks this checkout takes of every agent: one an older checkout started that offers fewer is replaced (`ensure`)
-NEEDED = ("gpu_lock", "quiet_lock", "file_lock")
+NEEDED = ("gpu_lock", "quiet_lock", "file_lock", "memory_lock")
 
 
 class Absent(Exception):

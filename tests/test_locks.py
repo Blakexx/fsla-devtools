@@ -25,6 +25,7 @@ from pathlib import Path
 import fake_agent
 
 from fsla_devtools import agent, config
+from fsla_devtools.agent import server
 from fsla_devtools.locks import host
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,6 +174,21 @@ class QuietLock(Configured):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("'quiet_lock'", done.stdout)
         self.assertEqual(old.wait(timeout=TIMEOUT_S), 0)
+
+    def test_an_agent_without_the_memory_lock_lacks_a_lock_this_checkout_takes(self):
+        """T299: the memory lock is of `agent.NEEDED`, so the next command replaces an agent that predates it."""
+        class Stub:
+            protocol = server.PROTOCOL
+
+            def __init__(self, offers):
+                self._offers = offers
+
+            def offers(self):
+                return self._offers
+
+        self.assertIn("memory_lock", agent.NEEDED)
+        self.assertEqual(agent.lacking(Stub(["gpu_lock", "quiet_lock", "file_lock"])), ["memory_lock"])
+        self.assertEqual(agent.lacking(Stub(list(agent.NEEDED))), [])
 
     def test_an_agent_of_protocol_1_offering_every_lock_is_replaced_by_one_whose_gpu_lock_is_a_card_s(self):
         """T138: the GPU lock a card is protocol 2's; an older agent, though it offers every lock, is replaced."""
