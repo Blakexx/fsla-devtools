@@ -1599,8 +1599,8 @@ __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_ST
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
            "SOCKET", "Step", "DRAIN_SECS", "ask",
            "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
-           "overdue_ends", "pid_alive", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout",
-           "time_value", "urgency_flags"]
+           "overdue_ends", "pid_alive", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
+           "step_timeout", "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":
