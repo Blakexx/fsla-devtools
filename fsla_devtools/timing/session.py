@@ -222,9 +222,11 @@ def seed_of(run: str) -> int:
 
 
 def devices() -> list[dict]:
-    """The machine's devices as `nvidia-smi` names them; none where it is absent."""
+    """The machine's devices as `nvidia-smi` names them; none where it is absent, and none to an action told it sees no
+    card (`CUDA_VISIBLE_DEVICES` empty, a CPU action on the desk's one worker: its sandbox mounts no device, so the tool
+    exits 255 there, T270)."""
     smi = shutil.which("nvidia-smi")
-    if smi is None:
+    if smi is None or os.environ.get("CUDA_VISIBLE_DEVICES") == "":
         return []
     done = subprocess.run([smi, "--query-gpu=name,driver_version,compute_cap", "--format=csv,noheader"],
                           capture_output=True, text=True, timeout=120)

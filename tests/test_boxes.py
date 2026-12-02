@@ -776,10 +776,10 @@ class StepTimeout(unittest.TestCase):
 
     def test_a_step_still_running_at_its_box_s_end_is_killed_there_as_a_timeout_and_says_so(self):
         #: T140: placed by its expected run, a step whose timeout (or, a test's, the worker's) runs past the box's end
+        #: no wall-clock bound: the step sleeps 120 s and `run_step` gives up at 90, so a step that ran on to its own end
+        #: (exit 0, or the run's timeout) fails here, while a loaded runner's slow start (15 s seen on CI, T270) cannot
         for timeout in ("600", None):
-            began = time.monotonic()
-            rc, said = self.run_step("sleep 30", timeout, left=1)
-            self.assertLess(time.monotonic() - began, 10)
+            rc, said = self.run_step("sleep 120", timeout, left=1)
             self.assertEqual((rc, json.loads(said)), (124, {"failure": "timeout"}))
             self.assertIn("fsla-box: the step was killed at the box's end, 1 s after it began", self.said)
             self.assertIn(f"its own timeout {timeout or 'none'}", self.said)

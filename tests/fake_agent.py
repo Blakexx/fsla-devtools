@@ -39,14 +39,15 @@ class Agent:
         with open(where / "agent.log", "a") as log:
             self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         case.addCleanup(self.stop)
-        deadline = time.monotonic() + 10
+        #: no clock on the start (a loaded CI runner took over 10 s, T270): ready, or the agent exited; a hung one is the
+        #: test's own timeout
         while True:
             try:
                 with socket.socket(socket.AF_UNIX) as s:
                     s.connect(str(self.dir / "agent.sock"))
                 break
             except OSError:
-                if self.proc.poll() is not None or time.monotonic() > deadline:
+                if self.proc.poll() is not None:
                     raise RuntimeError(f"the agent did not start: {(where / 'agent.log').read_text()}") from None
                 time.sleep(0.02)
 
