@@ -1575,6 +1575,37 @@ class Poll(unittest.TestCase):
                 self.assertEqual(boxlog.current(boxlog.read(log), time.time()), [])
                 self.assertEqual(poll.once(), [])
 
+    def test_the_poll_asks_each_provider_to_reconcile_its_own_resources_and_a_failure_fails_nothing(self):
+        from fsla_devtools.graph import boxpoll
+
+        class Provider:
+            def __init__(self, fails=False):
+                self.asked, self.fails = 0, fails
+
+            def listing(self):
+                return []
+
+            def reconcile(self):
+                self.asked += 1
+                if self.fails:
+                    raise RuntimeError("down")
+                return ["fsla-t1"]
+
+        class Plain:
+            def listing(self):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "placements.jsonl"
+            log.write_text("")
+            poll = boxpoll.BoxPoll(["modal", "nebius", "bad"])
+            good, bad = Provider(), Provider(fails=True)
+            poll.cache.update({"modal": ({}, good), "nebius": ({}, Plain()), "bad": ({}, bad)})
+            with mock.patch.object(boxlog, "path", return_value=log), mock.patch.object(gpu, "read_state", return_value=None):
+                self.assertEqual(poll.once(), [])
+                self.assertEqual(poll.once(), [])
+        self.assertEqual((good.asked, bad.asked), (2, 2))
+
     def test_a_box_started_for_a_step_with_no_command_is_named_for_the_router_not_a_hand(self):
         from fsla_devtools.graph import placement
 

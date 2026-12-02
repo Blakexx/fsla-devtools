@@ -227,6 +227,16 @@ The machine check (fsla's `bazel run //:check`,
 existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
 machine does not declare, the release.
 
+<a id="provider-resources"></a>**Provider resources** (Blake, 2026-12-02, 2026-12-02-p93-each-provider-manages-its-own-provider-side-reso;
+it supersedes "the router owns its provider apps"): each provider manages its own provider-side resources inside the
+existing provider interface (start and stop machines, warm-up, idle end, prices, books, and the `reconcile` the router
+calls each poll, `boxpoll`); the router knows only boxes and never the word "app". Modal's apps are the Modal provider's:
+only its current app (`app`, `fsla-box`) stays deployed, and its `reconcile` stops every older app of its own making
+(`<app>-...`, and the task-named `fsla-t<N>` of before the router dropped task names; no other app of the workspace),
+sandboxes with them, logging each like an orphan box (`router: stopped orphan Modal app ...`). A reconcile that fails or
+does not answer stops nothing and never fails the poll. The Nebius provider has no provider-side resource beyond its boxes
+and its saved images, which it already prunes itself at a save (`prune_images`).
+
 **The samples** (`samples/dev-config/`): `local/host.json` is the default, the local-only router spelled out: one tier
 and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform

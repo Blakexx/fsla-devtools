@@ -8,7 +8,9 @@ provider entry has a box of its own, the old single state read as its kind's; Mo
 rented box's. No test reaches Modal: its client is a fake script, and the SDK's `modal` a fake module."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import json
 import os
 import subprocess
@@ -59,6 +61,11 @@ elif verb == "warmed":
 elif verb == "warm":
     out = {"id": "sb-warm", "returncode": 0, "secs": 60, "err": "", "out": json.dumps({
         "archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 7, "bytes_written": 9})}
+elif verb == "apps":
+    out = {"apps": [{"app_id": "ap-" + n, "name": n} for n in state.get("apps", [])]}
+elif verb == "stop_app":
+    state["apps"].remove(arg["name"])
+    out = {"stopped": arg["name"]}
 elif verb == "terminate":
     b = boxes[arg["id"]]
     if b["ignore_terminates"]:
@@ -216,6 +223,30 @@ class Calls(_Modal):
         self.assertEqual([v for v, _ in self.calls()].count("terminate"), 3)
         self.assertGreater(box.running_secs, 0)
         self.assertIsNone(box.running_since)
+
+    def test_the_provider_stops_its_own_older_apps_and_no_other(self):
+        """Blake, 2026-12-02: only the current app stays deployed; older ones of its making are stopped and said."""
+        mine = ["fsla-box", "fsla-t10", "fsla-t79", "fsla-box-old", "fsla-t", "fsla-tx1", "other-app", "fsla-box2"]
+        (self.sdk / "state.json").write_text(json.dumps({"apps": mine}))
+        p = self.provider()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(p.reconcile(), ["fsla-t10", "fsla-t79", "fsla-box-old"])
+        self.assertEqual(json.loads((self.sdk / "state.json").read_text())["apps"],
+                         ["fsla-box", "fsla-t", "fsla-tx1", "other-app", "fsla-box2"])
+        self.assertEqual(err.getvalue().count("stopped orphan Modal app"), 3)
+        self.assertIn("fsla-t10", err.getvalue())
+        self.assertEqual([a for v, a in self.calls() if v == "stop_app"],
+                         [{"name": "fsla-t10"}, {"name": "fsla-t79"}, {"name": "fsla-box-old"}])
+        self.assertEqual(p.reconcile(), [])
+
+    def test_the_current_app_follows_the_setting(self):
+        (self.sdk / "state.json").write_text(json.dumps({"apps": ["mine", "mine-1", "fsla-box", "fsla-t5"]}))
+        self.assertEqual(self.provider(app="mine").reconcile(), ["mine-1", "fsla-t5"])
+
+    def test_a_reconcile_that_does_not_answer_stops_nothing(self):
+        p = self.provider(python="/nonexistent/python")
+        self.assertEqual(p.reconcile(), [])
 
     def test_a_sandbox_is_never_stopped_or_imaged(self):
         p = self.provider()
