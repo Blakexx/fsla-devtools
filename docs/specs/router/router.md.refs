@@ -4,11 +4,11 @@
 {"pinned_at": "2914eef9b17d", "reviewed": true, "sha256": "d63b246f72e91189", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "68df9cd1a6e29c83", "target": "docs/specs/router/placement.md#placement"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "23c56ba8589141c3", "target": "docs/specs/router/router.md#the-desk-s-cards"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e2b844f9a23c7cad", "target": "docs/specs/router/router.md#the-desk-worker"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "4d3375b3f03fa0e1", "target": "docs/specs/router/router.md#the-presence-rule"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "85ca80044fd44953", "target": "docs/specs/router/router.md#the-reach-table"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "ac0e1b0881fe4df5", "target": "docs/specs/router/router.md#the-routers-owner"}
+{"pinned_at": "9b784542026a", "reviewed": true, "sha256": "1c2cb54d7020db7d", "target": "docs/specs/router/router.md#the-desk-s-cards"}
+{"pinned_at": "9b784542026a", "reviewed": true, "sha256": "f5a341bdeb479541", "target": "docs/specs/router/router.md#the-desk-worker"}
+{"pinned_at": "9b784542026a", "reviewed": true, "sha256": "e6c3c3dbc8b7d765", "target": "docs/specs/router/router.md#the-presence-rule"}
+{"pinned_at": "9b784542026a", "reviewed": true, "sha256": "f0587734e59252d9", "target": "docs/specs/router/router.md#the-reach-table"}
+{"pinned_at": "9b784542026a", "reviewed": true, "sha256": "c815593588e9340a", "target": "docs/specs/router/router.md#the-routers-owner"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "978f526f4d20c33d", "target": "docs/specs/router/worker.md#the-one-worker"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/cache_reach.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/platforms.py"}

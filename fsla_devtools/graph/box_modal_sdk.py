@@ -223,7 +223,8 @@ def summary(a: dict) -> dict:
 def main(argv: list[str]) -> int:
     verb, arg = argv[0], json.loads(argv[1])
     out = {"create": create, "status": status, "terminate": terminate, "rates": rates, "billing": billing,
-           "summary": summary, "listing": listing, "apps": apps, "stop_app": stop_app, "warmed": warmed, "warm": warm}[verb](arg)
+           "summary": summary, "listing": listing, "apps": apps, "stop_app": stop_app,
+           "warmed": warmed, "warm": warm}[verb](arg)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 
