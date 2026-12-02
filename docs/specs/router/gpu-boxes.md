@@ -205,6 +205,9 @@ the entry's `idle_secs` replaces it; and no hold passes what is left of the box'
 of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
 second: `gpu.hold_bound`). The minder stops a box that does not end itself -- its disk kept -- once no action is in
 flight and none began for the hold; a Modal sandbox is given its hold at its start and ends itself at it.
+<a id="a-commands-idle-hold"></a>A COMMAND MAY NAME ITS OWN HOLD: the front door's `--gpu_idle_hold=<minutes>` (0: none) reaches
+the router as a header of each of the command's actions, and a box those steps ran on is held that long after its last
+one in place of the default, then ended by the router; no recipe starts or destroys a box by hand.
 
 **The box's own idle guard** (`boxes.IDLE_GUARD`, `fsla-box-idle`: a unit of the prepared image from every boot, and
 the sandbox's watcher): the minder and the watchdog run on this machine, and a desk asleep, rebooted or shut down runs
@@ -238,7 +241,7 @@ bazel --gpu reconcile             # the book against the provider's billed total
 
 A start is refused when the book plus its worst case passes the ceiling, or a provider's own caps (`limits`): a start
 by hand's is the cap's minutes at the cap price; a start on demand's (`--for-secs`, one step's timeout) its cold start,
-the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. NO TASK OR AGENT OWNS A BOX (Blake,
+the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. <a id="no-task-owns-a-box"></a>NO TASK OR AGENT OWNS A BOX (Blake,
 2026-12-01: the router knows Bazel, not our tasks; boxes are the router's resource, shared as it decides): a box is named
 for its provider, its start time and the id of the command that started it (`fsla-box-<provider>-<time>-<command>`;
 `hand` for a start by hand, `--command ID --pid N` as the placer passes them; `router` where the step carried no
@@ -255,7 +258,7 @@ action placed (`place`: step digest, `program` its mnemonic, `needs`, the `box` 
 `bazel --gpu boxes [--json]` prints the boxes the log says are up now, each with its state (`starting`, `busy`, `idle`,
 `stopped`) and idle time, and flags one idle past its hold (its minder gone: its hold, the guard's 120 s margin, the guard's
 30 s poll and the minder's 15 s, `boxlog.SLACK_SECS`); the machine's box watch reads it.
-THE ROUTER POLLS ITS PROVIDERS (Blake, 2026-12-01; `graph/boxpoll.py`): its supervisor reads each provider's listing every
+<a id="the-router-polls"></a>THE ROUTER POLLS ITS PROVIDERS (Blake, 2026-12-01; `graph/boxpoll.py`): its supervisor reads each provider's listing every
 60 s (one API call, no money; the minute a box can run unlogged is under the 195 s at which a box is called abandoned) and
 reconciles the log with it: a box the log has up that the listing lacks and the provider's own status read confirms gone
 is recorded `end` (`by` `poll`; where this machine's state names it, `gpu.settle_gone` books its session, else its dollars
@@ -280,4 +283,5 @@ refuses the other's starts; a box recorded where an older devtools kept the stat
 
 ## Why
 
-No why is stated beyond the what.
+Blake (2026-12-01): "Why do we have to manually kill the box, why can't we like tell the router the box timeout or
+something and override the default per command".
