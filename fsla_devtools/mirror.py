@@ -29,7 +29,7 @@ PRIVATE_SHAPES = {
     "the private scratch repository": re.compile(r"rola-scr[a]tch"),
     "a personal email address": re.compile(r"(?<![\w.+-])(?!git@)[\w.+-]+@(?!users[.]noreply[.]github[.]com|example[.])"
                                            r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*[.][A-Za-z]{2,}"),
-    "an IPv4 address": re.compile(rf"(?<![\w.=§-])(?<![^/]/){_OCTET}(?:[.]{_OCTET}){{3}}(?![\w-]|[.][0-9])"),
+    "an IPv4 address": re.compile(rf"(?<![\w.=§-])(?<![^/]/)(?<!\"loop ){_OCTET}(?:[.]{_OCTET}){{3}}(?![\w-]|[.][0-9])"),
     "a cloud project or bucket": re.compile(r"project-[0-9a-f]{8}-[0-9a-f]{4}|cla-zoology-sw[e]ep"),
     "a provider account or instance id": re.compile(r"arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|\bi-[0-9a-f]{17}\b"
                                                     r"|\bami-[0-9a-f]{17}\b"),

@@ -33,6 +33,8 @@ PLANTED = [
 #: version numbers of four parts are no addresses; nor are loopback, the author's address and a noreply address
 CLEAN = ("version = '1.2.3'\npin = 'tool==13.0.3.0'  # nvcc \u00a74.2.9.1, /modules/x/1.3.1.1/MODULE, \"6.9.7.1-2build\"\n"
          f"local = '127.0.0.1'\nauthor = '{AUTHOR}'\nci = 'noreply@users.noreply.github.com'\n")
+#: warpline's manifests key a loop by its dotted nesting path, `"loop 6.1.4.1"`: no address
+LOOP_NAME = '"loop ' + ".".join(("6", "1", "4", "1")) + '": {'
 
 
 def declared(**more) -> dict:
@@ -91,6 +93,19 @@ class Tripwire(unittest.TestCase):
         self.write("src/a.py", CLEAN)
         self.git("add", "src/a.py")
         self.assertEqual(self.run_tripwire("--staged"), (0, ""))
+
+    def test_a_loop_name_passes_but_an_address_still_refuses_even_in_a_manifest(self):
+        self.write("m.manifest.json", '{\n  ' + LOOP_NAME + '}\n')
+        self.git("add", "m.manifest.json")
+        self.assertEqual(self.run_tripwire("--staged"), (0, ""))
+        for addr in (("10", "0", "0", "5"), ("192", "168", "1", "1")):
+            for text in ('host = ' + ".".join(addr), '  "loop 1": "' + ".".join(addr) + '",',
+                         '  "' + ".".join(addr) + '": 1,'):
+                self.write("m.manifest.json", '{\n  ' + LOOP_NAME + '}\n' + text + "\n")
+                self.git("add", "m.manifest.json")
+                code, out = self.run_tripwire("--staged")
+                self.assertEqual(code, 1, text)
+                self.assertIn("m.manifest.json:3: an IPv4 address", out)
 
     def test_an_unstaged_line_is_not_seen(self):
         self.write("src/b.py", PLANTED[1][1])
