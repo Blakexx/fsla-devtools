@@ -1,0 +1,16 @@
+{"python": "3.11"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/guides"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/guides/bootstrap.md"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/guides/build-limit.md"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/guides/gate.md"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/cells"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/docs"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/docs/rules-and-specs.md"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/graph"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/machine"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/measurement"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/process"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/results"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "docs/specs/router"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/rules/shared"}

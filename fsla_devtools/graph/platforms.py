@@ -1,6 +1,7 @@
 """THE MACHINE'S EXECUTION PLATFORMS, written by the front door from the dev config: a device test declares what it
 needs (`pytest_tier(..., needs = ["sm_90a"])`, `bazel/private/build/gpu.bzl`), the machine declares what it offers, and
-Bazel resolves (README.md#gpu-routing). No repository names a GPU provider; switching one is a dev config change.
+Bazel resolves (docs/specs/router/gpu-routing.md#gpu-routing). No repository names a GPU provider; switching one is a dev
+config change.
 
 The front door writes `@host_platforms` (`--inject_repository`, a directory named by its content under the build cache)
 and registers its platforms in order (`--extra_execution_platforms`), each the first a test can take when the ones
@@ -354,7 +355,8 @@ def unserved_hint(output: str) -> str | None:
             "; they register only while the router serves an executor"
             if named and not router.executor() else ""),
         "  router executors (host.router.executors): " + ("; ".join(executors) or "none"),
-        "  A platform that has the needs is added by a host.gpu_platforms entry (README.md#gpu-routing), served by an "
+        "  A platform that has the needs is added by a host.gpu_platforms entry "
+        "(docs/specs/router/gpu-routing.md#gpu-routing), served by an "
         "executor key of the router (a provider entry's platforms; the router places each step on a provider and starts "
         "its box on demand)."])
 

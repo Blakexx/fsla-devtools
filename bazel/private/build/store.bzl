@@ -1,4 +1,4 @@
-"""THE STORE STEP: the one action that writes a result into the store (README.md#the-store-step). A measuring action --
+"""THE STORE STEP: the one action that writes a result into the store (docs/specs/measurement/instruments.md#the-store-step). A measuring action --
 a device session, a build output's record, a lab's run -- writes its result as a SAMPLE DIRECTORY, an ordinary output
 (`fsla_devtools.results.store_step`'s `sample.json` beside the files it names); the store step reads those directories
 and puts each at its label in the store's records, which the machine's sandbox mounts at `RECORDS` (the results mount,

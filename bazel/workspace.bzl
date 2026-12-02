@@ -7,6 +7,7 @@ load(
     ":defs.bzl",
     _docrefs_test = "docrefs_test",
     _hermetic_test = "hermetic_test",
+    _rules_test = "rules_test",
     _starlark_layout_test = "starlark_layout_test",
     _tool_run = "tool_run",
     _tree_part = "tree_part",
@@ -34,6 +35,11 @@ def docrefs_test(**kwargs):
     """The doc references, on the environment's interpreter, in this checkout."""
     _docrefs_test(python = Label("@devtools_env//:python"), tool = Label("//:fsla_devtools/docrefs.py"),
                   anchor = Label("//:MODULE.bazel"), **kwargs)
+
+def rules_test(**kwargs):
+    """The rules and specifications' check, in this checkout, on the environment's interpreter and the `rules` repository's code."""
+    _rules_test(python = Label("@devtools_env//:python"), code = Label("@devtools_rules//:check"),
+                init = Label("@devtools_rules//:fsla_devtools/__init__.py"), anchor = Label("//:MODULE.bazel"), **kwargs)
 
 def tree_part(parts = {}):
     """This package's part of the tree: `tracked` and `tracked_python`."""

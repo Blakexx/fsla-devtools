@@ -1,6 +1,6 @@
 """THE `host_gpu` TAG'S REPOSITORY: the machine's devices' identity, an input of every instrument and diff side on the
 device, written from the dev config's `host.devices` (fsla_devtools.graph.devices) -- never detected: no tool runs here.
-A device test is keyed on its execution platform instead (`local`'s `gpu_devices`, README.md#gpu-routing).
+A device test is keyed on its execution platform instead (`local`'s `gpu_devices`, docs/specs/router/gpu-routing.md#gpu-routing).
 """
 
 def _host_gpu_impl(rctx):

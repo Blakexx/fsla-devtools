@@ -11,5 +11,5 @@ front door (`fsla_devtools.graph.front_door`) with no Bazel started.
   used first, never one a live server's output base links to.
 
 Standard library only: the front door runs under the machine's `python3` before any environment exists. Docs:
-README.md#the-machines-disk.
+docs/specs/machine/disk.md#the-machines-disk.
 """

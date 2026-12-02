@@ -1,6 +1,6 @@
 """THE BOX PROVIDERS: one interface every rented GPU box is reached through (Blake, 2026-11-29: no repository names a GPU
 provider; behind a platform, devtools holds box providers implementing one interface), so a repository sees only its
-execution platforms and switching provider is a dev config change (README.md#gpu-boxes).
+execution platforms and switching provider is a dev config change (docs/specs/router/gpu-boxes.md#gpu-boxes).
 
 A provider is a kind of the router's executors (`host.router`'s `{"<kind>": {settings}, "platforms": [...]}`,
 fsla_devtools.graph.router) with its settings; `provider(kind, settings)` makes one. Every implementation keeps the

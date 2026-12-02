@@ -1,0 +1,49 @@
+---
+id: router/worker
+spec: One image and one long-lived hardened container a worker run every action on every provider, each action holding the locks its declared needs name.
+applies-to:
+  - "fsla_devtools/graph/worker.py"
+  - "fsla_devtools/graph/worker_program.py"
+  - "fsla_devtools/graph/container.py"
+---
+## What
+
+### <a id="the-one-worker"></a>The one worker
+
+ONE SHAPE ON EVERY PROVIDER (Blake, 2026-11-29; `fsla_devtools.graph.worker`): ONE IMAGE -- the pinned action
+environment (`pins/devbox_base_pin.json`, by its digest) and a thin layer in its own folder, `/opt/fsla-worker`: the
+pinned NativeLink, the pinned Bazel's linux-sandbox (`pins/linux_sandbox_pin.json`, the release binary's own member by
+its digest), the host agent's file, the worker's launcher (`fsla-worker`, `fsla_devtools.graph.worker_program`) and
+every action's entrypoint (`fsla-action`, with `fsla-group` and `fsla-deadline`) -- and ONE LONG-LIVED CONTAINER A
+WORKER: the desk's CPU worker and one a card ([the desk's workers](router.md#the-desk-executor)), a box's
+([GPU boxes](gpu-boxes.md#gpu-boxes): a systemd unit runs its container), Modal's sandbox (the sandbox is the container; the layer
+written in at setup, its releases in the sandbox's image). An action's key names the action environment's digest alone
+(its `container-image` property): the layer is the worker's, never the action's. The image is built where it is not
+(`worker.ensure_image`, `fsla-worker:<the layer's digest>`, the digest the base's, the releases' pins' and the files'),
+through THE CONTAINER RUNTIME (`fsla_devtools.graph.container`; `host.container_runtime`, `"docker"`, its one
+implementation; nothing else names a runtime's commands).
+
+THE CONTAINER IS ALWAYS HARDENED (amendment 2): its root filesystem read-only (a tmpfs at `/tmp` and `/run`), no
+network but its loopback -- the router is its only way out, through RELAYS: a folder of unix sockets mounted from the
+machine, one a port it dials (the router's worker API and CAS, a box's tunnels) or serves (its own disk, its health),
+carried by `fsla-worker run` in the container and `fsla-worker host` beside it -- its own resource limit, the seccomp
+profile that lets linux-sandbox make its namespaces (`fsla_devtools.graph.box_sandbox`, no capability added), and the
+image's own user. EVERY ACTION (`worker.ACTION`) gets a fresh HOME and TMPDIR inside its own directory, runs in a process
+group of its own, killed whole at its end, under its step's timeout and a box's end, holding EVERY LOCK ITS DECLARED
+NEEDS NAME ([the machine's locks](../machine/config-and-locks.md#the-dev-config-and-the-machines-locks): the quiet lock, shared or under `host_quiet`
+exclusive; on a GPU worker its card's GPU lock; the clock lock under `gpu_clock_lock`; a need it can never grant refused
+at once, a routing bug) -- on the desk, a box and Modal alike, the agent's directory mounted at its own path -- inside
+linux-sandbox with EXACTLY THE
+FEATURES ITS PROVIDER'S ENTRY NAMES (amendment 6, `sandbox`): `filesystem`, linux-sandbox's mount namespace (the
+action's directory, which holds its declared inputs, the image's `/bin`, `/usr`, `/lib`, `/lib64` and user database,
+the agent's directory, a GPU worker's device nodes; nothing else of the container), and `network`, its own network
+namespace; `[]`, the hardened container alone. The desk and a box run both; Modal `[]` -- under its gVisor runtime
+neither holds (T166's live proof, 2026-11-29: an action wrote `/usr`, linux-sandbox's read-only binds not holding and the
+sandbox's root not read-only; T52's check: its own network namespace mounts a sysfs gVisor refuses), so its actions run
+in the hardened sandbox alone, its firewall holding it to the router and BuildBuddy. A provider's entry names only the
+features its actions hold (`sandbox_holds`; an entry naming another is refused): a declared feature is a guarantee. Measured on the desk (2026-11-29, WSL, Docker Desktop): an action
+under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0.7 s for a container an action.
+
+## Why
+
+No why is stated beyond the what.

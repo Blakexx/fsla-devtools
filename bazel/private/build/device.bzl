@@ -1,4 +1,4 @@
-"""A DEVICE ACTION: a build action routed by its needs, as a device test is (README.md#gpu-routing). A rule that runs work
+"""A DEVICE ACTION: a build action routed by its needs, as a device test is (docs/specs/router/gpu-routing.md#gpu-routing). A rule that runs work
 on a GPU declares the `device` exec group (`DEVICE_EXEC_GROUPS`) and runs that work there (`ctx.actions.run(...,
 exec_group = DEVICE)`) with its platform's backend's environment and dev config (`device_backend`); the macro that
 declares the target hands it its needs as that group's constraints and its compatibility (`device_routing`), so a

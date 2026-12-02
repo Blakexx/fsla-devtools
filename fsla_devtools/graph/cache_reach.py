@@ -103,7 +103,7 @@ def _names_invalid(what: str, value: Any, own: tuple[str, ...], shared: dict[str
     """Why an entry's `reads`/`writes` are refused, or None."""
     if not isinstance(value, dict) or "reads" not in value or "writes" not in value:
         return f"{what} declares the tiers it reads (nearest first) and writes: {{\"reads\": [...], \"writes\": " \
-               f"[...]}} (README.md#the-reach-table)"
+               f"[...]}} (docs/specs/router/router.md#the-reach-table)"
     reads, writes = value["reads"], value["writes"]
     for key, names in (("reads", reads), ("writes", writes)):
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names) or len(set(names)) != len(names):
@@ -165,7 +165,7 @@ def invalid(router: dict, kinds: list[str]) -> str | None:
             return f"{what} never writes BuildBuddy's cache: its BuildBuddy key is read-only"
         if bb in reads and "providers_key_file" not in router["cache"][-1]["buildbuddy"]:
             return f"{what} reads BuildBuddy's cache, so the BuildBuddy tier names providers_key_file: the read-only " \
-                   "key its workers read BuildBuddy with (README.md#the-reach-table)"
+                   "key its workers read BuildBuddy with (docs/specs/router/router.md#the-reach-table)"
     return None
 
 

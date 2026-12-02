@@ -1,0 +1,283 @@
+---
+id: router/gpu-boxes
+spec: A rented GPU box is reached through one interface: start, status, stop, resume and destroy, each verified by the provider's own listing.
+applies-to:
+  - "fsla_devtools/graph/boxes.py"
+  - "fsla_devtools/graph/box_modal.py"
+  - "fsla_devtools/graph/box_nebius.py"
+  - "fsla_devtools/graph/box_sandbox.py"
+  - "fsla_devtools/graph/gpu.py"
+---
+## What
+
+### <a id="gpu-boxes"></a>GPU boxes
+
+A rented GPU box is reached through one interface (`fsla_devtools.graph.boxes`, Blake, 2026-11-29): `start(image,
+minutes)`, `status` (verified when the box's record by id and a successful listing agree), `stop` and `resume` (a
+stopped box keeps its disk, where the provider bills it for its disk alone), `destroy` (gone by the same two reads, the
+delete repeated until then), `save_image` and `cost` against the provider's spend book, whose ceiling refuses a start
+before anything is rented. Every implementation logs each call to its provider, arms a watchdog on this machine that
+ends the box at its cap and is never disarmed, and reads no credential: the provider's own program does, from its own
+config. Two implementations: Modal (`fsla_devtools.graph.box_modal`, below: a sandbox holding one GPU, billed by the
+second) and Nebius (`fsla_devtools.graph.box_nebius`, from the rented-box sessions' tool: a preemptible H100 at the spot
+price under a pricing policy's cap, stopped when preempted and never restarted after a guest power-off). A provider is
+a router executor entry ([the router](router.md#the-router)), none ranked over another: which runs a step is the router's at
+dispatch ([placement](placement.md#placement)), from each provider's `price()` and `billed()` (its source of truth where it has one)
+and its book. A need set Modal cannot serve is the box's alone (`gpu_clock_lock`: Modal's GPUs lock no clock, and its
+VM runtime takes no GPU). Every provider's entry may also name `price_dph` (its price in place of its own) and `card`
+(the card model its boxes hold). A Nebius entry's settings,
+which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples/dev-config/box/host.json`):
+
+| setting | what it is |
+|---|---|
+| `key_file`, `profile` | the CLI profile's credentials file (checked by existence and mode, never read) and the profile the calls act as |
+| `image`, `policy`, `project`, `subnet` | the image family the box boots from (the project's own: the prepared image), the spot pricing policy, where the box lives |
+| `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices; by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
+| `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
+| `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
+| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
+| `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](placement.md#placement)); none: the book is not reconciled |
+
+**The box's worker** is [the one worker](worker.md#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
+image, every GPU through CDI (`container.Spec.cdi`; A2, found on a box: a proc mount in a user namespace -- every
+linux-sandbox's -- is refused while any mount covers part of the container's proc, and the toolkit's own spec, in
+/var/run/cdi, carries the `disable-device-node-modification` hook, which bind-mounts a params file over
+/proc/driver/nvidia/params: the spec is written there without that hook before each start of the worker; and the box's
+AppArmor profile denies every write under /proc/sys but the one linux-sandbox's `-N` makes in its own network namespace,
+`net/ipv4/ping_group_range` -- docker's own template rule, whose negated classes match "/", had denied it too; the
+prepare runs linux-sandbox in the worker's own container shape, `gpu.SANDBOX_CHECK`, failing with the proc mounts on
+stderr where it cannot), the box's root, marks and settings mounted, the box's security options; its relays to the tunnels,
+`fsla-box-relay.service`, and the tunnels' ports on the box's loopback its only way out -- and, where its entry reads
+BuildBuddy directly (the presence rule's last tier), its `remote` relay to `remote.buildbuddy.io:443` alone, the
+container's own name for that host its loopback (`gpu.BUILDBUDDY_HOSTS`), TLS end to end; a Modal sandbox names
+BuildBuddy at its addresses in its own hosts file, no resolver asked; its entrypoint's settings,
+`gpu.worker_files`, written at each start: its provider's `sandbox`, every GPU, its slots). Its NativeLink config
+(`gpu.worker_config`) is written from the router's contract (`router.providers`,
+`router.worker_properties`: each platform's properties with the routing ones, a resource's capacity the most any of its
+platforms asks, so a shared platform's `gpu_slots=1` runs four correctness actions at once and an exclusive one's
+`=4` runs alone). It dials its provider's server on the router (`worker_port`) through the tunnels the front door
+opens (`gpu.tunnel_argv`: ssh `-R <port>:127.0.0.1:<worker_port>`, so the box needs no port but ssh) for the worker API
+and the tiers of this machine its entry reads as its CAS, the router's AC as its AC. The tunnels are `gpu.TUNNELS` ssh connections, each one TCP flow (one sshd drops at once, as its MaxStartups drops
+connections that arrive together, is opened again, `gpu.TUNNEL_TRIES` times in all), the
+worker's stores dialing all of them (`gpu.tunnel_ports`): one flow carried ~10 MB/s at Modal's 77 ms whatever the
+cipher, sixteen ~18 MB/s, and the line ~50 MB/s to a near edge (2026-11-29). The CAS it executes from lives on the box -- a filesystem store over the tiers its entry
+reads ([the reach table](router.md#the-reach-table)), seeded by the prepared image -- so a blob it already holds never crosses the
+home link; what it lacks it reads from the tiers it reads, nearest first, and its outputs it writes to the tiers it
+writes, its action results to the router. A step's longest run there is the box's lifetime (the
+worker's `max_action_timeout_s`, its start's `minutes`), each step's own timeout enforced within it: a test's by the
+worker, a device action's `action_timeout_s` by the entrypoint (`boxes.STEP_TIMEOUT`: the worker hands it the property
+and its side channel, so a step past it ends as the worker's timeout), and every step's run ends before the box's end
+(`boxes.DEADLINE`: the step's timeout or the box's end less 90 s, whichever comes first; [placement](placement.md#placement)). A box up (`gpu.up`: started by this machine and
+its tunnel open) is a warm worker to the router's placement. Under a router of boxes alone (no BuildBuddy entry, so no default route) the workspace rc
+keeps every action of Bazel's host platform here (`platforms.HOST_RESOLVED`'s
+`--allowed_strategies_by_exec_platform=@@platforms//host:host=linux-sandbox,local`; Bazel's alias of the host platform
+names no resolved platform, and Bazel 9.3.1 names the module's repository `platforms` in every workspace). This
+machine's own platform's line is the local sandbox's (`linux-sandbox`, [above](gpu-routing.md#the-local-sandbox)), by the injected
+repository's canonical name, and it binds only the tests routed to `local`: Bazel 9.3.1 filters a test's spawn by its
+`test` exec group's platform -- a line for the host platform moved a local test's build actions and not its test, and one
+for `local` left a test routed to a pool's platform where it was (2026-11-29). A line naming `@host_platforms//:local`,
+an apparent name, matches no platform (Modal's trial of 2026-11-29 ran its remote tiers here beside one, for a cause
+not yet placed).
+
+**The prepared image** (`gpu.prepare_script`, `bazel --gpu prepare` on a running box, saved by `bazel --gpu image
+FAMILY`): the provider's GPU image (its driver), the container runtime and its GPU support
+(`container.Docker.install_shell`), the pinned devbox_base, THE WORKER IMAGE (the base and the worker layer, written
+under `/var/lib/fsla-box-layer` -- its releases fetched on the box by their pins -- and built there, its tag in
+`/etc/fsla-box/worker-image`: [the one worker](worker.md#the-one-worker)), the pinned NativeLink (installed by its release archive's digest,
+`gpu.NATIVELINK_MARK`: every fork release prints the same `--version`), the worker's and its relays' units, the box's own idle guard
+(`fsla-box-idle.service`, below), and what its platforms
+grant: the driver's counters open to every user at boot (`gpu_counters`, `NVreg_RestrictProfilingToAdminUsers=0`) and
+the clock lock (`gpu_clock_lock`) of the host agent, which runs on every box as a system service
+(`/usr/local/sbin/fsla-host-agent`, `fsla-host-agent.service`, root: the quiet lock every action holds, and the clock lock
+at the card's default level where its platforms grant `gpu_clock_lock`, its clock backend none else; [the host
+agent](../machine/host-agent.md#the-host-agent); a Modal sandbox runs the agent's file from its setup, its clock backend none), whose offer the
+box's start reads and records, so the router places a step that locks the clock there exactly when it offers it. Nothing locks the clock at
+boot: a box an earlier recipe prepared has its boot guard (`fsla-box-clock.service`) and its sudoers rule for the clock
+(`/etc/sudoers.d/fsla-box-clock`) removed and its clock reset. No action gets another
+privilege: the worker's container holds no capability, and Bazel's linux-sandbox in it gets its user namespaces from two
+profiles (`fsla_devtools.graph.box_sandbox`), never `seccomp=` or `apparmor=unconfined`: a seccomp
+profile (`/etc/fsla-box/seccomp.json`: docker's default, moby/profiles `box_seccomp_default.json`, with exactly `clone`,
+`mount`, `pivot_root`, `sethostname`, `setdomainname` and `umount2` allowed, each one linux-sandbox fails without) and, on a host with AppArmor, a profile `fsla-box-action` (docker's own with `userns,` and the mounts allowed)
+that lifts `kernel.apparmor_restrict_unprivileged_userns` for that container alone, the host's sysctl left at 1. The
+sandbox also mounts a fresh proc, which the kernel allows in a user namespace only while the container's proc is fully
+visible, so docker's masks over /proc and /sys move into that profile: `systempaths=unconfined` drops the masking mounts
+and `fsla-box-action` denies every masked path and every write under a read-only one (docker's own lists), in the
+container and in each sandbox in it. The recipe writes the host's options (`/etc/fsla-box/security-opts`; a host
+without AppArmor keeps docker's masks) and the worker container's run reads them.
+`python -m fsla_devtools.graph.box_sandbox prove BAZEL` is the desk's proof under docker (needs no AppArmor, which
+WSL lacks). A box holds the digest of the recipe that prepared it (`/etc/fsla-box/recipe`). THE BOX IMAGE IS A CACHED BUILD
+OUTPUT (amendment 8): a start whose box booted from an image of another recipe prepares it itself (`gpu.refreshed`: the
+recipe over ssh), saves its disk as the family's newest image, named by the recipe's digest
+(`box_nebius.IMAGE_LABEL`), deletes the family's images but its last two (`box_nebius.prune_images`, `KEEP_IMAGES`) and
+resumes the box from its own disk, prepared -- so the next start boots prepared; where the recipe fails there the start
+stops before its worker, naming `bazel --gpu prepare`. An image saved after warm runs holds the box's CAS, so a box booted from it reads its environment from its
+own disk.
+
+<a id="the-warm-up"></a>**The warm-up** (`fsla_devtools.graph.warmup`, Blake, 2026-11-29: a provider warms its own cache at start). The
+extracted packages a step reads -- the lock's wheels, the CUDA toolkit, the host toolchain -- are gigabytes the
+provider can fetch from their origins itself, so they never cross the home link. The front door records each workspace's pinned archives (`warmup.record`, in `host.build_cache`'s `warm/`, rewritten when
+its locks change): the lock's wheels (each `pip.parse`'s requirements lock, its digests matched to URLs by the pip
+facts in MODULE.bazel.lock, the most specific wheel for CPython at the parse's `python_version` on linux x86_64, as
+rules_python selects it) and the archives of the fsla-devtools pins the MODULE.bazel names (the CUDA toolkit's
+components by its redistributable manifest, the host toolchain's RPMs, a pinned release). A cold start (the provider
+makes or resumes the box) warms the archives of every workspace recorded within `warmup.WARM_DAYS` before the worker
+starts (`gpu.warm`; a start that stopped at an image this recipe has not prepared owes it to the start after
+`bazel --gpu prepare`): `warm_store.py` (standard library only, `rpm_root.py` beside it) runs on the provider, fetches each
+archive by its URLs, checks its digest, unpacks it and stores every file as a blob of the provider's own store that
+outlives a box, at NativeLink's layout (`d2/<sha256>-<size>-0`, which the store loads at its start) -- a box's worker
+CAS on its disk; Modal's Volume, from a sandbox of cores alone with its network open (the GPU sandbox's is cut) before
+the GPU sandbox mounts it, none made when the Volume's markers name every archive. It is idempotent (an archive whose
+marker is there and whose blobs the store holds is not fetched; a held blob is never written again), bounded (no
+archive is fetched once the store holds its bound: the box's `gpu.BOX_CAS_GB`, the Volume's `cache_max_gb`, whose sweep
+drops the marker of an archive it evicted a blob of) and never fails a start (a failed archive comes over the link as
+before). Its window is the start's `warm` (`began`, `ended`, what it fetched and stored), taken out of the cold start's
+wait and billed start (`gpu.cold_start`'s `warm_secs`), so the idle hold never learns it; Modal's warm-up sandbox is
+booked as its own session. What no lock names crosses the link as before: the workspace's own files and what it
+builds, and rules_python's interpreter (its URL is in rules_python's source). Measured on the desk with a stand-in
+box's worker (fsla-scratch `workflows/c7074ef4/provider-warmup-progress.md`, 2026-11-29): a cold start of fsla's
+sm_90a tiers read 6,563 MB from the router with an empty store and 115 MB after the warm-up (111 archives, 3,391 MB
+from their origins, 6,685 MB stored): the interpreter ~83 MB, fsla's own files ~28 MB.
+
+**Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/host.json`; measured 2026-11-29 in
+fsla-scratch `workflows/c7074ef4/modal-provider-progress.md`). Its calls go through Modal's own client, run by that
+client's interpreter (`box_modal_sdk`), which reads its token from its own config. A box is a Modal Sandbox:
+- **the thin image**: the pinned devbox_base by its digest, openssh-server added without upgrading any of its
+  packages, the pinned NativeLink; it changes only with those pins. The action's entrypoint, the worker's launcher,
+  the idle watcher and the session's end go in over ssh at start (`box_modal.setup_script`), never as an image layer.
+  An action runs in the sandbox itself (the pinned devbox_base with the GPU), its outbound network cut but for the
+  loopback, as on a box; the worker reaches the router through the same tunnel, sshd on Modal's TCP tunnel;
+- **the CAS the worker executes from**, its entry's reach: the sandbox's disk, its own tier `volume` (a filesystem
+  store on a Modal Volume, v2: it outlives every sandbox, so a blob crosses the home link once), then the tiers of this
+  machine and BuildBuddy it reads. Outputs go to the tiers it writes, results to the router. Two sandboxes may share the Volume: its names are digests, so its last-write-wins is
+  harmless, and a sandbox sees only its mount's snapshot;
+- **the Volume's bound** (`cache_max_gb`, 200; Modal bills a Volume above 1 TiB): at each session's end the sandbox
+  stops its worker, records the last use of every Volume blob its disk holds (its mtime), evicts the least recently
+  used until the Volume's CAS is under the cap, and syncs. No in-flight read loses a blob: the worker is stopped
+  first, and another sandbox sees no delete until a reload, which Modal refuses while a file is open;
+- **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after the idle hold with no action
+  (the idle hold, below: its cold starts' median, 175 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
+  at a GPU's fraction of the price;
+- **the money**: every running minute at the settings' rates (`gpu_dph`, `cpu_dph` a core, `mem_dph` a GiB: Modal's
+  sandbox rates), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
+
+| setting | what it is |
+|---|---|
+| `key_file` | Modal's token file (its client's config; checked by existence and mode, never read) |
+| `book` or `ceiling`, `log`, `ssh_key` | the spend book (its path, or the ceiling of the default one), the call log, the key root in the sandbox takes |
+| `idle_secs`, `idle_max_secs` | the idle hold in place of its cold starts' median, its most (600 s) |
+| `app`, `volume`, `cache_max_gb` | the Modal app the sandboxes belong to (`fsla-box`), the Volume (`fsla-box-cas`), its bound |
+| `gpu`, `cpu`, `memory_gib` | the sandbox's shape (`H100!`, 4, 32) |
+| `gpu_dph`, `cpu_dph`, `mem_dph` | the booked rates ($3.95, $0.1419, $0.024 an hour) |
+| `minutes`, `run_usd`, `month_usd` | a start's cap (15, the trial cap; Modal's sandbox maximum is 24 hours, `box_modal.MAX_MINUTES`, a longer cap refused), its own dollar cap ($2), the month's ($30) |
+| `credits_usd` | the plan's monthly credits ($30): a step is priced at 0 while what is left of them this month covers its worst case, at the list price after ([placement](placement.md#placement)) |
+| `python` | the interpreter of Modal's own client |
+
+**The spend book** (`boxes.Book`, `boxes.book`): each provider entry's `book` path (an explicit one, such as a book in
+a scratch checkout, keeps working), or by default `books/<kind>.json` in the dev config's directory, made on first use
+with the entry's `ceiling` -- a start with no book and no ceiling is refused. Every read-modify-write holds the book's own
+file lock (`.<book>.lock`), so two worktrees booking at once lose no session, and its new text is synced, renamed over
+it and its directory synced. When `bazel --gpu destroy` books a session, the book is committed in the git checkout that
+holds it (that file alone) and pushed where that commit is the branch's only one ahead of its upstream; a book in no
+checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
+ceiling, the box by its path).
+
+**The idle hold** (Blake, 2026-11-29: a box holds idle about its measured cold start, and as that start comes down the
+hold comes down too). A start is COLD exactly when the provider's `start` or `resume` runs (a live worker reused, a
+tunnel reopened, records nothing), and its cold start is the time from the start's request to its first action
+beginning its command: its boot, its worker registered, then the time that action's inputs took to stage (the age of
+its directory when the action's entrypoint began, marked on the box under `/run/fsla-box`) -- never the action's own
+run, nor the wait for work after a start by hand. Each is labelled by its kind, which the provider's `start` and
+`resume` return (`Box.start_kind`, `boxes.START_KINDS`: a Nebius box `from_image`, `fresh` where this recipe had not
+prepared its image, `resume_stopped`; a Modal `sandbox`, with whether its Volume held the cache, `volume_warm`), and by
+the digest of the locks of the workspace it ran in (`gpu.environment_digest`): one whose digest differs from its
+provider's previous one is `new_environment` and never counted. Each sample holds four times -- `asked` (the start's
+request), `billing_begins` (when its provider began billing it, as the provider declares: a Nebius VM's RUNNING, a
+Modal sandbox created), `worker_ready` (its worker registered) and `first_step` -- its wait (`secs`, asked to first
+step: the time value's, [placement](placement.md#placement)) and its billed start (`billed_secs`, billing's start to first step:
+the money's); a sample from before the split is its wait. The minder (`gpu.mind`, armed by every start, logged
+beside the box's state) records it in the box's state, and its session's record in the book carries it
+(`cold_starts`), with the time the box was held idle (`idle_minutes`, booked as running time). The hold is the median
+of the last five cold starts of the kind it avoids (the provider's `avoids`: a Nebius box's is a resume, since an idle
+one is stopped; Modal's a sandbox on the warm Volume), its provider's declared cold start until three exist
+(`cold_start_secs`: Modal 175 s, about 23 s to its worker registered and 150 s of staging from the Volume; a Nebius box
+320 s, a resume's 75 s and a first run's 245 s over a warm one), clamped to [30 s, `idle_max_secs`, 600 by default];
+the entry's `idle_secs` replaces it; and no hold passes what is left of the box's lifetime (its start's `minutes`) or
+of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
+second: `gpu.hold_bound`). The minder stops a box that does not end itself -- its disk kept -- once no action is in
+flight and none began for the hold; a Modal sandbox is given its hold at its start and ends itself at it.
+
+**The box's own idle guard** (`boxes.IDLE_GUARD`, `fsla-box-idle`: a unit of the prepared image from every boot, and
+the sandbox's watcher): the minder and the watchdog run on this machine, and a desk asleep, rebooted or shut down runs
+neither, so the box ends itself once no action is in flight and none began for its idle hold plus two minutes
+(`boxes.IDLE_MARGIN_SECS`) -- a box powers itself off (stopped, its disk kept; the next start resumes it), a sandbox
+ends its session and stops -- the hold written to the box at its start and at each change (`/etc/fsla-box/idle-hold`);
+a hold absent or not a number ends nothing, and the box's own `shutdown -h` at its start's cap is its absolute end.
+Proven on real boxes (2026-11-29, fsla-scratch `workflows/c7074ef4/gpu-night-progress.md`): a Nebius H100 cut off from
+the desk mid-session (its minder and tunnels killed) powered itself off at its hold of 320 s and the margin after its
+last action, the guest's own power-off and the provider's STOPPING then 4 minutes more; a Modal sandbox ended itself
+at its hold of 175 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
+next boot. Modal offers
+no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants it is refused.
+
+**The lifetime** (`fsla_devtools.graph.gpu`, one box a provider entry, the router's first unless `--provider KIND`
+names one; the router's placement starts a box on demand, `start --for-secs`):
+
+```bash
+bazel --gpu [--provider KIND] start [--command ID] [--pid N] [--idle-hold S] [--minutes N] [--for-secs S]   # rent (or resume) the box, reach it, open the tunnel, start its worker
+bazel --gpu boxes [--json]        # the boxes the router's log says are up, their state and idle time
+bazel --gpu status                # the box by its provider's two reads, the tunnel, the worker, the book
+bazel --gpu prepare               # run the prepared image's recipe on the running box
+bazel --gpu image FAMILY          # stop the box and save its disk as an image of FAMILY
+bazel --gpu stop                  # close the tunnel, stop the box (its disk kept); `start` resumes it
+bazel --gpu destroy               # end its session, close the tunnel, destroy the box and its disk, book it
+bazel --gpu ssh COMMAND           # a command on the box as root
+bazel --gpu mind                  # (armed by start) record the cold start, stop the box after its idle hold
+bazel --gpu price                 # the provider's price: its source of truth's, else its estimate
+bazel --gpu reconcile             # the book against the provider's billed total, where its API gives one
+```
+
+A start is refused when the book plus its worst case passes the ceiling, or a provider's own caps (`limits`): a start
+by hand's is the cap's minutes at the cap price; a start on demand's (`--for-secs`, one step's timeout) its cold start,
+the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. NO TASK OR AGENT OWNS A BOX (Blake,
+2026-12-01: the router knows Bazel, not our tasks; boxes are the router's resource, shared as it decides): a box is named
+for its provider, its start time and the id of the command that started it (`fsla-box-<provider>-<time>-<command>`;
+`hand` for a start by hand, `--command ID --pid N` as the placer passes them; `router` where the step carried no
+command id), and the router's log is its record. The
+front door sends each build, test and run command's id and process to the router (`x-fsla-command`, `x-fsla-pid`
+headers); it prints on the command's own output each box started on demand for its steps (provider, the step, what sent
+it there: `gpu_counters`, `gpu_clock_lock`, ... else a GPU, and the box's name), reading the placer's `start` records by
+the command's id. THE BOX LOG is `placements.jsonl` in the router's state directory (graph/boxlog.py), the
+placer's own log extended rather than a SQLite beside it: each process that rents a box (the start, its minder, a stop)
+appends one whole line with one `O_APPEND` write, which needs no lock, and the front door already tails it. It holds each
+action placed (`place`: step digest, `program` its mnemonic, `needs`, the `box` provider and `chosen` executor, the
+`command` and `pid` that asked, the time, the idle hold it asked; `done` ends it) and each box's lifecycle (`box` lines:
+`start`, `ready`, `idle` since and its hold, `busy`, `hold`, `stop`, `end` with the session's minutes and dollars).
+`bazel --gpu boxes [--json]` prints the boxes the log says are up now, each with its state (`starting`, `busy`, `idle`,
+`stopped`) and idle time, and flags one idle past its hold (its minder gone: its hold, the guard's 120 s margin, the guard's
+30 s poll and the minder's 15 s, `boxlog.SLACK_SECS`); the machine's box watch reads it.
+THE ROUTER POLLS ITS PROVIDERS (Blake, 2026-12-01; `graph/boxpoll.py`): its supervisor reads each provider's listing every
+60 s (one API call, no money; the minute a box can run unlogged is under the 195 s at which a box is called abandoned) and
+reconciles the log with it: a box the log has up that the listing lacks and the provider's own status read confirms gone
+is recorded `end` (`by` `poll`; where this machine's state names it, `gpu.settle_gone` books its session, else its dollars
+are the provider's rate over its minutes, `estimated`: the providers bill by the hour for the whole app or project, never
+by the box); a box the provider lists that the log never knew, seen in two polls running and named by no state of this
+machine, is recorded as a `start` with `found` and flagged by `bazel --gpu boxes`. A listing that did not answer is skipped,
+never read as empty.
+A COMMAND'S OWN IDLE HOLD: `--gpu_idle_hold=<minutes>` on a build or test command (0: none) is how long a box its steps ran
+on stays after its last step, carried as the `x-fsla-idle-hold` header (no part of any action's key) and logged on the
+`place` line. The box keeps the longest hold any command asked within the last hour (the log's `HoldWatch`), else the default
+hold, never past the box's lifetime or the money left; a hold of 0 is 30 s (`ZERO_HOLD_SECS`: the settle between
+a command's steps) and waits for an action that began after the ask. The minder (and a Modal sandbox, given its hold at
+its start by `--idle-hold`) ends the box itself, so no recipe starts or destroys one by hand.
+The provider's watchdog deletes the box
+at the cap, and the box holds its own `shutdown -h` at the same cap. The state (`gpu/<kind>.json` in the router's state
+directory, `gpu.state_path`) names each provider's box, so
+a second start takes the same box, never a second one; a box its own guard stopped is resumed. A BOX IS ITS ROUTER'S
+(T52): the router's state directory is what makes a router one (its lock, its state, its placer, its desk), so a session's
+private router (a dev config and build cache of its own) and the machine's never see each other's boxes, and neither
+refuses the other's starts; a box recorded where an older devtools kept the state (`host.build_cache`'s `gpu/`,
+`gpu.legacy_path`) refuses a start of its kind until that box is ended and its file removed.
+
+## Why
+
+No why is stated beyond the what.

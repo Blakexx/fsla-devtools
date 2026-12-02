@@ -1,7 +1,7 @@
 """THE MODAL BOX PROVIDER (fsla_devtools.graph.boxes' interface): a Modal Sandbox holding one GPU, billed by the
-second, reached like any box (README.md#gpu-boxes). Its calls go through Modal's own client, run by that client's
-interpreter (`box_modal_sdk`, `settings["python"]`), which reads its token from its own config: this module reads no
-credential.
+second, reached like any box (docs/specs/router/gpu-boxes.md#gpu-boxes). Its calls go through Modal's own client, run by
+that client's interpreter (`box_modal_sdk`, `settings["python"]`), which reads its token from its own config: this module
+reads no credential.
 
 THE SANDBOX (measured 2026-11-29, fsla-scratch workflows/c7074ef4/modal-provider-progress.md): the thin image -- the
 pinned devbox_base by its digest, openssh-server added without upgrading any of its packages, the pinned NativeLink --

@@ -140,7 +140,7 @@ device_session(
 
 #: A CPU INSTRUMENT AND ITS RECORD: the stub tool's JSON over one file, a build output, and its store target, which
 #: `bazel build` stores at `@fsla_devtools//tests/rules:store_probe` through the store step -- the one action that
-#: writes into the store, in this machine's sandbox, whose results mount is all it sees of the host (README.md#the-store-step)
+#: writes into the store, in this machine's sandbox, whose results mount is all it sees of the host (docs/specs/measurement/instruments.md#the-store-step)
 instrument(
     name = "probe",
     arguments = ["$(rootpath //:tests/fake_entries.py)"],

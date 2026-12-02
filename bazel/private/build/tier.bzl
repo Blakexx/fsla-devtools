@@ -3,7 +3,7 @@ locks taken by the tests themselves. A device tier or lane is one that declares 
 by execution platform: the needs constrain its `test` exec group, the backend of the platform that resolves says how it
 runs (in the hermetic sandbox here, or as an executor's action) with what environment and dev config, both inputs, and
 that platform's exec properties (its architecture, grants and pool, or this machine's devices) are its pass's key; a
-machine none of whose platforms serves the needs skips it (README.md#gpu-routing). A device test reads no path of the
+machine none of whose platforms serves the needs skips it (docs/specs/router/gpu-routing.md#gpu-routing). A device test reads no path of the
 checkout.
 """
 

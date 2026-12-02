@@ -2,7 +2,7 @@
 (`bazel/private/build/gpu.bzl`'s `NEEDS`) and a machine's execution platforms carry, and the backend toolchains. The
 platforms a step runs on are the machine's, written by the front door from the dev config into `@host_platforms`
 (`fsla_devtools.graph.platforms`); the only platforms here are the analysis-only ones (`analysis_<arch>`, below), on
-which nothing runs. No repository names a GPU provider. Docs: README.md#gpu-routing."""
+which nothing runs. No repository names a GPU provider. Docs: docs/specs/router/gpu-routing.md#gpu-routing."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
 load("//bazel/private/build:gpu.bzl", "ANALYSIS_ARCHS", "gpu_backend", "need_set_targets")
