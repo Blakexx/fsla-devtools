@@ -177,8 +177,9 @@ a scratch checkout, keeps working), or by default `books/<kind>.json` in the dev
 with the entry's `ceiling` -- a start with no book and no ceiling is refused. Every read-modify-write holds the book's own
 file lock (`.<book>.lock`), so two worktrees booking at once lose no session, and its new text is synced, renamed over
 it and its directory synced. When `bazel --gpu destroy` books a session, the book is committed in the git checkout that
-holds it (that file alone) and pushed where that commit is the branch's only one ahead of its upstream; a book in no
-checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
+holds it, found from the book's own absolute path (never the command's directory or a `GIT_*` variable: a booking made
+by a command running in another repository's worktree commits nowhere else; T344), that file alone, and pushed where
+that commit is the branch's only one ahead of its upstream; a book in no checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
 ceiling, the box by its path).
 
 **The idle hold** (Blake, 2026-11-29: a box holds idle about its measured cold start, and as that start comes down the

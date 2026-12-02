@@ -285,6 +285,41 @@ class SpendBook(_Box):
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
         self.assertIn("?? other.txt", status.stdout)
 
+    def test_a_booking_from_another_repository_s_worktree_commits_only_in_the_book_s_repository(self):
+        import subprocess
+
+        def init(where):
+            subprocess.run(["git", "init", "-q", "-b", "main", str(where)], check=True)
+            for k, v in (("user.email", "t@example.invalid"), ("user.name", "t")):
+                subprocess.run(["git", "-C", str(where), "config", k, v], check=True)
+            (where / "f.txt").write_text("x\n")
+            subprocess.run(["git", "-C", str(where), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(where), "commit", "-q", "-m", "init"], check=True)
+
+        def count(where):
+            return subprocess.run(["git", "-C", str(where), "rev-list", "--count", "HEAD"], capture_output=True,
+                                  text=True).stdout.strip()
+        theirs, caller = self.root / "bookrepo", self.root / "callerrepo"
+        for r in (theirs, caller):
+            r.mkdir()
+            init(r)
+        (theirs / "b.json").write_text(json.dumps({"ceiling": 5.0, "sessions": []}))
+        (caller / "b.json").write_text("{}\n")
+        before = os.getcwd()
+        old = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_WORK_TREE")}
+        try:
+            os.chdir(caller)
+            os.environ["GIT_DIR"], os.environ["GIT_WORK_TREE"] = str(caller / ".git"), str(caller)
+            self.assertEqual(boxes.Book(theirs / "b.json").publish("a session"), "committed; not pushed (no upstream)")
+            #: a relative book path is made absolute where the book is made, not followed into the cwd later
+            self.assertEqual(boxes.Book("b.json").path, caller / "b.json")
+        finally:
+            os.chdir(before)
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(count(theirs), "2")
+        self.assertEqual(count(caller), "1")
+
     def test_the_entrypoint_marks_its_first_action_once_and_every_action_s_start(self):
         import subprocess
 
