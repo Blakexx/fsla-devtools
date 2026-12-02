@@ -90,8 +90,9 @@ class Targets(Tree):
         self.assertIsNone(self.read("fsla/a.py::C.stop", files))
 
     def test_a_name_a_package_root_gives_lazily_resolves_through_its_type_checking_imports(self):
-        files = self.plant({"fsla/__init__.py": ("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from fsla.a import C\n\n"
-                                                 "def __getattr__(name):\n    raise AttributeError(name)\n"),
+        root = ("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from fsla.a import C\n\n"
+                "def __getattr__(name):\n    raise AttributeError(name)\n")
+        files = self.plant({"fsla/__init__.py": root,
                             "fsla/a.py": "class C:\n    def go(self):\n        return 1\n"})
         self.assertEqual(self.read("fsla/__init__.py::C", files), self.read("fsla/a.py::C", files))
         self.assertIsNone(self.read("fsla/__init__.py::D", files))

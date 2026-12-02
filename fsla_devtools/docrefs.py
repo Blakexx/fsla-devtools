@@ -309,8 +309,8 @@ def _binds(stmt: ast.stmt, name: str) -> bool:
 
 
 def _module_scope(body: list[ast.stmt]) -> list[ast.stmt]:
-    """A module's statements, those under a top-level ``if TYPE_CHECKING:`` among them: the re-exports a lazily loading module (PEP 562) states
-    for its type checkers, which name where each public name is defined."""
+    """A module's statements, those under a top-level ``if TYPE_CHECKING:`` among them: the re-exports a lazily loading
+    module (PEP 562) states for its type checkers, which name where each public name is defined."""
     scope: list[ast.stmt] = []
     for stmt in body:
         guard = stmt.test if isinstance(stmt, ast.If) else None
