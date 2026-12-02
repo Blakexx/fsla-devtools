@@ -147,6 +147,10 @@ CREDITS_SECS = 600
 RESERVE_GRACE_SECS = 600
 #: the placer's socket in the router's state directory (fsla_devtools.graph.router.state_dir)
 SOCKET = "placer.sock"
+#: THE DRAIN (T315): the most a needed router restart waits for the steps placed and not ended to end, seconds; and the
+#: slack past it after which a placer left draining admits again by itself (a restart that never came)
+DRAIN_SECS = 600
+DRAIN_SLACK_SECS = 60
 #: THE SPEED OF THE DISPATCH PATH: a key file's row is read again after this many seconds, an idle hold after this many,
 #: and the steps' durations are written at most this often
 KEY_SECS = 10
@@ -660,6 +664,10 @@ class Placer:
         self.log_file: Any = None
         self.holds: dict[str, tuple[float, float]] = {}
         self.lock = threading.RLock()
+        #: set while the router admits new steps; cleared by a drain (`drain`), when `place` holds a first attempt
+        self.admitting = threading.Event()
+        self.admitting.set()
+        self.drain_until = 0.0
 
     @staticmethod
     def _entries(routing: dict) -> dict[str, dict]:
@@ -1132,13 +1140,39 @@ class Placer:
 
     def handle(self, request: dict) -> dict:
         op = request.get("op")
-        handler = {"place": self.place, "check": self.check, "done": self.done}.get(op)
+        handler = {"place": self.place, "check": self.check, "done": self.done, "drain": self.drain}.get(op)
         if handler is None:
             return {"refused": f"the placer has no op {op!r}"}
+        if op == "place" and not int(request.get("attempt") or 0):
+            self._admit()
         asked = time.perf_counter()
         with self.lock:
             self.waited_us = round((time.perf_counter() - asked) * 1e6)
             return handler(request)
+
+    def _admit(self) -> None:
+        """A new step's `place` held while the router drains for a restart (`drain`): its stream stays open, so Bazel
+        sees a slow start and no failure; released when the drain is cancelled or past its bound (a restart that never
+        came). A step's later attempt is never held -- it belongs to work in flight, which the drain waits on."""
+        while not self.admitting.is_set():
+            left = self.drain_until - time.time()
+            if left <= 0:
+                self.admitting.set()
+                return
+            self.admitting.wait(min(left, 5.0))
+
+    def drain(self, request: dict) -> dict:
+        """THE DRAIN (T315), `{"op": "drain", "on": true|false}`: on, no new step is admitted (`_admit`) and the answer
+        counts the steps placed and not ended (`in_flight`) -- the router's restart waits for it to reach 0, bounded;
+        off, admission resumes."""
+        if request.get("on", True):
+            if self.admitting.is_set():
+                self.drain_until = time.time() + DRAIN_SECS + DRAIN_SLACK_SECS
+            self.admitting.clear()
+            self._expire()
+            return {"in_flight": len(self.reserved), "operations": sorted(self.reserved)[:20]}
+        self.admitting.set()
+        return {"in_flight": len(self.reserved)}
 
     def _expire(self) -> None:
         now = self.now()
@@ -1433,6 +1467,21 @@ def socket_path(folder: Path) -> Path:
     return path
 
 
+def ask(folder: Path, request: dict, timeout: float = 10.0) -> dict:
+    """One request to the placer served in `folder` (a line of JSON each way); its answer, or `{"refused": why}` where
+    no placer answers or it does not know the op."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(str(socket_path(folder)))
+            sock.sendall((json.dumps(request) + "\n").encode())
+            return json.loads(sock.makefile().readline())
+    except (OSError, ValueError) as why:
+        return {"refused": f"no placer answered: {why}"}
+
+
 def spawn(folder: Path) -> subprocess.Popen:
     """THE PLACER'S PROCESS (`python -m fsla_devtools.graph.placement serve FOLDER`, the router's supervisor's child): its
     socket bound before this returns, its output in `FOLDER/placer.log`; it ends with its parent."""
@@ -1486,7 +1535,8 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
-           "SOCKET", "Step", "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
+           "SOCKET", "Step", "DRAIN_SECS", "ask",
+           "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
            "overdue_ends", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout",
            "time_value", "urgency_flags"]
 

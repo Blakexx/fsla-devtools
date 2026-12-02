@@ -7,12 +7,15 @@ each retry, learns each step's duration; and the providers' prices, credits and 
 of truth. Every provider here is a fake: no test rents, spends or calls a provider."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -781,6 +784,75 @@ class Socket(_Placement):
     def test_a_socket_path_past_a_unix_socket_s_length_is_refused(self):
         with self.assertRaises(SystemExit):
             placement.socket_path(Path("/" + "x" * 120))
+
+
+class Drain(_Placement):
+    """T315: a needed router restart waits for the steps in flight, bounded, and admits no new one meanwhile."""
+
+    def serve(self):
+        path = self.root / "router" / placement.SOCKET
+        path.parent.mkdir(parents=True, exist_ok=True)
+        server = placement._Server(str(path), placement._Handler)
+        server.placer = self.placer
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return self.root / "router"
+
+    def test_a_drain_counts_the_steps_in_flight_and_holds_a_new_one_until_it_ends(self):
+        folder = self.serve()
+        self.warm("nebius")
+        self.assertEqual(self.place(operation="inflight")["scheduler"], "NEBIUS_1")
+        self.assertEqual(placement.ask(folder, {"op": "drain", "on": True})["in_flight"], 1)
+        answers = []
+        held = threading.Thread(target=lambda: answers.append(self.place(operation="new")), daemon=True)
+        held.start()
+        held.join(0.5)
+        self.assertTrue(held.is_alive(), "a new step is admitted while the router drains")
+        #: the step in flight ends; a later attempt of work in flight is never held
+        self.placer.handle({"op": "done", "operation": "inflight", "scheduler": "NEBIUS_1", "outcome": "result",
+                            "seconds": 3.0})
+        self.assertEqual(placement.ask(folder, {"op": "drain", "on": True})["in_flight"], 0)
+        self.assertTrue(held.is_alive())
+        placement.ask(folder, {"op": "drain", "on": False})
+        held.join(5)
+        self.assertEqual(answers[0]["scheduler"], "NEBIUS_1")
+
+    def test_the_restart_waits_for_the_step_in_flight_and_logs_it(self):
+        folder = self.serve()
+        self.warm("nebius")
+        self.place(operation="inflight")
+        threading.Timer(1.0, lambda: self.placer.handle({"op": "done", "operation": "inflight",
+                                                         "scheduler": "NEBIUS_1", "outcome": "result"})).start()
+        began = time.time()
+        with redirect_stderr(io.StringIO()) as said:
+            left = router.drain(folder, bound=30, poll=0.1)
+        self.assertEqual(left, 0)
+        self.assertGreaterEqual(time.time() - began, 0.9)
+        self.assertIn("1 in flight", said.getvalue())
+        self.assertIn("drained after", (folder / "drain.log").read_text())
+
+    def test_the_drain_is_bounded_and_restarts_with_a_step_still_in_flight(self):
+        folder = self.serve()
+        self.warm("nebius")
+        self.place(operation="stuck")
+        with redirect_stderr(io.StringIO()):
+            left = router.drain(folder, bound=0.5, poll=0.1)
+        self.assertEqual(left, 1)
+        self.assertIn("bound reached", (folder / "drain.log").read_text())
+
+    def test_no_placer_to_drain_restarts_at_once(self):
+        with redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(router.drain(self.root / "router", bound=30), 0)
+        self.assertIn("no placer drains", said.getvalue())
+
+    def test_a_placer_left_draining_admits_again_past_the_bound(self):
+        self.warm("nebius")
+        self.placer.handle({"op": "drain", "on": True})
+        self.placer.drain_until = time.time() + 0.3
+        began = time.time()
+        self.assertEqual(self.place()["scheduler"], "NEBIUS_1")
+        self.assertGreaterEqual(time.time() - began, 0.25)
 
 
 #: the desk's card, as `host.devices` names it, and a need set the stand-in box serves on the same architecture

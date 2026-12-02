@@ -80,7 +80,7 @@ entrypoint holds the quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), ex
 **The settings follow the machine config**: the placer looks at `host.json` at most every half second and, where it
 changed, reads it again (`Placer.reload`: whole first, a config it refuses leaving the one in use) -- a provider's
 prices, caps and book, BuildBuddy's plan, the desk's slots, the time value -- with no restart of the router; an
-executor added or dropped is NativeLink's config, which restarts the router.
+executor added or dropped is NativeLink's config, which restarts the router. The socket's ops are `place`, `check`, `done` and `drain` (`{"op": "drain", "on": true|false}`: the restart's drain, [the restart](router.md#the-restart), holds new steps and counts `reserved`).
 
 **A test's XML spawn** (Bazel's `generate-xml.sh`, run on the test's own platform with no timeout: T108's finding) is CPU
 work: its program, which the fork names in the place request, places it on the desk's worker as CPU work (every GPU
