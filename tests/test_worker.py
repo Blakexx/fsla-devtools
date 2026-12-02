@@ -473,7 +473,6 @@ class SecondLayer(unittest.TestCase):
         self.until(set(), "the waiting step did not end")
 
 
-
 class OneWorker(SecondLayer):
     """Blake, 2026-12-02: THE DESK RUNS ONE WORKER -- all its cores, one memory part, every card offered; GPU actions
     serialize per card by the GPU lock and CPU actions share by the per-action memory accounting. Its entrypoint with
