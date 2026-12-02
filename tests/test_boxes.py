@@ -1183,6 +1183,40 @@ class Lifecycle(_Box):
         self.assertTrue(boxlog.current(records, t + 300)[0]["past_hold"])
         self.assertEqual((found["c"]["state"], found["c"]["dollars"]), ("stopped", 0.2))
 
+    def test_a_box_that_ended_itself_is_logged_ended_by_a_minder_whose_tunnel_closed_with_it(self):
+        """T241: the sandbox's end closed its tunnel, which ended the minder before it looked for the end."""
+        self.assertEqual(gpu.start(30), 0)
+        self.fake.ends_idle = True
+        self.fake.status = lambda box: boxes.Status("GONE", None, True)
+        state = gpu.read_state()
+        state["tunnel"] = None
+        gpu.write_state(state)
+        with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu, "close_tunnel"), \
+                mock.patch.object(gpu, "_book_session", wraps=gpu._book_session) as booked:
+            self.assertEqual(gpu.mind(), 0)
+        booked.assert_called_once()
+        self.assertEqual(boxlog.current(boxlog.read(), time.time()), [])
+        self.assertIsNone(gpu.read_state())
+
+    def test_the_idle_time_a_box_reads_a_second_apart_is_one_idle_not_a_reset(self):
+        self.assertEqual(gpu.start(30), 0)
+        now = int(time.time())
+        reads = iter([now - 300, now - 299, now - 300, now - 299])
+
+        def ssh(*a, **k):
+            try:
+                return mock.Mock(returncode=0, stdout=f"\n{next(reads)}\n\n{now}\n", stderr="")
+            except StopIteration:
+                state = gpu.read_state()
+                state["state"] = "stopped"
+                gpu.write_state(state)
+                return mock.Mock(returncode=0, stdout=f"\n{now - 300}\n\n{now}\n", stderr="")
+        self.ssh.side_effect = ssh
+        with mock.patch.object(gpu.time, "sleep"):
+            self.assertEqual(gpu.mind(), 0)
+        idle = [r for r in boxlog.read() if r["event"] == "idle"]
+        self.assertEqual(len(idle), 1)
+
     def test_a_commands_idle_hold_replaces_the_default_the_longest_of_the_recent_asks(self):
         log = Path(self.tmp.name) / "holds.jsonl"
         now = time.time()
@@ -1450,3 +1484,107 @@ class Marks(unittest.TestCase):
     def test_prepare_starts_the_box_s_own_guard_now(self):
         script = gpu.prepare_script(set())
         self.assertIn("systemctl restart fsla-box-idle.service", script)
+
+
+class Poll(unittest.TestCase):
+    """THE ROUTER'S POLL (fsla_devtools.graph.boxpoll): the box log reconciled with what each provider lists."""
+
+    T = 1000.0
+
+    def records(self):
+        t = self.T
+        return [{"t": t, "op": "box", "event": "start", "provider": "modal", "box": "up", "name": "n-up", "minutes": 70},
+                {"t": t, "op": "box", "event": "start", "provider": "modal", "box": "lost", "name": "n-lost", "minutes": 70},
+                {"t": t, "op": "box", "event": "start", "provider": "modal", "box": "old", "name": "n-old"},
+                {"t": t + 5, "op": "box", "event": "end", "provider": "modal", "box": "old", "gone": True}]
+
+    def run_poll(self, listed, strikes=None, gone=True, owned=None, settled=None):
+        from fsla_devtools.graph import boxpoll
+
+        return boxpoll.reconcile(
+            self.records(), listed, self.T + 600, confirm_gone=lambda *a: gone, owned=lambda kind: owned,
+            settle=lambda kind, box: settled.append(box) or True if settled is not None else True,
+            estimate=lambda kind, b, now: {"minutes": 10.0, "dollars": 0.5}, strikes={} if strikes is None else strikes)
+
+    def test_a_box_the_log_has_up_and_the_provider_no_longer_lists_is_recorded_ended(self):
+        events = self.run_poll({"modal": [{"id": "up", "name": ""}, {"id": "old", "name": ""}]})
+        self.assertEqual([(e["event"], e["box"], e["by"], e["gone"], e["dollars"]) for e in events],
+                         [("end", "lost", "poll", True, 0.5)])
+
+    def test_a_listing_that_did_not_answer_or_a_status_that_does_not_confirm_ends_nothing(self):
+        self.assertEqual(self.run_poll({"modal": None}), [])
+        self.assertEqual(self.run_poll({"modal": [{"id": "up", "name": ""}]}, gone=False), [])
+
+    def test_the_box_this_machines_state_names_is_booked_by_its_settling_not_by_a_second_end(self):
+        settled = []
+        self.assertEqual(self.run_poll({"modal": [{"id": "up", "name": ""}]}, owned="lost", settled=settled), [])
+        self.assertEqual(settled, ["lost"])
+
+    def test_a_box_the_log_never_knew_is_recorded_and_flagged_at_its_second_poll_only(self):
+        strikes = {}
+        listed = {"modal": [{"id": "up", "name": ""}, {"id": "old", "name": ""}, {"id": "stray", "name": "s"}]}
+        first = [e for e in self.run_poll(listed, strikes) if e["event"] == "start"]
+        self.assertEqual(first, [])
+        second = [e for e in self.run_poll(listed, strikes) if e["event"] == "start"]
+        self.assertEqual([(e["box"], e["found"], e["command"]) for e in second], [("stray", True, None)])
+        #: a box this machine's state names is a start's own, never found
+        self.assertEqual([e for e in self.run_poll(listed, {}, owned="stray") if e["event"] == "start"], [])
+
+    def test_a_found_box_is_up_in_the_log_and_flagged_in_its_report(self):
+        records = [{"t": self.T, "op": "box", "event": "start", "provider": "modal", "box": "stray", "name": "s",
+                    "command": None, "pid": None, "found": True}]
+        found = boxlog.current(records, self.T + 10)
+        self.assertTrue(found[0]["found"])
+        out = io.StringIO()
+        with mock.patch.object(boxlog, "read", return_value=records), mock.patch("sys.stdout", out):
+            boxlog.report()
+        self.assertIn("FOUND BY THE POLL", out.getvalue())
+
+    def test_the_poll_writes_what_it_reconciles_to_the_log_and_a_failing_listing_is_no_empty_one(self):
+        from fsla_devtools.graph import boxpoll
+
+        class Provider:
+            ends_at_cap = True
+
+            def __init__(self, answer):
+                self.answer = answer
+
+            def listing(self):
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer
+
+            def status(self, box):
+                return boxes.Status("GONE", None, True)
+
+            def cost(self, running, minutes):
+                return round(minutes / 60, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "placements.jsonl"
+            lines = [{"t": time.time() - 600, "op": "box", "event": "start", "provider": "modal", "box": "lost",
+                      "name": "n", "minutes": 70}]
+            log.write_text("".join(json.dumps(r) + "\n" for r in lines))
+            poll = boxpoll.BoxPoll(["modal"])
+            with mock.patch.object(boxlog, "path", return_value=log), mock.patch.object(gpu, "read_state", return_value=None):
+                poll.cache["modal"] = ({}, Provider(RuntimeError("down")))
+                self.assertEqual(poll.once(), [])
+                poll.cache["modal"] = ({}, Provider([]))
+                events = poll.once()
+                self.assertEqual([(e["box"], e["by"], e["estimated"]) for e in events], [("lost", "poll", True)])
+                self.assertEqual(boxlog.current(boxlog.read(log), time.time()), [])
+                self.assertEqual(poll.once(), [])
+
+    def test_a_box_started_for_a_step_with_no_command_is_named_for_the_router_not_a_hand(self):
+        from fsla_devtools.graph import placement
+
+        argv = placement._start_command("modal", 60, None)
+        self.assertEqual(argv[argv.index("--command") + 1], placement.ROUTER_COMMAND)
+        self.assertIn("abc", placement._start_command("modal", 60, None, "abc"))
+        self.assertEqual(boxes.box_name("modal", "s", placement.ROUTER_COMMAND), "fsla-box-modal-s-router")
+
+    def test_a_run_carries_its_command_id_as_a_build_and_a_test_do(self):
+        from fsla_devtools.graph import front_door
+
+        self.assertEqual(front_door.RUNS, ("run",))
+        self.assertNotIn("run", front_door.BUILDS + front_door.TESTS)

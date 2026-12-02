@@ -98,6 +98,8 @@ TIME_VALUE_HEADER = "x-fsla-time-value"
 #: the client header naming the command itself (an id the front door makes): the start a step makes on demand is logged
 #: with it (`Placer.place`'s "start"), and the front door prints it on the command's own output (`Announcer`)
 COMMAND_HEADER = "x-fsla-command"
+#: the command a box started on demand is named for where its step carried no command id
+ROUTER_COMMAND = "router"
 #: the client header naming the command's front door process (its pid), for the router's log of the actions it places
 PID_HEADER = "x-fsla-pid"
 #: the client header carrying the command's own idle hold, seconds (`--gpu_idle_hold=<minutes>`; 0: end its box as soon
@@ -488,7 +490,9 @@ def _start_command(kind: str, timeout: float, replace: str | None, command: str 
     requesting command `command` (its id and process, for the box's name and the router's log), after ending a box too
     short-lived (`replace`: its stop or destroy)."""
     gpu = [sys.executable, "-m", "fsla_devtools.graph.gpu", "--provider", kind]
-    start = [*gpu, "start", "--for-secs", str(int(timeout)), *(["--command", command] if command else []),
+    #: a step that came with no command id (a client that is no front door's command) is the router's own start, named so
+    #: (`ROUTER_COMMAND`), never `hand`: no hand started it
+    start = [*gpu, "start", "--for-secs", str(int(timeout)), "--command", command or ROUTER_COMMAND,
              *(["--pid", pid] if pid.isdigit() else []),
              *(["--idle-hold", str(idle_hold)] if idle_hold is not None else [])]
     if not replace:
@@ -1337,9 +1341,9 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 
 
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
-           "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "SOCKET", "Step",
-           "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of", "queue_wait", "reconcile",
-           "serve", "socket_path", "spawn", "step_timeout", "time_value", "urgency_flags"]
+           "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
+           "SOCKET", "Step", "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
+           "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout", "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":

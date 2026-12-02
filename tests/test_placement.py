@@ -206,7 +206,7 @@ class Objective(_Placement):
         #: Modal's 175 s start at $30 an hour of waiting, its credits pricing it at 0; the box's 320 s and its money
         self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
         self.assertEqual(self.started[0][0], "modal")
-        self.assertEqual(self.started[0][1][-4:], ["modal", "start", "--for-secs", "30"])
+        self.assertEqual(self.started[0][1][-6:], ["modal", "start", "--for-secs", "30", "--command", "router"])
 
     def test_a_short_step_with_a_warm_box_stays_on_the_box(self):
         self.warm("nebius")

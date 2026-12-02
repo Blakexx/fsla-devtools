@@ -130,6 +130,14 @@ class Nebius:
                                 timeout=120)
         return as_json(out).get("items", []) if code == 0 else None
 
+    def listing(self) -> list[dict] | None:
+        """The instances the project lists, each `{"id", "name", "state"}` (the router's poll), or None where it did not
+        answer."""
+        items = self._list("instance")
+        return None if items is None else [
+            {"id": i.get("metadata", {}).get("id"), "name": i.get("metadata", {}).get("name", ""),
+             "state": i.get("status", {}).get("state", "?")} for i in items]
+
     def absent(self, kind: str, rid: str) -> bool:
         """`kind` ("instance" or "disk") `rid` is gone: its record says NotFound AND a successful listing lacks it."""
         _, _, gone = self._get(kind, rid)

@@ -1023,10 +1023,13 @@ def mind(kind: str | None = None) -> int:
     while True:
         time.sleep(MIND_SECS)
         state = read_state(kind)
+        #: a box that ended itself closed its own tunnel: its end is looked for BEFORE the tunnel's closing ends the
+        #: minder, or its session is never booked nor its end logged (T241: Modal's sandbox, ended by its guard)
+        if getattr(provider, "ends_idle", False) and state and state["box"]["id"] == box \
+                and settle_gone(kind, provider, settings, box):
+            return 0
         if not up(state) or state["box"]["id"] != box:
             print(f"gpu: the {kind} box {box} is down: the minder ends", flush=True)
-            return 0
-        if getattr(provider, "ends_idle", False) and settle_gone(kind, provider, settings, box):
             return 0
         bound = hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"])
         asked = watch.asked(kind)
@@ -1049,6 +1052,10 @@ def mind(kind: str | None = None) -> int:
         marks = read_marks(done.stdout)
         #: THE BOX'S IDLE TIME in the router's log: idle since its last action began (or the minder's start), and busy again
         seen = None if marks["busy"] else round(max(since, marks["last"] or 0.0))
+        #: the box's clock is read in whole seconds against this machine's, so the same last action reads a second apart
+        #: from one poll to the next: that is no new idle (T241: the idle counter that seemed to reset)
+        if seen is not None and shown is not None and shown != "unset" and not shown_busy and abs(seen - shown) <= 2:
+            seen = shown
         if (seen, marks["busy"]) != (shown, shown_busy):
             boxlog.event("busy" if marks["busy"] else "idle", kind, box, state["box"].get("name", ""),
                          **({} if marks["busy"] else {"since": seen, "hold": hold}))
