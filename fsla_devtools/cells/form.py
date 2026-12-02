@@ -10,6 +10,9 @@ A cell is an input: what a measurement or a test runs on, drawn from the seed it
     producer   one routing level's logits at a logit gain, with the mask and the activation they are solved at
                (`fsla_devtools.cells.producer`)
     qkv        attention's queries, keys and values (`fsla_devtools.cells.qkv`)
+    decode     one decode step's input: the token's routing on each level-side of its write head and its ``group`` read
+               heads, drawn at a stated density, its values, and the state the step steps from
+               (`fsla_devtools.cells.decode`)
 
 -- and every kind is described by the same fields (`Cell`), a field a kind does not read held at its default. A reader
 refuses a cell by a FACT of the cell -- its routing's widths or depth, its value width, its decode steps, its backing,
@@ -23,13 +26,17 @@ level (`read`, one tuple a read head, or one tuple every head reads by). An entr
     softmax, entmax<a>   a layer's or a producer's activation on the level
     tied                 a read entry: the level's read IS the write side's (one draw, or one solve)
 
-so a layer and a carry cell state their routing the same way. A CORNER carry draw -- a named region a per-level draw
+so a layer, a carry and a decode cell state their routing the same way. A CORNER carry draw -- a named region a per-level draw
 does not reach (`carry.CORNERS`) -- and the two DEGENERATE draws state their topology alone and are their `draw` word.
 
 THE NAME is `name(cell)`:
 
     <kind>-<routing>-<widths>-T<tokens>[-q<group>][-dv<width>][-sup<support>][-<backing>][-<state>][-h<heads>]
         [-g<gain>][-dec<steps>][-<dtype>]
+
+A DECODE cell is one step, so its name spells no tokens:
+
+    decode-<routing>-<widths>[-q<group>][-dv<width>][-<state>][-h<heads>]
 
 `routing` is the wiring read off the entries -- `dense`, `alt` (the write side sparse at the even levels, the read side
 at the odd), `read` or `write` (that side sparse at level zero alone), `tied` -- and the level operator where it is not
@@ -48,13 +55,14 @@ import dataclasses
 import re
 from dataclasses import dataclass
 
-KINDS = ("carry", "layer", "producer", "qkv")
+KINDS = ("carry", "layer", "producer", "qkv", "decode")
 #: the dtypes a cell is drawn in, by the torch dtype each names
 DTYPES = {"bf16": "bfloat16", "fp32": "float32"}
 #: a level-side's entry: its operator and its parameter (`entry`)
 _ENTRY = re.compile(r"^(dense|softmax|tied|k(?P<k>[1-9][0-9]*)|entmax(?P<alpha>[0-9]+(\.[0-9]+)?))$")
 #: the entries each kind's routing takes
-ENTRIES = {"carry": ("dense", "k", "tied"), "layer": ("softmax", "entmax", "tied"), "producer": ("entmax",)}
+ENTRIES = {"carry": ("dense", "k", "tied"), "layer": ("softmax", "entmax", "tied"), "producer": ("entmax",),
+           "decode": ("dense", "k")}
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +109,7 @@ class Cell:
 
     kind: str
     seed: int
-    #: T, the tokens a sequence (a producer's: the logit rows drawn)
+    #: T, the tokens a sequence (a producer's: the logit rows drawn; a decode cell's: its one step's token)
     tokens: int
     routing: Routing | None = None
     #: the sequences a call draws
@@ -125,7 +133,7 @@ class Cell:
     #: the leading fraction of each carry level's digits the draw may use (for a `cold` draw: of level zero's writes)
     support: float = 1.0
     #: the state backing a carry cell binds, and whether it enters empty (`fresh`), carries a drawn state (`carried`)
-    #: or binds none
+    #: or binds none; the state a decode step steps from (`fresh` or `carried`)
     backing: str = "dense"
     state: str = "fresh"
     #: a carry draw's place in the routing distribution, ``((axis, value), ...)`` on every regime axis
@@ -159,10 +167,11 @@ READS = {
     "layer": ("routing", "B", "H", "group", "dv", "dtype", "hidden", "decode_steps", "gain"),
     "producer": ("routing", "gain", "masked"),
     "qkv": ("B", "H", "dv", "dtype", "causal"),
+    "decode": ("routing", "B", "H", "group", "dv", "state"),
 }
 #: a field at its kind's STANDARD is not named: a field's default (`Cell`), except where a kind's standard differs -- a
-#: layer's eight write heads (the pinned layer's shape), a producer's eight logit rows
-STANDARD = {"carry": {}, "layer": {"H": 8}, "producer": {"tokens": 8}, "qkv": {}}
+#: layer's eight write heads (the pinned layer's shape), a producer's eight logit rows, a decode step's one token
+STANDARD = {"carry": {}, "layer": {"H": 8}, "producer": {"tokens": 8}, "qkv": {}, "decode": {"tokens": 1}}
 #: what a name never spells: the draw's seed, the batch, who a cell is sized for, where its draw sits, a layer's
 #: hidden width, and the note
 UNNAMED = ("kind", "seed", "B", "tier", "regime", "hidden", "note")
@@ -228,8 +237,12 @@ def name(cell: Cell) -> str:
         parts = [f"L{cell.tokens}", f"dv{cell.dv}", *heads]
         spelled = {"tokens", "dv", "H"}
     else:
-        parts = [_routing_word(cell), "x".join(map(str, cell.routing.topology)), f"T{cell.tokens}"]
-        spelled = {"routing", "draw", "cohort", "tokens"}
+        parts = [_routing_word(cell), "x".join(map(str, cell.routing.topology))]
+        spelled = {"routing", "draw", "cohort"}
+        #: a decode cell's one token is its standard, and a decode name spells no tokens (its kind refuses another count)
+        if cell.kind != "decode":
+            parts.append(f"T{cell.tokens}")
+            spelled.add("tokens")
         for field, spell in _SUFFIXES:
             spelled.add(field)
             if getattr(cell, field) != _standard(cell, field):
@@ -241,14 +254,14 @@ def name(cell: Cell) -> str:
     return "-".join([cell.kind, *parts])
 
 
-#: a carry or layer name's suffixes, in order: each field spelled where it is off its kind's standard
+#: a carry, layer or decode name's suffixes, in order: each field spelled where it is off its kind's standard
 _SUFFIXES = (("group", lambda v: f"q{v}"), ("dv", lambda v: f"dv{v}"), ("support", lambda v: f"sup{_g(v)}"),
              ("backing", str), ("state", str), ("H", lambda v: f"h{v}"), ("gain", lambda v: f"g{_g(v)}"),
              ("decode_steps", lambda v: f"dec{v}"), ("dtype", str))
 
 
 def _routing_word(cell: Cell) -> str:
-    """A carry or layer cell's routing word: the wiring of its entries, a cohort draw's run, or a corner's own word."""
+    """A carry, layer or decode cell's routing word: the wiring of its entries, a cohort draw's run, or a corner's own word."""
     if cell.draw == "iid":
         return _wiring(cell.routing)
     if cell.draw == "cohort":

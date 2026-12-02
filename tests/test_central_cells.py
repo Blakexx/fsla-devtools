@@ -4,13 +4,14 @@ corners stay. Needs torch, on the host: the cells' realization on the device is 
 `python -m unittest tests.test_central_cells`"""
 from __future__ import annotations
 
+import dataclasses
 import json
 import unittest
 from types import SimpleNamespace
 
 import torch
 
-from fsla_devtools.cells import FILES, build, carry, cell, central, form, producer
+from fsla_devtools.cells import FILES, build, carry, cell, central, decode, form, producer
 from fsla_devtools.cells.regimes import REGIME_AXES, View, check
 
 #: THE CORNERS, frozen: a named region of the distribution, once a cell, never leaves the registry.
@@ -135,7 +136,7 @@ class Records(unittest.TestCase):
         self.assertEqual({type(c) for c in cells}, {form.Cell})
         self.assertEqual({c.kind for c in cells}, set(form.KINDS))
         self.assertEqual([path.name for path in FILES],
-                         ["bases.json", "carry.json", "layer.json", "producer.json", "qkv.json"])
+                         ["bases.json", "carry.json", "layer.json", "producer.json", "qkv.json", "decode.json"])
 
     def test_the_corners_stay_and_the_registry_covers_the_whole_box(self):
         cells = [c for c in map(build, central().cells.values()) if c.kind == "carry"]
@@ -167,6 +168,9 @@ class Names(unittest.TestCase):
         self.assertEqual(cell("layer-alt-entmax1.5-8x8x8x8-T512-g8").gain, 8.0)
         self.assertEqual(cell("producer-w16-s30-masked-a2").routing.write, ("entmax2",))
         self.assertEqual(cell("qkv-L65536-dv64-h4").H, 4)
+        step = cell("decode-alt-k4-256x256-q4-carried-h4")
+        self.assertEqual((step.group, step.H, step.state, step.tokens, step.dv), (4, 4, "carried", 1, 64))
+        self.assertEqual(cell("decode-alt-k4-64x64-q2-dv32").dv, 32)
 
     def test_a_field_the_grammar_cannot_spell_and_a_written_name_that_is_not_the_fields_are_refused(self):
         with self.assertRaisesRegex(ValueError, "no qkv name spells"):
@@ -177,6 +181,55 @@ class Names(unittest.TestCase):
                                                     "read": [["k4", "dense"]]}, regime=REGIME))
         with self.assertRaisesRegex(ValueError, "name is its fields"):
             form.cell("flagship-dense", kind="qkv", seed=0, tokens=8)
+
+
+ALT_K4 = {"topology": [64, 64], "write": ["k4", "dense"], "read": [["dense", "k4"]]}
+STEP = {"kind": "decode", "seed": 0, "routing": ALT_K4, "tokens": 1}
+
+
+class Decodes(unittest.TestCase):
+    """A DECODE CELL is one step's input: the token's routing at a stated density, the read heads a write head, the value
+    width and the state it steps from."""
+
+    def test_a_decode_cell_is_one_step_of_counted_entries_and_one_read_tuple(self):
+        with self.assertRaisesRegex(ValueError, "one step"):
+            form.cell(None, **dict(STEP, tokens=4))
+        with self.assertRaisesRegex(ValueError, "routing takes"):
+            form.cell(None, **dict(STEP, routing={"topology": [64], "write": ["softmax"], "read": [["dense"]]}))
+        with self.assertRaisesRegex(ValueError, "one read tuple every read head"):
+            form.cell(None, **dict(STEP, group=2, routing=dict(ALT_K4, read=[["dense", "k4"], ["k4", "dense"]])))
+        with self.assertRaisesRegex(ValueError, "more digits than"):
+            form.cell(None, **dict(STEP, routing={"topology": [16, 16], "write": ["k32", "dense"],
+                                                  "read": [["dense", "k4"]]}))
+        with self.assertRaisesRegex(ValueError, "steps from one of"):
+            form.cell(None, **dict(STEP, state="none"))
+        with self.assertRaisesRegex(ValueError, "reads none of"):
+            form.cell(None, **dict(STEP, gain=2.0))
+
+    def test_a_decode_name_spells_no_tokens(self):
+        self.assertEqual(form.cell(None, **STEP).name, "decode-alt-k4-64x64")
+        self.assertEqual(form.cell(None, **dict(STEP, group=2, dv=32, state="carried", H=4)).name,
+                         "decode-alt-k4-64x64-q2-dv32-carried-h4")
+
+    def test_a_decode_cell_draws_its_counts_on_each_head_and_its_state_after_its_operands(self):
+        made = form.cell(None, **dict(STEP, group=2, H=2, B=2))
+        drawn = decode.realize(made, device="cpu")
+        self.assertEqual([tuple(x.shape) for x in drawn.read], [(2, 1, 4, 64)] * 2)
+        self.assertEqual([tuple(x.shape) for x in drawn.write], [(2, 1, 2, 64)] * 2)
+        self.assertEqual(tuple(drawn.v.shape), (2, 1, 2, 64))
+        self.assertIsNone(drawn.entry)
+        self.assertEqual({int(n) for n in (drawn.write[0] != 0).sum(-1).flatten()}, {4})
+        self.assertEqual({int(n) for n in (drawn.read[1] != 0).sum(-1).flatten()}, {4})
+        self.assertEqual({int(n) for n in (drawn.read[0] != 0).sum(-1).flatten()}, {64})
+        #: each read head is its own draw
+        self.assertFalse(torch.equal(drawn.read[1][:, :, 0], drawn.read[1][:, :, 1]))
+        carried = decode.realize(dataclasses.replace(made, state="carried"), device="cpu")
+        self.assertEqual(tuple(carried.entry.shape), (4, 64 * 64, 65))
+        self.assertTrue(bool((carried.entry[..., 64] >= 0).all()))
+        #: the state is drawn after every operand, so binding one moves none of them
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(drawn.read + drawn.write, carried.read + carried.write,
+                                                                strict=True)))
+        self.assertTrue(torch.equal(drawn.v, carried.v))
 
 
 class Producers(unittest.TestCase):
