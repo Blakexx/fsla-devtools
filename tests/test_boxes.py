@@ -1184,6 +1184,27 @@ class Lifecycle(_Box):
         self.assertIn("stopped itself", said.getvalue())
         self.assertEqual(gpu.read_state()["start"]["kind"], "resume_stopped")
 
+    def test_a_box_preempted_while_it_is_reached_is_stopped_in_the_state_and_nothing_is_destroyed(self):
+        """2026-12-02: a spot box was preempted four minutes after its resume; the start's ssh loop ran against the
+        stopped box and ended `took no ssh key: destroy ends it`, the state still running."""
+        self.reach.return_value = False
+        with mock.patch.object(self.fake, "status", lambda box: boxes.Status("STOPPED", None, True)), \
+                self.assertRaises(SystemExit) as raised:
+            gpu.start(30)
+        self.assertIn("preempted", str(raised.exception))
+        self.assertNotIn("destroy", str(raised.exception))
+        self.assertNotIn(("destroy", "vm-1"), self.fake.calls)
+        self.assertEqual(gpu.read_state()["state"], "stopped")
+        #: the ssh loop is told to end when the provider says stopped
+        ended = self.reach.call_args.kwargs["ended"]
+        with mock.patch.object(self.fake, "status", lambda box: boxes.Status("STOPPED", None, True)):
+            self.assertTrue(ended())
+        self.assertFalse(ended())
+        #: a box still running that took no key keeps the old refusal
+        with self.assertRaises(SystemExit) as refused:
+            gpu.start(30)
+        self.assertIn("took no ssh key", str(refused.exception))
+
     def test_a_start_on_demand_is_bounded_by_its_step_and_hold_never_its_whole_cap(self):
         book = boxes.Book(self.book)
         #: by hand: the cap and its margin; for one step: the cold start (320 s declared), the step, the hold (320 s)
@@ -1440,6 +1461,14 @@ elif verb == "create" and kind == "image":
     print(json.dumps(items[ident]))
 elif verb == "stop":
     items[rid()]["status"]["state"] = "STOPPED"
+elif verb == "start":
+    if state.get("start_exit"):
+        print("Error: operation failed [code=10]: operation was aborted due to vm preemption caused by service error: "
+              "Resource conflict ResourceConflict: instance was preempted" if state["start_exit"] == 62 else
+              "Error: internal", file=sys.stderr)
+        (here / "state.json").write_text(json.dumps(state))
+        sys.exit(state["start_exit"])
+    items[rid()]["status"]["state"] = "RUNNING"
 elif verb == "create":
     name = args[args.index("--name") + 1]
     items["vm-9"] = {"metadata": {"id": "vm-9", "name": name}, "status": {"state": "RUNNING",
@@ -1491,6 +1520,30 @@ class NebiusCli(_Box):
         self.assertEqual((final["instance"], final["disk"]), ({}, {}))
         log = [json.loads(line) for line in (self.root / "api.log").read_text().splitlines()]
         self.assertTrue(all("args" in e and "exit" in e for e in log))
+
+    def test_a_resume_preempted_during_its_start_says_so(self):
+        """2026-12-02: the start CLI exited 62 (`operation was aborted due to vm preemption`) and the router said only
+        `did not start: STOPPED`."""
+        with mock.patch.object(box_nebius, "arm_watchdog", return_value=4242):
+            box = self.nebius.start("fsla-box", 20)
+        self.nebius.stop(box)
+        state = json.loads((self.dir / "state.json").read_text())
+        state["start_exit"] = 62
+        self.state(state)
+        with self.assertRaises(SystemExit) as raised:
+            self.nebius.resume(box)
+        said = str(raised.exception)
+        self.assertIn("did not start: STOPPED", said)
+        self.assertIn("Nebius preempted it during the start, exit 62", said)
+        self.assertIn("a later start resumes it", said)
+        state["start_exit"] = 1
+        self.state(state)
+        with self.assertRaises(SystemExit) as other:
+            self.nebius.resume(box)
+        self.assertIn("the start's CLI call failed, exit 1", str(other.exception))
+        state.pop("start_exit")
+        self.state(state)
+        self.assertEqual(self.nebius.resume(box).address, "198.51.100.4")
 
     def test_a_saved_image_is_labelled_by_its_recipe_and_its_family_keeps_the_last_two(self):
         #: amendment 8: the box image is a cached build output, labelled by the recipe's digest, its last two kept

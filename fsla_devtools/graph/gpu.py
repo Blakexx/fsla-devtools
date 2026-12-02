@@ -609,6 +609,12 @@ def _alive(pid: int | None) -> bool:
 _READ: dict = {}
 
 
+def _stopped_under(provider, box) -> bool:
+    """The provider says (by two reads) that a box that stops is STOPPED."""
+    seen = provider.status(box)
+    return bool(provider.stops and seen.state == "STOPPED" and seen.verified)
+
+
 def up(state: dict | None = _READ, kind: str | None = None) -> bool:
     """Whether the box is up for its platforms: running, by this machine's state, and its tunnel open. A state given as
     None is no box -- never the first provider's, which a second provider's start once read as its own."""
@@ -639,9 +645,13 @@ def ssh(settings: dict, address: str, command: str, timeout: int = 600, stdin: s
                           timeout=timeout)
 
 
-def reach(settings: dict, address: str, tries: int = 40) -> bool:
-    """Root's ssh answers; where only the image's user does, root is given its key."""
+def reach(settings: dict, address: str, tries: int = 40, ended=None) -> bool:
+    """Root's ssh answers; where only the image's user does, root is given its key. `ended` (a callable, asked every third
+    try) says the box is gone from under the ssh (a spot box preempted, 2026-12-02: the loop ran 11 minutes against a
+    stopped box): True ends the wait."""
     for i in range(tries):
+        if ended and i % 3 == 2 and ended():
+            return False
         try:
             if ssh(settings, address, "true", 30).returncode == 0:
                 return True
@@ -1248,7 +1258,19 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
                      resumed=resumed)
         print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: about ${provider.cost(worst, worst):.2f} at "
               f"most{' for its step and idle hold' if for_secs else ''}, capped at {minutes} min", file=sys.stderr)
-        if not reach(settings, box.address):
+        if not reach(settings, box.address, ended=lambda: _stopped_under(provider, box)):
+            if provider.stops and _stopped_under(provider, box):
+                #: PREEMPTED (a spot box its provider stopped, disk kept): its state says stopped, as the next start's own
+                #: check would find, and nothing is destroyed
+                close_tunnel(state)
+                if box.running_since:
+                    box.running_secs += max(0.0, time.time() - box.running_since)
+                    box.running_since = None
+                state["state"], state["box"] = "stopped", box.to_json()
+                write_state(state, kind)
+                raise SystemExit(f"gpu: the {kind} box {box.id} was stopped under the start (preempted: {kind} says "
+                                 "STOPPED by two reads, no stop of ours): its disk is kept, its state set to stopped, and "
+                                 "the next start resumes it")
             raise SystemExit(f"gpu: the box {box.id} took no ssh key: `bazel --gpu --provider {kind} destroy` ends it")
         _mark(state, "reached")
         #: THE BOX'S OWN BACKSTOP: a guest power-off at the cap (a stopped box, never restarted); and THE BOX'S END, the

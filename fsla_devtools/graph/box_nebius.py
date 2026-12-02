@@ -248,9 +248,23 @@ class Nebius:
                                                   Path(self.s["log"]).with_name("watchdog.log"))
         return self._running(box, started, "running")
 
-    def _running(self, box: Box, since: float, phase: str) -> Box:
+    @staticmethod
+    def _why_not(code: int | None, out: str, err: str) -> str:
+        """Why a start's own CLI call failed, in a clause (empty where it succeeded): Nebius's preemption (spot capacity
+        reclaimed the VM while it started: exit 62, `operation was aborted due to vm preemption`, 2026-12-02) named as
+        such, any other failure by its exit code and the tail of its message."""
+        if not code:
+            return ""
+        text = " ".join((err or out).split())
+        if "preempt" in text.lower():
+            return (f" (Nebius preempted it during the start, exit {code}: spot capacity reclaimed it; its disk is kept "
+                    "and a later start resumes it)")
+        return f" (the start's CLI call failed, exit {code}: {text[-300:]})"
+
+    def _running(self, box: Box, since: float, phase: str, why: str = "") -> Box:
         """The box once its record says RUNNING with an address; refused on STOPPED or ERROR once it has run, or two
-        minutes after the ask (a new VM reports STOPPED before it starts)."""
+        minutes after the ask (a new VM reports STOPPED before it starts) -- at once where the start's own CLI call
+        failed (`why`, `_why_not`), its reason in the refusal."""
         ran = False
         while time.time() - since < WAIT_SECS:
             ok, record, _ = self._get("instance", box.id)
@@ -264,8 +278,8 @@ class Nebius:
                 box.billing_began = box.running_since
                 box.phases[phase] = round(time.time() - box.created, 1)
                 return box
-            if state in ("STOPPED", "STOPPING", "ERROR", "DELETING") and (ran or time.time() - since > 120):
-                raise SystemExit(f"box {box.id} did not start: {state}")
+            if state in ("STOPPED", "STOPPING", "ERROR", "DELETING") and (ran or why or time.time() - since > 120):
+                raise SystemExit(f"box {box.id} did not start: {state}{why}")
             time.sleep(10)
         raise SystemExit(f"box {box.id} not RUNNING after {WAIT_SECS} s")
 
@@ -295,9 +309,9 @@ class Nebius:
 
     def resume(self, box: Box) -> Box:
         asked = time.time()
-        self.cli("compute", "instance", "start", "--id", box.id, timeout=WAIT_SECS)
+        code, out, err = self.cli("compute", "instance", "start", "--id", box.id, timeout=WAIT_SECS)
         box.start_kind = "resume_stopped"
-        return self._running(box, asked, f"resumed {round(asked - box.created)}")
+        return self._running(box, asked, f"resumed {round(asked - box.created)}", self._why_not(code, out, err))
 
     def save_image(self, box: Box, family: str, recipe: str | None = None) -> str:
         """The box's boot disk saved as the newest image of `family` (the box stopped first), its name labelled with the
