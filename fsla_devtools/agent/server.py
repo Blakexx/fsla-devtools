@@ -25,6 +25,11 @@ THE OPERATIONS, one JSON object a line each way (`PROTOCOL`):
 - `file_lock {name}` / `file_unlock {name}`: A NAMED FILE LOCK, one exclusive holder of a name (`FILE_NAME`) at a time:
   the machine's own tools' mutual exclusion over one shared file each (the router's state, a GPU box's, the worktree
   census, a Bazel server's start), waiters granted in their order;
+- `memory_lock {pool, mb, budget_mb}` / `memory_unlock {pool}`: A WORKER'S MEMORY (Blake, 2026-12-02: actions declare a
+  memory need the router places on and the worker enforces): a pool a worker (`pool`, its name: `HOLDER`'s text) of
+  `budget_mb` -- its part of the machine's memory budget, the latest request's -- of which a request holds `mb`, granted
+  in the requests' order while it fits beside the holders (a larger one at the head holds back the smaller ones after
+  it, so it is never starved); a request larger than the whole budget is refused;
 - `lock_clock {mhz, card}` / `unlock_clock`: THE SM CLOCK, at the requested level or, for `mhz` null, the card's
   default (the machine config's `clock.levels` by the card's model, handed to the agent as `--level`), counted by its
   holders: the first locks, a second at the same level joins, one at another level is refused while the clock is held,
@@ -41,8 +46,9 @@ are told; a request asking `report_wait` is answered, while it waits, by one lin
 [...]}` before its reply (an older client asks none and reads its one reply as before). A clock request asking `wait`
 waits for the holders of another level to finish, where one asking none is refused while they hold (an older client's).
 
-`hold [--gpu MODE [--card UUID]] --quiet MODE [--clock default|MHZ] [--holder NAME] -- COMMAND` (a client, never under
-sudo) runs COMMAND holding exactly those locks on its own connection: EVERY ACTION'S ENTRYPOINT on every worker
+`hold [--memory NEED --memory-budget MB --memory-slots N] [--gpu MODE [--card UUID]] --quiet MODE [--clock default|MHZ]
+[--holder NAME] -- COMMAND` (a client, never under sudo) runs COMMAND holding exactly those locks on its own connection
+(the memory first, in its holder's worker's pool): EVERY ACTION'S ENTRYPOINT on every worker
 (fsla_devtools.graph.worker), where no fsla_devtools is installed. A lock another holds waits, naming its holder; a need
 this machine's agent can never grant (no clock lock, a card it does not have) is refused at once, exit `REFUSED`, its
 reason on stderr as a ROUTING BUG (the router placed the action where its need cannot be served: the placer logs it).
@@ -357,6 +363,27 @@ def _summary(locks: list[ReadersWriter]) -> dict:
             "waiting": len({cid for lock in locks for cid, _ in lock.queue})}
 
 
+class MemoryPool:
+    """A WORKER'S MEMORY (`memory_lock`): its budget, MB (the latest request's), each holder's part, and the requests
+    waiting in their order -- the head granted once it fits beside the holders, so a large one serializes the requests
+    after it and is never starved. Its state is the agent's one condition's."""
+
+    def __init__(self, name: str, budget_mb: int):
+        self.name, self.budget_mb = name, budget_mb
+        self.held: dict[int, int] = {}
+        self.queue: list[tuple[int, int]] = []
+
+    def grantable(self, cid: int, mb: int) -> bool:
+        return self.queue[:1] == [(cid, mb)] and sum(self.held.values()) + mb <= self.budget_mb
+
+    def holders(self) -> list[int]:
+        return sorted(self.held)
+
+    def status(self) -> dict:
+        return {"budget_mb": self.budget_mb, "held_mb": sum(self.held.values()), "holders": len(self.held),
+                "waiting": len(self.queue)}
+
+
 class Agent:
     def __init__(self, where: Path, clock, levels: dict[str, int], found: list[tuple[str, str]], slots: int,
                  root: bool, card_name: str | None = None):
@@ -373,6 +400,8 @@ class Agent:
         self.gpus = {uuid: ReadersWriter(f"the GPU lock of {uuid}", slots) for uuid in self.models} or {
             MACHINE: ReadersWriter("the GPU lock", slots)}
         self.locks = {"quiet": ReadersWriter("the quiet lock", None)}
+        #: EACH WORKER'S MEMORY, by its name (`memory_lock`), while held or asked for
+        self.pools: dict[str, MemoryPool] = {}
         #: THE CLOCK, one a card where a card's clock is its own (`clock.per_card`) and the agent knows its cards, else
         #: the machine's one (`MACHINE`): each key's level while held, and its holders
         keys = list(self.models) if getattr(clock, "per_card", False) and self.models else [MACHINE]
@@ -388,7 +417,8 @@ class Agent:
         return [self.names.get(cid, f"connection {cid}") for cid in cids]
 
     def offers(self) -> list[str]:
-        return ["gpu_lock", "quiet_lock", "file_lock"] + ([] if isinstance(self.clock, NoClock) else ["lock_clock"])
+        return ["gpu_lock", "quiet_lock", "file_lock", "memory_lock"] + (
+            [] if isinstance(self.clock, NoClock) else ["lock_clock"])
 
     def default(self, key: str = MACHINE) -> int | None:
         model = self.models.get(key, self.card)
@@ -417,7 +447,9 @@ class Agent:
                      for key, lock in self.gpus.items() if key != MACHINE}
             holders = {"quiet": self.named(self.locks["quiet"].holders()),
                        **{f"gpu {key}": self.named(lock.holders()) for key, lock in self.gpus.items() if lock.held()}}
+            holders.update({f"memory {name}": self.named(pool.holders()) for name, pool in self.pools.items()})
             return {"gpu": _summary(list(self.gpus.values())), "quiet": self.locks["quiet"].status(),
+                    "memory": {name: pool.status() for name, pool in self.pools.items()},
                     "holders": {k: v for k, v in holders.items() if v},
                     "files": {name[len(FILE):]: lock.status() for name, lock in self.locks.items()
                               if name.startswith(FILE)}, "clock": clock, "cards": cards,
@@ -491,10 +523,55 @@ class Agent:
                 del self.locks[name]
             self.cond.notify_all()
 
+    def memory_lock(self, cid: int, pool, mb, budget_mb, gone, waiting=None) -> None:
+        """`cid` holds `mb` of the worker `pool`'s memory of `budget_mb` (the pool's budget from now) once its request
+        is the first waiting and fits beside the holders; a request larger than the budget is refused."""
+        if not isinstance(pool, str) or not HOLDER.fullmatch(pool):
+            raise Refused(f"a memory pool is named by its worker, printable text of at most 200 characters, not {pool!r}")
+        for name, value in (("mb", mb), ("budget_mb", budget_mb)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise Refused(f"a memory request's {name} is a whole MB of at least 1, not {value!r}")
+        if mb > budget_mb:
+            raise Refused(f"it needs {mb} MB of memory, more than {pool}'s whole budget of {budget_mb} MB (its part of "
+                          "the machine's memory budget)")
+        with self.cond:
+            held = self.pools.get(pool)
+            if held is not None and cid in held.held:
+                raise Refused(f"this connection holds {pool}'s memory already")
+            held = self.pools.setdefault(pool, MemoryPool(pool, budget_mb))
+            held.budget_mb = budget_mb
+            held.queue.append((cid, mb))
+            try:
+                if not held.grantable(cid, mb) and waiting is not None:
+                    ahead = [c for c, _ in held.queue[:held.queue.index((cid, mb))]]
+                    waiting(f"{mb} MB of {pool}'s memory ({sum(held.held.values())} of {budget_mb} MB held)",
+                            self.named(list(dict.fromkeys(held.holders() + ahead))))
+                while not held.grantable(cid, mb):
+                    self.cond.wait(0.5)
+                    if gone():
+                        raise ConnectionResetError
+                held.held[cid] = mb
+            finally:
+                held.queue.remove((cid, mb))
+                if not held.held and not held.queue:
+                    del self.pools[pool]
+                self.cond.notify_all()
+
+    def memory_unlock(self, cid: int, pool=None) -> None:
+        """`cid`'s memory let go: of `pool`, or of every pool where it names none."""
+        with self.cond:
+            for name, held in list(self.pools.items()):
+                if pool is None or name == pool:
+                    held.held.pop(cid, None)
+                    if not held.held and not held.queue:
+                        del self.pools[name]
+            self.cond.notify_all()
+
     def busy(self) -> bool:
         """Whether anything is held of this agent (a retirement waits for nothing to be); under the clock's mutex."""
         with self.cond:
             return (any(lock.held() for lock in [*self.locks.values(), *self.gpus.values()])
+                    or any(pool.held for pool in self.pools.values())
                     or any(c["holders"] for c in self.clocks.values()))
 
     @staticmethod
@@ -607,6 +684,7 @@ class Agent:
         for name in names:
             self.unlock(name, cid)
         self.gpu_unlock(cid, None)
+        self.memory_unlock(cid)
         with contextlib.suppress(Refused):
             self.unlock_clock(cid, "its last holder's connection closed holding it")
         with self.cond:
@@ -662,6 +740,12 @@ class Agent:
                     elif op == "file_unlock":
                         self.unlock(self.file(req.get("name")), cid)
                         reply = {"ok": True}
+                    elif op == "memory_lock":
+                        self.memory_lock(cid, req.get("pool"), req.get("mb"), req.get("budget_mb"), gone, told)
+                        reply = {"ok": True}
+                    elif op == "memory_unlock":
+                        self.memory_unlock(cid, req.get("pool"))
+                        reply = {"ok": True}
                     elif op == "lock_clock":
                         reply = {"ok": True, "mhz": self.lock_clock(cid, req.get("mhz"), req.get("card"),
                                                                     gone if req.get("wait") else None, told)}
@@ -676,8 +760,8 @@ class Agent:
                                                     else {})}
                     else:
                         raise Refused(f"no operation {op!r}: the agent offers hello, status, gpu_lock, gpu_unlock, "
-                                      "quiet_lock, quiet_unlock, file_lock, file_unlock, lock_clock, unlock_clock, "
-                                      "retire")
+                                      "quiet_lock, quiet_unlock, file_lock, file_unlock, memory_lock, memory_unlock, "
+                                      "lock_clock, unlock_clock, retire")
                 except Refused as no:
                     reply = {"ok": False, "error": str(no)}
                 except (ValueError, AttributeError):
@@ -833,9 +917,29 @@ def _refused(why: str) -> int:
     return REFUSED
 
 
+#: A MEMORY NEED'S UNITS (fsla_devtools.needs.memory_mb's, which a test holds this to: this file imports nothing of
+#: fsla_devtools): binary, a bare number bytes
+_MEMORY_UNITS = {"": 1, "b": 1, "k": 2**10, "kb": 2**10, "kib": 2**10, "m": 2**20, "mb": 2**20, "mib": 2**20,
+                 "g": 2**30, "gb": 2**30, "gib": 2**30, "t": 2**40, "tb": 2**40, "tib": 2**40}
+_MEMORY_SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
+
+
+def memory_mb(value: object) -> int | None:
+    """A memory need's whole MB (rounded up) from an `EstimatedMemory` value (`3400MB`, `8GB`, bytes), or None."""
+    found = _MEMORY_SIZE.match(str(value)) if value not in (None, "") else None
+    if not found or found.group(2).lower() not in _MEMORY_UNITS:
+        return None
+    size = float(found.group(1)) * _MEMORY_UNITS[found.group(2).lower()]
+    return -(-int(size) // 2**20) if size > 0 else None
+
+
 def hold(a: argparse.Namespace) -> int:
-    """`hold [--gpu shared|exclusive [--card UUID]] --quiet shared|exclusive [--clock default|MHZ] [--holder NAME] --
-    COMMAND...`: COMMAND run holding, on this process's own connection, the GPU lock in `--gpu`'s mode (of the card
+    """`hold [--memory NEED --memory-budget MB --memory-slots N --memory-pool WORKER] [--gpu shared|exclusive [--card
+    UUID]] --quiet shared|exclusive [--clock default|MHZ] [--holder NAME] -- COMMAND...`: COMMAND run holding, on this
+    process's own connection, first the memory its action needs of its worker's (`--memory-budget`, given: the action's
+    `EstimatedMemory` NEED, else the budget over the worker's `--memory-slots`, of the pool `--memory-pool` names) --
+    refused at once where it is larger than the whole budget, and skipped, said on stderr, where the agent is older
+    than the memory lock (it offers none) -- then the GPU lock in `--gpu`'s mode (of the card
     `--card` names or, naming none, of every card: the whole machine's), then the quiet lock in its mode, then the clock
     lock (`--clock`: the card's default level, or MHZ) -- its exit code this one's. EVERY ACTION'S ENTRYPOINT
     (fsla_devtools.graph.worker; Blake, 2026-11-29: the worker enforces each action's declared needs, in one place), where
@@ -853,6 +957,16 @@ def hold(a: argparse.Namespace) -> int:
         raise SystemExit("host agent: `hold --card` names the card of the GPU lock `--gpu` asks for")
     if a.clock is not None and a.clock != "default" and not a.clock.isdigit():
         return _refused(f"the clock level is `default` or a whole MHz, not {a.clock!r}")
+    memory = None
+    if a.memory_budget is not None:
+        need = memory_mb(a.memory) if a.memory else None
+        if a.memory and need is None:
+            return _refused(f"its memory need (EstimatedMemory) is a size -- `<n>MB`, `<n>GB` or bytes -- not "
+                            f"{a.memory!r}")
+        memory = need or max(1, a.memory_budget // max(1, a.memory_slots))
+        if memory > a.memory_budget:
+            return _refused(f"it needs {memory} MB of memory (EstimatedMemory {a.memory}), more than this worker's "
+                            f"({a.memory_pool}) whole part of the machine's memory budget, {a.memory_budget} MB")
     path = Path(a.dir or DEFAULT_DIR) / SOCKET
     deadline = time.monotonic() + HOLD_CONNECT_SECS
     while True:
@@ -889,8 +1003,16 @@ def hold(a: argparse.Namespace) -> int:
     if a.clock is not None and "lock_clock" not in (hello.get("offers") or []):
         why = (hello.get("clock") or {}).get("why_none") or "its clock backend is none"
         return _refused(f"it needs the clock lock (gpu_clock_lock), and this machine's host agent offers none ({why})")
-    #: THE LOCK ORDER IS THE GPU, THE QUIET LOCK, THEN THE CLOCK (fsla_devtools.locks.host), on the one connection
-    asks = ([("the GPU lock " + a.gpu, "gpu_lock", {"mode": a.gpu, "card": a.card})] if a.gpu else []) + [
+    if memory is not None and "memory_lock" not in (hello.get("offers") or []):
+        print(f"fsla-host-agent: this machine's host agent is older than the memory lock: {a.holder or 'the step'} "
+              f"runs without holding its {memory} MB (its worker's container limit still holds it; the agent's next "
+              "start offers the lock)", file=sys.stderr, flush=True)
+        memory = None
+    #: THE LOCK ORDER IS THE MEMORY, THE GPU, THE QUIET LOCK, THEN THE CLOCK (fsla_devtools.locks.host), on the one
+    #: connection: the memory is the worker's admission, so a step waiting for it holds nothing else
+    asks = ([(f"{memory} MB of memory", "memory_lock", {"pool": a.memory_pool, "mb": memory,
+                                                         "budget_mb": a.memory_budget})] if memory is not None else []) + (
+        [("the GPU lock " + a.gpu, "gpu_lock", {"mode": a.gpu, "card": a.card})] if a.gpu else []) + [
         ("the quiet lock " + a.quiet, "quiet_lock", {"mode": a.quiet})] + (
         [("the clock lock", "lock_clock", {"mhz": None if a.clock == "default" else int(a.clock), "card": a.card,
                                            "wait": True})] if a.clock is not None else [])
@@ -922,13 +1044,20 @@ def main(argv: list[str]) -> int:
     o = sub.add_parser("offers", help="print the running agent's hello")
     o.add_argument("--dir")
     h = sub.add_parser("hold", help="run a command holding the locks its action needs (every action's entrypoint): "
-                                    "the GPU lock where --gpu asks it, the quiet lock, the clock where --clock asks it")
+                                    "its worker's memory where --memory-budget gives it, the GPU lock where --gpu asks "
+                                    "it, the quiet lock, the clock where --clock asks it")
     h.add_argument("--dir")
     h.add_argument("--gpu", choices=MODES, help="the GPU lock too, before the quiet lock, in this mode")
     h.add_argument("--card", help="the card of --gpu's lock, by its uuid; none: every card (the whole machine)")
     h.add_argument("--quiet", choices=MODES, required=True)
     h.add_argument("--clock", help="the clock lock too, last: `default` (the card's level) or a whole MHz")
     h.add_argument("--holder", help="the holder's name, which a waiter is told (the action)")
+    h.add_argument("--memory", default="", help="the action's memory need, its EstimatedMemory (`3400MB`, `8GB`, bytes); "
+                                                "empty: its slot's share of --memory-budget")
+    h.add_argument("--memory-budget", type=int, help="its worker's part of the machine's memory budget, MB: the memory "
+                                                     "is held first, against it (none: no memory is held)")
+    h.add_argument("--memory-slots", type=int, default=1, help="its worker's actions at once (a share's divisor)")
+    h.add_argument("--memory-pool", default="worker", help="its worker's name, whose memory it holds")
     h.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
     return {"serve": serve, "offers": offers, "hold": hold}[a.cmd](a)

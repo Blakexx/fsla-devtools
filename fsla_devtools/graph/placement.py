@@ -19,7 +19,12 @@ THE RULE, for each step the router asks about (`Placer.place`):
 1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
    needs, each a lock its machine's host agent offers (Blake, 2026-11-29: locks are per machine, offered per provider
    through its platforms -- a quiet host, `QUIET`, on the desk's cards and a box, never BuildBuddy's shared hosts; a
-   clock lock where the machine's agent offers one); a box FITS THE STEP'S
+   clock lock where the machine's agent offers one); a desk worker HAS ROOM FOR ITS MEMORY (Blake, 2026-12-02: actions
+   declare a memory need the router places on and the worker enforces): the step's `EstimatedMemory`
+   (fsla_devtools.needs.MEMORY; a test's XML spawn, and a step stating none, the worker's slot's share) at most the
+   worker's whole part of the machine's memory budget (`memory_mb`, fsla_devtools.graph.build_limit.split) -- the
+   worker's entrypoint refuses one larger, and holds the rest against that part, so one that does not fit beside the
+   others waits; a box FITS THE STEP'S
    EXPECTED RUN (below; T140) -- the step, after its start and its queue, ends before the box's end less
    `boxes.END_MARGIN_SECS`: a warm box's absolute end (its start plus its `minutes`, the watchdog's cap: the idle hold
    is the lease, the cap the absolute maximum), a fresh one's `minutes` -- and a warm box ending too soon is replaced by
@@ -37,7 +42,8 @@ THE RULE, for each step the router asks about (`Placer.place`):
 2. THE COST of each left (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
    providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
-   the result -- the queue's wait (until the slots the step asks free on that executor, by the expected ends of the
+   the result -- the queue's wait (until the slots the step asks free on that executor, and on a desk worker its memory
+   too -- counted like slots, in `MEMORY_UNIT_MB` units of the worker's part -- by the expected ends of the
    steps placed on it: 0 where they are free; a step placed and not ended past its expected end still holds its slots,
    queued again behind the others for its expected run (`overdue_ends`); a quiet step asks all of them, so its wait is
    the executor's drain, and it holds the executor full while it runs), the start's wait (0 on a warm worker, else the
@@ -159,6 +165,9 @@ CPU_CLASS = "cpu:"
 GPU_CLASS = "gpu:"
 #: a Unix socket's path is at most this long
 SOCKET_MAX = 107
+#: A DESK WORKER'S MEMORY is counted in these, as its slots are (its part of the machine's memory budget is whole ones:
+#: fsla_devtools.graph.build_limit.UNIT_MB, which a test holds this to)
+MEMORY_UNIT_MB = 256
 
 
 @dataclass
@@ -213,6 +222,8 @@ class Reserved:
     begin: float = 0.0
     end: float = 0.0
     cpu: int = 0
+    #: the memory it holds of a desk worker's part, `MEMORY_UNIT_MB` units (0 elsewhere)
+    memory: int = 0
     #: its timeout, and when its box's end kills it where that comes first (`Option.cut_at`, else 0)
     timeout: float = 0.0
     cut_at: float = 0.0
@@ -573,6 +584,9 @@ class Step:
     #: its command's own idle hold (`IDLE_HOLD_HEADER`), seconds, or None
     idle_hold: int | None = None
     program: str = ""
+    #: its memory need, MB (`EstimatedMemory`, fsla_devtools.needs.MEMORY), or None: it states none, or it is a test's
+    #: XML spawn (which carries its test's properties and needs no more than a slot's share)
+    memory_mb: int | None = None
 
 
 class _Book:
@@ -656,6 +670,8 @@ class Placer:
                                            "capacities": capacity, "provider": boxes.provider(kind, entry["settings"])}
         for entry in entries.values():
             entry.setdefault("capacities", entry.get("capacity"))
+            #: a desk worker's memory, whole units of its part (none: not counted)
+            entry["capacities"]["memory"] = int(entry.get("memory_mb") or 0) // MEMORY_UNIT_MB
         return entries
 
     def _derived(self, routing: dict) -> None:
@@ -836,6 +852,11 @@ class Placer:
         if s.quiet and kind == BUILDBUDDY:
             out.why = "BuildBuddy's executors share their hosts: no quiet host"
             return out
+        whole = entry["capacities"]["memory"]
+        if whole and self.memory_units(entry, s) > whole:
+            out.why = (f"it needs {s.memory_mb} MB of memory (EstimatedMemory), more than this worker's whole part of the "
+                       f"machine's memory budget, {entry['memory_mb']} MB: its entrypoint would refuse it")
+            return out
         why = self._box_refuses(entry, s) if kind not in HERE and not s.cpu else None
         why = why or self._healthy(entry)
         if why:
@@ -889,9 +910,23 @@ class Placer:
             best = lacking if best is None or len(lacking) < len(best) else best
         return f"none of its platforms offers {', '.join(best or asked)}, which the step needs"
 
+    @staticmethod
+    def memory_units(entry: dict, s: Step) -> int:
+        """The `MEMORY_UNIT_MB` units of a desk worker's memory the step holds there, as its entrypoint holds them
+        (fsla_devtools.agent.server.hold): its need, rounded up, else its slot's share of the worker's part; 0 on an
+        executor whose memory is not counted."""
+        caps = entry["capacities"]
+        if not caps.get("memory"):
+            return 0
+        if s.memory_mb:
+            return -(-s.memory_mb // MEMORY_UNIT_MB)
+        slots = caps["gpu"] if entry["kind"] == DESK_GPU else caps["cpu"]
+        return max(1, caps["memory"] // max(1, slots))
+
     def _queue(self, entry: dict, s: Step, ready: float) -> float:
         """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
-        are free, the steps placed on the executor freeing theirs at their expected ends, one past its end queued again
+        are free, and on a desk worker the memory it needs of the worker's part (`memory_units`), the steps placed on
+        the executor freeing theirs at their expected ends, one past its end queued again
         for its run (`overdue_ends`). A quiet step on a desk card
         waits for the desk's every step, its CPU worker's and its other cards' too: the quiet lock is the machine's."""
         caps = entry["capacities"]
@@ -905,9 +940,13 @@ class Placer:
             needs = {"gpu": 0, "cpu": 1}
         else:
             needs = {"gpu": s.need, "cpu": 0}
-        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, r.slots if k == "gpu" else r.cpu) for r in held], ready)
-                for k in ("gpu", "cpu")}
-        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ("gpu", "cpu") if needs[k] and caps[k]]
+        #: THE WORKER'S MEMORY, counted like its slots (the steps on this worker alone: each worker's part is its own)
+        needs["memory"] = self.memory_units(entry, s)
+        mine = [r for r in held if r.scheduler == entry["scheduler"]]
+        held_of = {"gpu": (held, lambda r: r.slots), "cpu": (held, lambda r: r.cpu), "memory": (mine, lambda r: r.memory)}
+        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, of(r)) for r in steps], ready)
+                for k, (steps, of) in held_of.items()}
+        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ends if needs[k] and caps[k]]
         #: a quiet step waits for every step on it whatever their kinds (its drain)
         if s.quiet:
             waits.append(max([0.0, *(end - ready for k in ends for end, _ in ends[k])]))
@@ -1066,6 +1105,7 @@ class Placer:
     def step(self, request: dict) -> Step:
         """The step a place request asks about (`Step`): CPU work where it carries no GPU architecture or is a test's
         XML spawn (its program, `boxes.XML_PROGRAM`, whose timeout an executor's entrypoint holds it to)."""
+        from fsla_devtools import needs as memory
         from fsla_devtools.graph import boxes, router
 
         props = request.get("properties") or {}
@@ -1081,7 +1121,8 @@ class Placer:
                     program=str(request.get("program") or ""),
                     clock=props.get("gpu_clock_lock") == router.GRANTED or bool(props.get(router.CLOCK_MHZ)), cpu=cpu,
                     quiet=props.get(QUIET) == router.GRANTED, absent=request.get("absent") or {},
-                    properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED)
+                    properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED,
+                    memory_mb=None if xml else memory.memory_mb(props.get(memory.MEMORY)))
 
     def place(self, request: dict) -> dict:
         """THE RULE (the module docstring): the cheapest executor that takes the step, started where it must be, its
@@ -1132,14 +1173,15 @@ class Placer:
                                             last + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
                                             timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
-                                            program=s.program)
+                                            program=s.program,
+                                            memory=self.memory_units(self.entries[chosen.scheduler], s))
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
                 "tried": sorted(tried), "why": (request.get("why") or "")[-500:], "worst_usd": round(chosen.worst, 4)})
         self._log("place", {"operation": operation, "step": s.digest, "timeout_s": s.timeout, "time_value_dph": s.value,
                             "waited_us": getattr(self, "waited_us", 0),
-                            "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"),
+                            "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"), "memory_mb": s.memory_mb,
                             "needs": needs_of(s.properties, s.cpu), "command": s.command, "pid": s.pid,
                             "idle_hold_s": s.idle_hold, "box": kind, "chosen": chosen.scheduler,
                             "options": [dict(vars(o)) for o in options]})

@@ -67,15 +67,22 @@ MACHINE: dict[str, dict[str, Key]] = {
                            "sized to the machine (`--local_resources`), one building at a time, no setup; "
                            "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
                            "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
-        #: THE BUILD'S RESERVE (the 2026-11-30 OOM: the builds took the machine's memory and the router's start
-        #: hung in its stores' metadata scan, every build failing for ~5 minutes)
-        "build_reserve_gb": Key("float?", None, "GiB of the machine's memory the builds leave to what runs beside them: "
-                                "the router and its supervisor (their slice's MemoryLow, fsla_devtools.graph.build_limit."
-                                "ROUTER_LOW_MB, which it must cover), the host agent, the desk workers' own processes "
-                                "and the actions they run beside the slice's builds, and the shells and agents driving "
-                                "the builds. The builds' MemoryHigh (fsla-build.slice under \"machine\", each server's "
-                                "`--local_resources=memory`) is the machine's memory less it, their MemoryMax "
-                                "`MAX_ABOVE_MB` above. Null: a quarter of the machine's memory"),
+        #: ONE MACHINE MEMORY BUDGET (Blake, 2026-12-02; fsla_devtools.graph.build_limit.split): the machine's memory
+        #: less this headroom, split into the desk's worker containers (`router`'s desk `memory_gb`, `gpu_memory_gb`)
+        #: and the builds (the rest), so the parts' ceilings sum under the machine's memory
+        "memory_headroom_gb": Key("float?", None, "GiB of the machine's memory outside its memory budget: the router and "
+                                  "its supervisor (their slice's MemoryLow, fsla_devtools.graph.build_limit."
+                                  "ROUTER_LOW_MB, which it must cover), the host agent, the shells and agents driving "
+                                  "the builds and the kernel. The budget -- the machine's memory less it -- is split "
+                                  "into the desk's worker containers (`router`'s desk `memory_gb` and `gpu_memory_gb`, "
+                                  "by default shares of the budget) and the builds, the rest (fsla-build.slice's "
+                                  "MemoryMax under \"machine\", MemoryHigh `MAX_ABOVE_MB` below it, each server's "
+                                  "`--local_resources=memory`); the machine check refuses a part below its floor. "
+                                  "Null: an eighth of the machine's memory, at least 2 GiB"),
+        #: read by fsla-devtools before the one budget (T262) only: what the builds left beside them, now the headroom and
+        #: the desk workers' parts; kept so one dev config serves a checkout pinned before it
+        "build_reserve_gb": Key("float?", None, "read by fsla-devtools before the one memory budget only (an older pin): "
+                                "GiB the builds left beside them; now `memory_headroom_gb` and the desk workers' parts"),
         "build_swap_gb": Key("float?", None, "GiB of the machine's swap the builds may take (fsla-build.slice's "
                              "MemorySwapMax under \"machine\"): the router's MemoryLow holds only while a reclaim can "
                              "still swap the builds' pages, and the kernel breaks it once swap is full, so the builds "
@@ -135,7 +142,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"name\", \"path\", \"size_gb\"}..., "
                       "{\"name\", \"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"desk\": "
                       "{\"reads\", \"writes\", \"platforms\"?, \"slots\"?, \"work_gb\"?, \"sandbox\"?, "
-                      "\"cpus\"?, \"memory_gb\"?, \"gpu_cpus\"?, \"gpu_memory_gb\"?}, \"executors\": "
+                      "\"cpus\"?, \"memory_gb\"?, \"gpu_cpus\"?, \"gpu_memory_gb\"?} (the workers' memory their "
+                      "parts of the machine's memory budget, `memory_headroom_gb`), \"executors\": "
                       "[{\"buildbuddy\": {\"key_file\"}, \"platforms\": [...], \"reads\", \"writes\"}, "
                       "{\"nebius\": {\"key_file\", \"sandbox\"?, ...}, \"platforms\": [...], "
                       "\"reads\", \"writes\"}], \"port\"}: the cache tiers fastest first, each named, BuildBuddy's "

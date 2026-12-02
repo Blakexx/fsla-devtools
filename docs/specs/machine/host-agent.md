@@ -16,16 +16,17 @@ alike -- and its root-owned copy installed from that checkout): a small process 
 `host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello {protocol}` (the
 protocol the connection speaks, the protocols the agent speaks, root or not, the machine's cards by uuid and model, its
 offers), `gpu_lock {mode, card}` / `gpu_unlock {card}`, `quiet_lock {mode}` / `quiet_unlock`, `file_lock {name}` /
-`file_unlock {name}`, `lock_clock {mhz, card}` / `unlock_clock`, `status` (the GPU lock summed as one lock, as before,
+`file_unlock {name}`, `memory_lock {pool, mb, budget_mb}` / `memory_unlock {pool}`, `lock_clock {mhz, card}` /
+`unlock_clock`, `status` (the GPU lock summed as one lock, as before,
 and each card's under `cards`), `retire`. **The protocol is versioned**: the agent speaks 1 and 2 (`server.PROTOCOLS`)
 and answers each hello in the client's own -- 1 to a client that names none, an older client, which refuses any other
 and whose every GPU request is the whole machine's -- so an older client still works; this checkout's client names 2,
 and an agent of protocol 1 is replaced like one lacking a lock (`agent.lacking`). The agent learns the machine's cards at
 its start from nvidia-smi (`--query-gpu=uuid,name`; a test's `--uuid`, never under sudo); one that knows none (no
 driver: CI) has the machine's one GPU lock, and a request naming a card is refused there. A new privileged operation is a new listed function, never a general shell, and
-nothing a config names is run. Its file is also EVERY ACTION'S CLIENT, `fsla-host-agent hold [--gpu MODE [--card
-UUID|machine]] --quiet shared|exclusive [--clock default|MHZ] [--holder NAME] -- COMMAND` (never under sudo: it runs a
-command), the worker layer's `bin/fsla-host-agent`, by which every action's entrypoint, where no fsla_devtools is
+nothing a config names is run. Its file is also EVERY ACTION'S CLIENT, `fsla-host-agent hold [--memory NEED
+--memory-budget MB --memory-slots N --memory-pool WORKER] [--gpu MODE [--card UUID|machine]] --quiet shared|exclusive
+[--clock default|MHZ] [--holder NAME] -- COMMAND` (never under sudo: it runs a command), the worker layer's `bin/fsla-host-agent`, by which every action's entrypoint, where no fsla_devtools is
 installed, holds the locks its action's needs name ([the machine's locks](config-and-locks.md#the-dev-config-and-the-machines-locks)): a
 lock another holds waits, the agent telling the waiter what it waits for and who holds it (a request's `holder`, its
 `report_wait`; a clock request's `wait`, where an older client's is refused); a need the agent can never grant is
@@ -33,7 +34,17 @@ refused at once, exit `server.REFUSED`, a routing bug; the command sees the cloc
 socket is an action's one lock input: the worker's container mounts the agent's directory, and its sandbox reaches it
 through the worker's door ([the one worker](../router/worker.md#the-one-worker)); `status` names each lock's holders.
 
-**Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU, quiet and file locks and
+**A WORKER'S MEMORY** (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
+enforces): `memory_lock` holds `mb` of a pool -- a desk worker, by its name -- of `budget_mb`, its part of the
+machine's memory budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)), granted in the requests'
+order while it fits beside the holders: a larger request at the head holds back the smaller ones after it, so it is
+never starved, and one larger than the whole budget is refused. `hold` takes it FIRST, before the GPU, the quiet lock
+and the clock, so a step waiting for memory holds nothing else: its action's `EstimatedMemory` (`--memory`), else its
+slot's share of the budget (`--memory-budget` over `--memory-slots`), a need past the whole budget or no size refused
+at once. An agent older than the lock (it offers no `memory_lock`) is not replaced for it: the step runs without it,
+said on its stderr, its container's limit still the ceiling, until the agent's next start.
+
+**Every hold is a connection's.** A holder that dies closes its connection, which releases its GPU, quiet, file and memory locks and
 drops its clock hold; the last clock holder's end resets the clock at once. An agent that dies holding the clock leaves its mark
 (`clock.locked` in its directory), and the next agent resets the clock before it serves.
 

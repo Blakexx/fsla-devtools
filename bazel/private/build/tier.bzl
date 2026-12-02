@@ -11,7 +11,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load(":common.bzl", "REPOS_DOC", "VENV_ATTR", "environment", "repo_exports", "venv_line")
-load(":device.bzl", "device_jit")
+load(":device.bzl", "MEMORY", "device_jit", "memory_property")
 load(":gpu.bzl", "BACKEND", "backend", "config_line", "device_environment", "needs_compatibility", "needs_constraints")
 
 _TIER = """\
@@ -170,17 +170,24 @@ _device_tier_test = rule(
 #: builds run beside them; the GPU lock holds the machine
 GPU = "resources:gpu:1"
 
-def _device_test(name, needs, tags, **kwargs):
+def _memory(name, memory_gb, kwargs):
+    """`kwargs` with the test's memory need (`memory_gb`) as its exec property `MEMORY` (device.bzl), beside any it
+    states; none: unchanged (its worker's slot's share)."""
+    if memory_gb == None:
+        return kwargs
+    return kwargs | {"exec_properties": kwargs.get("exec_properties", {}) | {MEMORY: memory_property(name, memory_gb)}}
+
+def _device_test(name, needs, tags, memory_gb = None, **kwargs):
     """A device test routed by its needs: the GPU resource for this machine's scheduling (an executor's own resource is
     its platform's exec property), how and where it runs its platform's (no tag opts it out of the sandbox or the
-    executor), and compatible only where the machine serves its needs."""
+    executor), its memory need (`memory_gb`), and compatible only where the machine serves its needs."""
     if not needs:
         fail("%s: a device test declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
     _device_tier_test(name = name, needs = needs, tags = tags + [GPU],
                       exec_group_compatible_with = {"test": needs_constraints(name, needs)},
-                      target_compatible_with = needs_compatibility(needs), **kwargs)
+                      target_compatible_with = needs_compatibility(needs), **_memory(name, memory_gb, kwargs))
 
-def pytest_tier(name, needs = [], tags = [], **kwargs):
+def pytest_tier(name, needs = [], tags = [], memory_gb = None, **kwargs):
     """A test tier as one target. A CPU tier runs in the hermetic sandbox, here or on a remote executor (it opts out of
     neither), and sees no device: it takes the quiet lock itself from the host agent (its directory, `host.agent_dir`,
     this machine's sandbox mounts; an executor has none, where it holds nothing) and reads the machine's dev config, an
@@ -188,13 +195,14 @@ def pytest_tier(name, needs = [], tags = [], **kwargs):
     (`["sm_90a"]`, gpu.bzl's `NEEDS`): it takes the GPU (`GPU`), and runs on the first of the machine's execution platforms that satisfies its needs, this machine's own first, its
     backend saying how -- here in the hermetic sandbox, taking the GPU lock itself from the host agent (its directory,
     `host.agent_dir`, the sandbox mounts); on an executor's platform, whose resources hold the device, none; a machine
-    that serves none skips it."""
+    that serves none skips it. A tier whose run takes more memory than its worker's slot's share states it
+    (`memory_gb`, GiB: its exec property `EstimatedMemory`, which the router places on and its worker holds)."""
     if needs:
-        _device_test(name, needs, tags, **kwargs)
+        _device_test(name, needs, tags, memory_gb, **kwargs)
         return
-    _tier_test(name = name, tags = tags, **kwargs)
+    _tier_test(name = name, tags = tags, **_memory(name, memory_gb, kwargs))
 
-def device_lane(name, cmd, needs, tags = [], **kwargs):
+def device_lane(name, cmd, needs, tags = [], memory_gb = None, **kwargs):
     """A device lane: a command over the tree on a device, as a device tier runs (routed by its `needs`, the GPU, keyed on
-    its platform), never part of a suite a commit runs (`manual`)."""
-    _device_test(name, needs, tags + ["manual"], cmd = cmd, **kwargs)
+    its platform, its memory need `memory_gb` as a tier's), never part of a suite a commit runs (`manual`)."""
+    _device_test(name, needs, tags + ["manual"], memory_gb, cmd = cmd, **kwargs)

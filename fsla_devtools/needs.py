@@ -40,3 +40,24 @@ def unmet(needs: Iterable[str], offers: Iterable[str]) -> list[str]:
     offered = set(offers)
     device = any(o.startswith("sm_") for o in offered)
     return [n for n in dict.fromkeys(needs) if n not in offered and not (n == DEVICE and device)]
+
+
+#: A STEP'S MEMORY NEED (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
+#: enforces): BuildBuddy's own exec property, which its executors size an action by (`<n>MB`, `<n>GB`, or bytes), so one
+#: declaration sizes a step on every executor -- a compile's (fsla's `bazel/cuda.bzl`) and a test's (the `memory_gb` of
+#: fsla-devtools' `pytest_tier`, `device_lane` and `device_routing`)
+MEMORY = "EstimatedMemory"
+#: its units, binary: a megabyte here is Bazel's `--local_resources=memory` one (MiB), as a desk worker's part is
+_UNITS = {"": 1, "b": 1, "k": 2**10, "kb": 2**10, "kib": 2**10, "m": 2**20, "mb": 2**20, "mib": 2**20, "g": 2**30,
+          "gb": 2**30, "gib": 2**30, "t": 2**40, "tb": 2**40, "tib": 2**40}
+_SIZE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
+
+
+def memory_mb(value: object) -> int | None:
+    """A memory need's whole MB (rounded up) from its property's value (`MEMORY`: `3400MB`, `8GB`, a number of bytes),
+    or None where it states none or no size."""
+    found = _SIZE.match(str(value)) if value not in (None, "") else None
+    if not found or found.group(2).lower() not in _UNITS:
+        return None
+    size = float(found.group(1)) * _UNITS[found.group(2).lower()]
+    return -(-int(size) // 2**20) if size > 0 else None

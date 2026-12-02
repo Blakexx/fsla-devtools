@@ -928,6 +928,35 @@ class DeskCards(_Desk):
         self.assertEqual(self.gpu("s-1", grants=()), {"scheduler": "NEBIUS_0"})
         self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 600.0)
 
+    def test_a_card_s_worker_counts_a_large_need_and_refuses_one_past_its_part(self):
+        """The sanitizer's large need (fsla's `//tests:sanitizer`) on the card's worker of 6 GiB and two slots: it holds
+        4 GiB of it, so a second step stating 3 GiB waits for it on the card; one stating 8 GiB is no candidate there."""
+        self.configure_desk()
+        router_ = json.loads((self.root / "host.json").read_text())
+        router_["router"]["desk"]["gpu_memory_gb"] = 6
+        (self.root / "host.json").write_text(json.dumps(router_))
+        config.reload()
+        with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
+            self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
+                                           starter=self.start)
+        self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        self.assertEqual(self.placer.entries["DESK_GPU_0"]["capacities"]["memory"], 24)
+
+        def step(operation, memory):
+            props = {"gpu_arch": "sm_86", "gpu_image": router.box_image(), "gpu_slots": "1",
+                     "EstimatedMemory": memory}
+            return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0"],
+                                       "timeout_s": 600, "properties": props, "command_digest": f"step-{operation}",
+                                       "attempt": 0, "tried": []})
+
+        self.assertEqual(step("sanitizer", "4GB"), {"scheduler": "DESK_GPU_0"})
+        self.assertEqual(self.placer.reserved["sanitizer"].memory, 16)
+        self.assertEqual(step("beside", "3GB"), {"scheduler": "DESK_GPU_0"})
+        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 600.0)
+        refused = step("past", "8GB")
+        self.assertIn("needs 8192 MB of memory (EstimatedMemory), more than this worker's whole part of the machine's "
+                      "memory budget, 6144 MB", refused["refused"])
+
     def test_the_desk_s_cards_need_no_device_of_one_kind(self):
         #: a machine may list GPUs of different kinds: each card a worker of its own
         other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
@@ -1171,6 +1200,51 @@ class CpuWork(_Placement):
         self.assertEqual(self.placer.handle(gpu), {"scheduler": "NEBIUS_0"})
         [desk] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
         self.assertIn("it has no GPU", desk["why"])
+
+    def test_the_desk_counts_each_step_s_memory_against_its_worker_s_part_like_its_slots(self):
+        """Blake, 2026-12-02: actions declare a memory need (`EstimatedMemory`) that the router places on and the
+        worker enforces. The desk's CPU worker of 2 GiB and two slots: a step stating none holds a slot's share (1 GiB);
+        one stating 1500 MB holds six 256 MiB units, so a 1 GiB step beside it waits for it though a slot is free; one
+        larger than the whole part is no candidate there."""
+        self.configure_cpu(desk={"memory_gb": 2})
+        self.assertEqual(self.placer.entries["DESK"]["capacities"]["memory"], 8)
+        mem = {"OSFamily": "Linux", "EstimatedMemory": "1500MB"}
+        self.assertEqual(self.cpu("big", self.lacking(0), properties=mem), {"scheduler": "DESK"})
+        self.assertEqual((self.placer.reserved["big"].memory, self.log()[-1]["memory_mb"]), (6, 1500))
+        self.assertEqual(self.cpu("next", self.lacking(0), properties={**mem, "EstimatedMemory": "1GB"}),
+                         {"scheduler": "BUILDBUDDY"})
+        [desk] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
+        self.assertTrue(desk["ok"])
+        self.assertAlmostEqual(desk["queue_wait"], self.placer.reserved["big"].end - self.now)
+        #: a step stating none asks a slot's share, 4 units: it waits as well, and BuildBuddy, whose memory is its own,
+        #: counts none
+        self.assertEqual(self.placer.memory_units(self.placer.entries["DESK"], self.placer.step({"properties": {}})), 4)
+        self.assertEqual(self.cpu("share", self.lacking(0)), {"scheduler": "BUILDBUDDY"})
+        [desk] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
+        self.assertAlmostEqual(desk["queue_wait"], self.placer.reserved["big"].end - self.now)
+        self.assertEqual(self.placer.reserved["share"].memory, 0)
+        #: larger than the worker's whole part: refused there, naming it
+        self.assertEqual(self.cpu("huge", self.lacking(0), properties={**mem, "EstimatedMemory": "3GB"}),
+                         {"scheduler": "BUILDBUDDY"})
+        [desk] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK"]
+        self.assertIn("needs 3072 MB of memory (EstimatedMemory), more than this worker's whole part of the machine's "
+                      "memory budget, 2048 MB", desk["why"])
+        #: its end frees the memory
+        self.placer.handle({"op": "done", "operation": "big", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "cpu-big", "duration_s": 2.0})
+        self.assertEqual(self.cpu("after", self.lacking(0), properties={**mem, "EstimatedMemory": "1GB"}),
+                         {"scheduler": "DESK"})
+        #: BuildBuddy's memory is its own: never counted
+        self.assertEqual(self.placer.entries["BUILDBUDDY"]["capacities"]["memory"], 0)
+
+    def test_a_test_s_xml_spawn_holds_a_slot_s_share_never_its_test_s_memory(self):
+        self.configure_cpu(desk={"memory_gb": 2})
+        xml = {"op": "place", "operation": "xml", "candidates": ["DESK"], "timeout_s": 60, "command_digest": "xml",
+               "attempt": 0, "tried": [], "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1",
+                                                          "EstimatedMemory": "12GB"},
+               "program": "external/bazel_tools/tools/test/generate-xml.sh"}
+        self.assertEqual(self.placer.handle(xml), {"scheduler": "DESK"})
+        self.assertEqual((self.placer.reserved["xml"].memory, self.log()[-1]["memory_mb"]), (4, None))
 
     def log(self) -> list[dict]:
         return [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]

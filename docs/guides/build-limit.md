@@ -1,11 +1,24 @@
 # <a id="the-builds-limit"></a>The build's limit
 
 `host.build_limit` chooses how the machine's Bazel servers are held (`fsla_devtools.graph.build_limit`); it is set, never
-detected. The budget is sized from the machine: its CPUs less two, MemoryHigh at its memory less THE RESERVE
-(`host.build_reserve_gb`: what runs beside the builds -- the router, the host agent, the desk workers and the actions
-they run, the shells and agents driving the builds; null a quarter of the memory) and MemoryMax a GiB above it, the
-backstop (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel servers filled the desk's memory
-and swap, the router's start hung in its stores' metadata scan and every build failed for ~5 minutes). Their swap is capped too
+detected.
+
+**ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`:
+the router and its supervisor, the host agent, the shells and agents driving the builds and the kernel; null an eighth
+of the memory, at least 2 GiB) is split into the desk's worker containers and the builds
+(`fsla_devtools.graph.build_limit.split`): the CPU worker's `host.router.desk.memory_gb` (null a third of the budget),
+each card's `gpu_memory_gb` (null a quarter of the budget over the cards), whole 256 MiB, and the builds the rest. Every
+part is a ceiling the kernel holds (a container's `--memory`, the slice's MemoryMax), so the parts sum under the
+machine's memory and none can take another's: on 2026-12-02 the slice's 18.6 GiB and the containers' 11.7 + 16 GiB
+summed to ~46 GiB of a 23.5 GiB machine. Inside a worker's part each action holds its MEMORY NEED -- its
+`EstimatedMemory` exec property (a test's `memory_gb`: `pytest_tier`, `device_lane`, `device_routing`), else its slot's
+share of the part -- which the router's placer counts as it counts slots and the worker's entrypoint holds from the
+host agent first (`memory_lock`): one that does not fit beside the others waits, one past the whole part is refused.
+
+The builds' budget is sized from their part: the machine's CPUs less two, MemoryMax the builds' part and MemoryHigh a
+GiB below it, the backstop above the throttle (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel
+servers filled the desk's memory and swap, the router's start hung in its stores' metadata scan and every build failed
+for ~5 minutes). Their swap is capped too
 (`host.build_swap_gb`, MemorySwapMax; null a third of the machine's swap), so the builds never fill it: past
 MemoryHigh they are throttled, and only a build is killed, past MemoryMax with its swap full -- never the router.
 
@@ -35,7 +48,7 @@ MemoryHigh they are throttled, and only a build is killed, past MemoryMax with i
   port (`python3 -m fsla_devtools.graph.limit_trial start`): under a load that filled a 2.5 GB parent standing for the
   machine, the router's scan metadata (175 MB at 128,000 files) went to 7-43 MB unprotected; with MemoryLow alone it
   stayed while the load could swap and went once the swap was full (the start 17.3 s against 1.6 s warm: the kernel
-  breaks a MemoryLow rather than kill); with the builds held below the reserve it stayed in both (the start 1.65-1.9
+  breaks a MemoryLow rather than kill); with the builds held below their part it stayed in both (the start 1.65-1.9
   s). The cap is the protection, MemoryLow the second line, and the builds' swap cap keeps the swap MemoryLow
   needs.
 
@@ -68,7 +81,8 @@ sudo systemctl set-property user@$(id -u).service MemoryLow=1024M
 Then `"build_limit": "machine"` in the dev config's `host.json` and `bazel run //:dev_slice` in any repository: it writes
 `~/.config/systemd/user/fsla-build.slice` sized from the machine, and `fsla.slice` and `fsla-router.slice` holding the
 router's MemoryLow, reloads the user's manager and starts the slices (rewritten when the machine changes). The machine
-check (fsla's `bazel run //:check`) holds it: systemd running, the user manager answering, the cpu and memory
-controllers delegated, the slice installed and its limits in force, every live server inside its scope, the reserve
+check (fsla's `bazel run //:check`) holds it: the memory budget's split (each part at least its floor: the builds a
+MemoryHigh of 4 GiB, a desk worker 1 GiB), systemd running, the user manager answering, the cpu and memory
+controllers delegated, the slice installed and its limits in force, every live server inside its scope, the headroom
 covering the router's MemoryLow, the router's slices and the system's levels holding it, and the running router inside
 its slice, each failure with its fix.

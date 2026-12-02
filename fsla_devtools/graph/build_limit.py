@@ -1,13 +1,23 @@
 """THE BUILD'S LIMIT: how much of the machine its Bazel servers may take, chosen by `host.build_limit` (never detected).
 
-**THE BUDGET** (`budget`) is sized from the machine: every CPU but `HEADROOM_CPUS`, and memory up to the machine's RAM
-less THE RESERVE (`host.build_reserve_gb`, null a quarter of it) before the kernel throttles (MemoryHigh) and
-`MAX_ABOVE_MB` more before it kills (MemoryMax), and swap up to THE SWAP CAP (`host.build_swap_gb`, null a third of
-the machine's swap: MemorySwapMax), so what runs beside the builds -- the router, the host agent, the desk
-workers and the shells and agents driving the builds -- keeps the reserve (the 2026-11-30 OOM: a cargo build
-beside a dozen Bazel servers filled the machine and its swap, the router's start hung in its stores' metadata scan and
-every build failed for ~5 minutes). A cicc of a unit that parses torch's extension header peaks near 2.9 GB, and each
-compile declares what it takes (fsla's `bazel/cuda.bzl`, `resource_set`), so a server's own scheduler admits what fits.
+**ONE MACHINE MEMORY BUDGET** (`split`; Blake, 2026-12-02: one budget split across the build slice and the desk's
+worker containers): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`, null `HEADROOM_SHARE` of it and
+at least `HEADROOM_MIN_MB`: the router and its supervisor -- their MemoryLow inside it -- the host agent, the shells and
+agents driving the builds and the kernel), split into the desk's workers' containers (fsla_devtools.graph.router
+`desk_workers`: the CPU worker `host.router.desk.memory_gb`, null `CPU_SHARE` of the budget; each card's
+`gpu_memory_gb`, null `CARDS_SHARE` of it over the cards) and THE BUILDS, the rest. Every part is a ceiling the
+kernel holds (a container's `--memory`, the slice's MemoryMax), so their sum is under the machine's memory by the
+headroom and no part can take another's (on 2026-12-02 the slice's 18.6 GiB and the containers' 11.7 + 16 GiB summed
+to ~46 GiB of a 23.5 GiB machine). The machine check says the split and refuses a part below its floor.
+
+**THE BUILDS' BUDGET** (`budget`) is the builds' part: every CPU but `HEADROOM_CPUS`, memory up to the part less
+`MAX_ABOVE_MB` before the kernel throttles (MemoryHigh) and the part itself before it kills (MemoryMax), and swap up to
+THE SWAP CAP (`host.build_swap_gb`, null a third of the machine's swap: MemorySwapMax), so what runs beside the builds
+keeps its own (the 2026-11-30 OOM: a cargo build beside a dozen Bazel servers filled the machine and its swap, the
+router's start hung in its stores' metadata scan and every build failed for ~5 minutes). A cicc of a unit that parses
+torch's extension header peaks near 2.9 GB, and each compile declares what it takes (fsla's `bazel/cuda.bzl`,
+`resource_set`, and the same size as its `EstimatedMemory` exec property to an executor: the router's placer and the
+desk worker's entrypoint count it against the worker's part), so a server's own scheduler admits what fits.
 
 **"server"** (the default; a rented box, CI, a container: one Bazel server building at a time): each server is told the
 budget (`--local_resources`, `resources`) and nothing else is set up. Two servers building at once would each take the
@@ -41,7 +51,8 @@ the slice (a slice with children holds no process of its own), so a server start
 server found running outside its scope -- started before the slice, or by a command whose startup options differ -- is
 shut down and started again into it, which the front door says.
 
-The machine check (fsla's `bazel run //:check`) runs `checks`: the mode, and under "machine" systemd, the user
+The machine check (fsla's `bazel run //:check`) runs `checks`: the machine's memory budget and its split (each part
+at least its floor), the mode, and under "machine" systemd, the headroom covering the router's MemoryLow, the user
 manager, the slice, the memory and cpu controllers delegated to the user manager and every live server inside its
 scope, the router's slice and its MemoryLow down from the machine's root to the running router, each failure with its
 fix. The one-time privileged setup is the owner's: `/etc/wsl.conf` `[boot] systemd=true` and
@@ -67,10 +78,22 @@ ROUTER_SLICE = "fsla-router.slice"
 PARENT = "fsla.slice"
 #: the override of the "server" refusal, which says why (a person who knows the other server is about to stop)
 OVERRIDE = "BUILD_LIMIT_OVERRIDE"
-#: the CPUs the builds leave to the shells and agents driving them, and the share of memory a machine that names no
-#: reserve leaves (`host.build_reserve_gb` null)
+#: the CPUs the builds leave to the shells and agents driving them
 HEADROOM_CPUS = 2
-HIGH = 0.75
+#: THE HEADROOM where the machine names none (`host.memory_headroom_gb` null): this share of its memory, at least
+#: `HEADROOM_MIN_MB` (measured 2026-12-01 beside the parts: the router's NativeLink 0.26 GB and its slice ~1 GB, an
+#: agent's shell 0.5 GB, the kernel 1.1 GB)
+HEADROOM_SHARE = 1 / 8
+HEADROOM_MIN_MB = 2048
+#: THE DESK WORKERS' PARTS where the desk names none: the CPU worker this share of the budget, the cards together this
+#: share (each card an equal part)
+CPU_SHARE = 1 / 3
+CARDS_SHARE = 1 / 4
+#: a worker's part is whole multiples of this (the router's placer counts memory in it: fsla_devtools.graph.placement)
+UNIT_MB = 256
+#: the least a part may be: the builds' MemoryHigh (a Bazel server's JVM and a compile beside it) and a desk worker's
+MIN_BUILD_MB = 4096
+MIN_WORKER_MB = 1024
 #: MemoryMax this far above MemoryHigh: the backstop, never reached by a load the throttle keeps up with
 MAX_ABOVE_MB = 1024
 #: THE SWAP CAP's share of the machine's swap where it names none (`host.build_swap_gb`): the router's MemoryLow holds
@@ -98,9 +121,39 @@ CONTROLLERS = ("cpu", "memory")
 class Budget:
     cpus: int
     memory_mb: int  #: MemoryHigh and each server's `--local_resources=memory`
-    max_mb: int  #: MemoryMax
-    reserve_mb: int  #: what the builds leave (`host.build_reserve_gb`)
+    max_mb: int  #: MemoryMax: the builds' part of the machine's memory budget (`split`)
+    reserve_mb: int  #: what the builds leave beside them: the headroom and the desk workers' parts
     swap_mb: int  #: MemorySwapMax (`host.build_swap_gb`)
+
+
+@dataclass(frozen=True)
+class Split:
+    """ONE MACHINE MEMORY BUDGET and its parts, MB: the machine's memory, the headroom outside the budget, each desk
+    worker's container by its name (`cpu`, `gpu0`, ...: fsla_devtools.graph.router.desk_workers) and the builds' (the
+    rest: the slice's MemoryMax), each part's source beside it."""
+    machine_mb: int
+    headroom_mb: int
+    workers: dict[str, int]
+    builds_mb: int
+    sources: dict[str, str]
+
+    @property
+    def budget_mb(self) -> int:
+        return self.machine_mb - self.headroom_mb
+
+    def red(self) -> list[str]:
+        """Why the split cannot hold, one reason a part: the builds or a worker below its floor."""
+        out = [f"the desk's {name} worker's part {mb} MB is below {MIN_WORKER_MB} MB"
+               for name, mb in self.workers.items() if mb < MIN_WORKER_MB]
+        if self.builds_mb - MAX_ABOVE_MB < MIN_BUILD_MB:
+            out.insert(0, f"the builds' part {self.builds_mb} MB leaves them a MemoryHigh below {MIN_BUILD_MB} MB")
+        return out
+
+    def text(self) -> str:
+        parts = ", ".join([f"builds {self.builds_mb}M (the rest)",
+                           *(f"desk {name} worker {mb}M ({self.sources[name]})" for name, mb in self.workers.items())])
+        return (f"one memory budget {self.budget_mb}M = the machine's {self.machine_mb}M less the headroom "
+                f"{self.headroom_mb}M ({self.sources['headroom']}): {parts}")
 
 
 def _total_mb(meminfo: Path, key: str = "MemTotal") -> int:
@@ -108,18 +161,54 @@ def _total_mb(meminfo: Path, key: str = "MemTotal") -> int:
         return next((int(line.split()[1]) // 1024 for line in f if line.startswith(f"{key}:")), 0)
 
 
-def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo")) -> Budget:
-    """The machine's build budget: its CPUs less `HEADROOM_CPUS`; its memory less the reserve as MemoryHigh (`HIGH` of
-    it where the machine names no reserve), `MAX_ABOVE_MB` more as MemoryMax; the swap cap as MemorySwapMax (`SWAP` of
-    the machine's swap where it names none, never more than it has)."""
+def _units(mb: float) -> int:
+    """`mb` down to whole `UNIT_MB`."""
+    return int(mb) // UNIT_MB * UNIT_MB
+
+
+def split(router: dict | None = None, meminfo: Path = Path("/proc/meminfo")) -> Split:
+    """THE MACHINE'S MEMORY BUDGET SPLIT (the module docstring): the headroom (`host.memory_headroom_gb`, null
+    `HEADROOM_SHARE` of the machine, at least `HEADROOM_MIN_MB`), each desk worker where the desk runs steps (the CPU
+    worker `desk.memory_gb`, null `CPU_SHARE` of the budget; each card of `host.devices` `desk.gpu_memory_gb`, null an
+    equal part of `CARDS_SHARE` of it), whole `UNIT_MB`, and the builds the rest. `router` is the router's settings
+    (`host.router`, read where none is given)."""
+    from fsla_devtools.graph import devices
+
     total = _total_mb(meminfo)
-    reserve = config.machine("host.build_reserve_gb")
-    high = int(total * HIGH) if reserve is None else total - int(reserve * 1024)
-    if high < 1024:
-        raise SystemExit(f"{config.directory() / 'host.json'}: build_reserve_gb {reserve} leaves the builds {high} MB "
-                         f"of this machine's {total} MB")
-    return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=high,
-                  max_mb=min(total, high + MAX_ABOVE_MB), reserve_mb=total - high, swap_mb=swap_cap(meminfo))
+    stated = config.machine("host.memory_headroom_gb")
+    headroom = max(HEADROOM_MIN_MB, int(total * HEADROOM_SHARE)) if stated is None else int(stated * 1024)
+    sources = {"headroom": "host.memory_headroom_gb" if stated is not None else
+               f"{HEADROOM_SHARE:.3g} of the machine, at least {HEADROOM_MIN_MB}M"}
+    budget_mb = total - headroom
+    router = config.machine("host.router") if router is None else router
+    desk = router["desk"]
+    workers: dict[str, int] = {}
+    if desk.get("platforms"):
+        given = desk.get("memory_gb")
+        workers["cpu"] = _units(given * 1024 if given else budget_mb * CPU_SHARE)
+        sources["cpu"] = "host.router.desk.memory_gb" if given else f"{CPU_SHARE:.3g} of the budget"
+        cards = devices.configured()
+        for i, _ in enumerate(cards):
+            given = desk.get("gpu_memory_gb")
+            workers[f"gpu{i}"] = _units(given * 1024 if given else budget_mb * CARDS_SHARE / len(cards))
+            sources[f"gpu{i}"] = ("host.router.desk.gpu_memory_gb" if given else
+                                  f"{CARDS_SHARE:.3g} of the budget over {len(cards)} card(s)")
+    return Split(machine_mb=total, headroom_mb=headroom, workers=workers, builds_mb=budget_mb - sum(workers.values()),
+                 sources=sources)
+
+
+def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo"), parts: Split | None = None) -> Budget:
+    """The builds' budget: the machine's CPUs less `HEADROOM_CPUS`; the builds' part of the machine's memory budget
+    (`split`) as MemoryMax and `MAX_ABOVE_MB` less as MemoryHigh, refused where that is below `MIN_BUILD_MB`; the swap
+    cap as MemorySwapMax (`SWAP` of the machine's swap where it names none, never more than it has)."""
+    parts = parts or split(meminfo=meminfo)
+    high = parts.builds_mb - MAX_ABOVE_MB
+    if high < MIN_BUILD_MB:
+        raise SystemExit(f"{config.directory() / 'host.json'}: the machine's memory budget leaves the builds {high} MB "
+                         f"of MemoryHigh, below {MIN_BUILD_MB} MB ({parts.text()}): a smaller memory_headroom_gb or "
+                         "smaller desk workers (host.router.desk memory_gb, gpu_memory_gb)")
+    return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=high, max_mb=parts.builds_mb,
+                  reserve_mb=parts.machine_mb - high, swap_mb=swap_cap(meminfo))
 
 
 def swap_cap(meminfo: Path = Path("/proc/meminfo")) -> int:
@@ -379,16 +468,24 @@ def _router_pid(state: Path | None) -> int | None:
 
 def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Path("/run/systemd/system"),
            proc: Path = Path("/proc"), unit: Path | None = None, up: bool | None = None,
-           b: Budget | None = None, router_state: Path | None = None) -> list[tuple[bool, str, str]]:
-    """The machine check's rows for the build's limit, `(ok, what, fix)`: the mode, and under "machine" what the slice
-    needs (the module docstring). The paths are the machine's unless a test hands its own."""
-    b = b or budget()
+           b: Budget | None = None, router_state: Path | None = None,
+           parts: Split | None = None) -> list[tuple[bool, str, str]]:
+    """The machine check's rows for the build's limit, `(ok, what, fix)`: the machine's memory budget and its split
+    (`split`), the mode, and under "machine" what the slice needs (the module docstring). The paths are the machine's
+    unless a test hands its own."""
+    parts = parts or split()
+    red = parts.red()
+    rows = [(not red, parts.text() + (f": {'; '.join(red)}" if red else ""),
+             f"a smaller host.memory_headroom_gb, or smaller desk workers (host.router.desk memory_gb, gpu_memory_gb) "
+             f"in {config.directory() / 'host.json'}")]
+    if red:
+        return rows
+    b = b or budget(parts=parts)
     which = mode()
-    rows = [(True, f"build limit \"{which}\": each server --local_resources cpu={b.cpus} memory={b.memory_mb}M"
-             + (f", every server in {SLICE} (MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, MemorySwapMax "
-                f"{b.swap_mb}M, CPUQuota "
-                f"{b.cpus * 100}%)" if which == "machine" else ", one server building at a time")
-             + f"; the reserve beside the builds {b.reserve_mb}M (host.build_reserve_gb)", "")]
+    rows.append((True, f"build limit \"{which}\": each server --local_resources cpu={b.cpus} memory={b.memory_mb}M"
+                 + (f", every server in {SLICE} (MemoryHigh {b.memory_mb}M, MemoryMax {b.max_mb}M, MemorySwapMax "
+                    f"{b.swap_mb}M, CPUQuota "
+                    f"{b.cpus * 100}%)" if which == "machine" else ", one server building at a time"), ""))
     if which == "server":
         return rows
     unit = unit or unit_path()
@@ -407,9 +504,9 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
     rows.append((not missing, f"the {' and '.join(CONTROLLERS)} controllers are delegated to the user manager "
                  f"({manager}/cgroup.controllers: {' '.join(delegated) or 'absent'})",
                  f"the owner's one-time step: {DELEGATE} holding {DELEGATE_TEXT!r}, then `wsl.exe --shutdown`"))
-    rows.append((b.reserve_mb >= ROUTER_LOW_MB, f"the reserve beside the builds ({b.reserve_mb}M) covers the router's "
-                 f"MemoryLow ({ROUTER_LOW_MB}M)", f"host.build_reserve_gb at least {ROUTER_LOW_MB / 1024:g} in "
-                 f"{config.directory() / 'host.json'}"))
+    rows.append((parts.headroom_mb >= ROUTER_LOW_MB, f"the headroom outside the memory budget ({parts.headroom_mb}M) "
+                 f"covers the router's MemoryLow ({ROUTER_LOW_MB}M)", f"host.memory_headroom_gb at least "
+                 f"{ROUTER_LOW_MB / 1024:g} in {config.directory() / 'host.json'}"))
     current = _read(unit) == slice_unit(b).strip()
     rows.append((current, f"{SLICE} is installed and sized from this machine ({unit})", "bazel run //:dev_slice"))
     for name, text in router_units().items():
