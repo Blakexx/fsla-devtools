@@ -122,6 +122,26 @@ client_gone|expired` in `router/placements.jsonl`, so a `place` without a `done`
 one-shot reconcile is `bazel --gpu reconcile` (the placer's `reap` op: it lets go what is stale now and says what the
 steps still in flight hold of each executor); the drain counts only steps whose client lives.
 
+**<a id="deadline"></a>The place path answers from memory, in milliseconds** (T342, 2026-12-02: "router placer did not answer
+within 10 s" rejected four gates and 2,190 `BrokenPipeError` tracebacks filled `placer.log`: the fork's scheduler gave up
+on a place, and the placer wrote its answer to a closed pipe). Measured in the placer's own log (`waited_us`, the time a
+place waited for the placer's lock): 2,920 places arrived in about two seconds, each one's work was a pass over every
+step already placed -- 0.6 ms with 500 in flight, 2.5 ms with 3,000 -- and they queued on the one lock, the last waiting
+7.6 s. The same burst replayed against the code before (2,900 places, 32 clients over the socket): 12.1 s, 4.2 ms a place
+serialized. Now: **a place reads indexes kept as steps come and go** (`placement._Held`: the steps by executor and by
+box kind, the earliest hold end, and each executor's holders of each kind of slot sorted by expected end, so the queue
+is one search in a running sum, `queue_wait_held`, equal to `queue_wait` of `overdue_ends` over every step -- tested
+against it), only the kinds of slot the step asks of are looked at, `_expire` scans only when a hold can have ended or
+the clients are due a look (`CLIENT_LOOK_SECS`), and a place record lists the last `QUEUED_LOGGED` operations queued
+ahead and their count, not every one: a place costs 0.2 ms at 100 steps in flight and at 3,000, and the 2,900-place burst
+answers in 3.3 s, the slowest place 92 ms. **Nothing slow runs under the lock or on a request**: the providers' prices
+and billed totals are the refresh thread's (`Placer.refresh`), Modal's credits (`credits`, a call of seconds) are read by
+the upkeep thread every `CREDITS_SECS` (`Placer.refresh_credits`; none read counts none, the list price) and the steps'
+durations are written by it every `HISTORY_WRITE_SECS` from a snapshot (`History.flush`: 90 ms of the 2.5 MB file, no
+longer under the lock). A client gone before its answer (`BrokenPipeError`, a closed socket) is counted and said once
+(`Placer.client_left`), never a traceback a request. Tests (`tests/test_placement.py`, `Burst`): a burst answers every
+place inside the client's 10 s; a credits read, a price read and a history write that hang delay no place.
+
 **The runaway guards** (Blake asked how spend is bounded): the budget filter above; at most two retries of one step
 across providers (`placement.MAX_RETRIES`), only for an attempt that ended without a result -- a lost worker, no
 worker for 30 minutes, a store fault, a box whose start failed while the step waited -- each booked in its provider's
