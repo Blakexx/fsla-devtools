@@ -25,17 +25,21 @@ and an agent of protocol 1 is replaced like one lacking a lock (`agent.lacking`)
 its start from nvidia-smi (`--query-gpu=uuid,name`; a test's `--uuid`, never under sudo); one that knows none (no
 driver: CI) has the machine's one GPU lock, and a request naming a card is refused there. A new privileged operation is a new listed function, never a general shell, and
 nothing a config names is run. Its file is also EVERY ACTION'S CLIENT, `fsla-host-agent hold [--memory NEED
---memory-budget MB --memory-slots N --memory-pool WORKER] [--gpu MODE [--card UUID|machine]] --quiet shared|exclusive
+--memory-budget MB --memory-slots N --memory-pool WORKER] [--gpu MODE [--card UUID|machine]...] --quiet shared|exclusive
 [--clock default|MHZ] [--holder NAME] -- COMMAND` (never under sudo: it runs a command), the worker layer's `bin/fsla-host-agent`, by which every action's entrypoint, where no fsla_devtools is
 installed, holds the locks its action's needs name ([the machine's locks](config-and-locks.md#the-dev-config-and-the-machines-locks)): a
 lock another holds waits, the agent telling the waiter what it waits for and who holds it (a request's `holder`, its
 `report_wait`; a clock request's `wait`, where an older client's is refused); a need the agent can never grant is
-refused at once, exit `server.REFUSED`, a routing bug; the command sees the clock's level (`FSLA_GPU_CLOCK_MHZ`). That
+refused at once, exit `server.REFUSED`, a routing bug; the command sees the clock's level (`FSLA_GPU_CLOCK_MHZ`).
+Naming several cards (the desk's one worker: the cards that serve the step), it holds the GPU lock of the first that
+grants it (`gpu_lock` with `cards`, offered as `gpu_lock_any`, its reply naming the card), the command pinned to that
+card (`CUDA_VISIBLE_DEVICES`) and its clock lock that card's; an agent older than it gets the first card alone, said on
+stderr. That
 socket is an action's one lock input: the worker's container mounts the agent's directory, and its sandbox reaches it
 through the worker's door ([the one worker](../router/worker.md#the-one-worker)); `status` names each lock's holders.
 
 **A WORKER'S MEMORY** (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
-enforces): `memory_lock` holds `mb` of a pool -- a desk worker, by its name -- of `budget_mb`, its part of the
+enforces): `memory_lock` holds `mb` of a pool -- the desk's worker, by its name -- of `budget_mb`, its part of the
 machine's memory budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)), granted in the requests'
 order while it fits beside the holders: a larger request at the head holds back the smaller ones after it, so it is
 never starved, and one larger than the whole budget is refused. `hold` takes it FIRST, before the GPU, the quiet lock

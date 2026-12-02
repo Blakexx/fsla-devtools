@@ -32,7 +32,7 @@ are gone; a config naming them is refused.
 |---|---|---|
 | `remote_jobs` | 80 | `--jobs`: the actions in flight, the router's workers' cores; this machine's own actions stay within the build's limit (`--local_resources`) |
 | `remote_exec_properties` | the action environment's image alone, `{"container-image": "docker://<devbox_base>@sha256:<digest>"}` | `--remote_default_exec_properties=<key>=<value>`, one a property: Bazel's host platform as every executor sees it -- its image the pinned devbox_base (glibc 2.35, above the pinned host toolchain's 2.28 floor), the image every worker runs an action in and BuildBuddy runs a CPU action in, so a result is one wherever it ran |
-| `container_runtime` | `"docker"` | nothing: the runtime the desk's workers' containers run under ([the one worker](../router/worker.md#the-one-worker)) |
+| `container_runtime` | `"docker"` | nothing: the runtime the desk's worker's container runs under ([the one worker](../router/worker.md#the-one-worker)) |
 
 What runs here: an action tagged `local`, `no-remote` or `no-remote-exec` (Bazel keeps it off the router; `no-sandbox`
 alone does not), each an `opt_outs` entry with why, and the results store's step ([the local sandbox](../router/gpu-routing.md#the-local-sandbox)).

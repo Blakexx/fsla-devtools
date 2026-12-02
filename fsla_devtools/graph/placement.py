@@ -5,20 +5,23 @@ step, CPU and GPU, by the same total cost). Bazel sees one execution platform pe
 sends each action of a placed route to the scheduler its placer chooses (our NativeLink fork's placed routes, `place`),
 and the placer is this module, served by the router's supervisor on a Unix socket (`serve`, `SOCKET`).
 
-THE EXECUTORS (`router.placed`): the desk, where it runs steps (`router.desk_runs`: CPU at 0, its slots), and each of
-its cards (`router.desk_gpus`, Blake, 2026-11-29: under the router the desk is one more provider -- GPU work its card
-serves at 0, always warm, its queue its own steps under the host agent's GPU lock: `capacity` the lock's shared holders,
-every one asked by a step whose platform grants `gpu_exclusive`); BuildBuddy (CPU at its plan's price, `router.PLAN`: 0
+THE EXECUTORS (`router.placed`): the desk, where it runs steps (`router.desk_runs`), ITS ONE WORKER (Blake, 2026-12-02:
+all its cores, one memory part, every card offered; GPU actions serialize per card by the GPU lock and CPU actions
+share by the per-action memory accounting) -- CPU work at 0 in its slots, and GPU work a card of it serves
+(`router.desk_gpus`; 2026-11-29: under the router the desk is one more provider) at 0, always warm, each card's queue
+its own steps under the host agent's GPU lock of that card: the lock's shared holders, every one asked by a step whose
+platform grants `gpu_exclusive`, the step queued on the serving card that frees first (the worker's entrypoint takes
+the first whose lock grants it); BuildBuddy (CPU at its plan's price, `router.PLAN`: 0
 by default, under its transfer cap); each provider's box (its GPU platforms, and CPU work where its entry serves Bazel's
 host platform, only on a box already up). Bazel's host platform's actions are THE CPU ROUTE's, placed among every
-executor running them; a GPU platform's among the providers serving it and every desk card (one whose card lacks a need
-refused, naming it: `router.card_serves`), the desk a candidate for CPU work alone (a test's XML spawn,
-`boxes.XML_PROGRAM`: it needs no GPU).
+executor running them; a GPU platform's among the desk (refused where no card of it serves a need, naming why:
+`router.card_serves`; a test's XML spawn, `boxes.XML_PROGRAM`, needs no GPU and is CPU work there) and the providers
+serving it.
 
 THE RULE, for each step the router asks about (`Placer.place`):
 1. THE FILTER: an executor runs the step's kind of work (CPU work, or its GPU needs: its route lists it) and the step's
    needs, each a lock its machine's host agent offers (Blake, 2026-11-29: locks are per machine, offered per provider
-   through its platforms -- a quiet host, `QUIET`, on the desk's cards and a box, never BuildBuddy's shared hosts; a
+   through its platforms -- a quiet host, `QUIET`, on the desk and a box, never BuildBuddy's shared hosts; a
    clock lock where the machine's agent offers one); a desk worker HAS ROOM FOR ITS MEMORY (Blake, 2026-12-02: actions
    declare a memory need the router places on and the worker enforces): the step's `EstimatedMemory`
    (fsla_devtools.needs.MEMORY; a test's XML spawn, and a step stating none, the worker's slot's share) at most the
@@ -54,13 +57,13 @@ THE RULE, for each step the router asks about (`Placer.place`):
    `test-setup.sh`, a compile's `gcc`: `program_class`), else of every program there, else its own runs on any, else
    every executor's recent CPU steps, and for GPU
    work the recent GPU steps' median (`GPU_CLASS`, never past its timeout), else its timeout, the default only with no
-   run recorded) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its
+   run recorded) -- plus THE MONEY, MARGINAL: the desk 0; BuildBuddy its
    plan's price of the run and of the copy's transfer; a warm box only the time the step extends its life -- its idle
    end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
    ends, or its last activity, plus its idle hold, never before now), each within its cap -- at its price, a cold one
    its start's billed part (billing begins to first step) and the run (`price`, the provider's source of truth, cached a
    day; 0 while monthly credits cover the step's worst case, the list price after). The smallest wins; ties go to the
-   routes' order (the desk and its cards, BuildBuddy, then the machine config's). A provider that must start is started
+   routes' order (the desk, BuildBuddy, then the machine config's). A provider that must start is started
    on demand (`bazel --gpu start`, detached), for a GPU step alone: CPU work goes to a box already up.
 3. NOTHING LEFT: the router refuses the step at dispatch, naming each executor's reason.
 
@@ -149,9 +152,10 @@ SOCKET = "placer.sock"
 KEY_SECS = 10
 HOLD_SECS = 60
 HISTORY_WRITE_SECS = 5
-#: the executors that are no box: the desk, each of its cards and BuildBuddy (fsla_devtools.graph.router.placed)
-DESK, DESK_GPU, BUILDBUDDY = "desk", "desk_gpu", "buildbuddy"
-HERE = (DESK, DESK_GPU, BUILDBUDDY)
+#: the executors that are no box: the desk (its one worker, its cards in it) and BuildBuddy
+#: (fsla_devtools.graph.router.placed)
+DESK, BUILDBUDDY = "desk", "buildbuddy"
+HERE = (DESK, BUILDBUDDY)
 #: THE EXIT OF A STEP ITS WORKER REFUSED BEFORE IT RAN (fsla_devtools.agent.server.REFUSED, every action's entrypoint): a
 #: need its machine can never grant, a routing bug (`Placer.done`)
 REFUSED_EXIT = _server.REFUSED
@@ -188,6 +192,8 @@ class Option:
     queued: list = field(default_factory=list)
     #: a warm box that ends before the step would: a fresh one replaces it
     replace: bool = False
+    #: the desk's card a GPU step queues on (`router.desk_gpus`' index: the serving card that frees first), else -1
+    card: int = -1
     #: where the step's expected run fits the box's life and its timeout does not: when the box's end kills it (its end
     #: less `boxes.END_MARGIN_SECS`), else 0
     cut_at: float = 0.0
@@ -224,6 +230,10 @@ class Reserved:
     cpu: int = 0
     #: the memory it holds of a desk worker's part, `MEMORY_UNIT_MB` units (0 elsewhere)
     memory: int = 0
+    #: the desk's card whose GPU slots it holds (`Option.card`; -1: none), and whether it holds its executor whole (a
+    #: quiet host)
+    card: int = -1
+    quiet: bool = False
     #: its timeout, and when its box's end kills it where that comes first (`Option.cut_at`, else 0)
     timeout: float = 0.0
     cut_at: float = 0.0
@@ -323,6 +333,15 @@ def overdue_ends(capacity: int, held: list[tuple[float, float, int]], ready: flo
         ends = sorted([*ends[take:], *([end] * take)])
         out.append((end, slots))
     return sorted(out)
+
+
+def card_key(card: dict) -> str:
+    """A desk card's slots' key among the desk's capacities (`router.desk_gpus`' entry)."""
+    return card_key_of(card["index"])
+
+
+def card_key_of(index: int) -> str:
+    return f"gpu{index}"
 
 
 def queue_wait(capacity: int, need: int, held: list[tuple[float, int]], ready: float) -> float:
@@ -652,16 +671,17 @@ class Placer:
         for entry in router.placed(routing):
             kind = entry["kind"]
             if kind == DESK:
-                capacity = {"gpu": 0, "cpu": int(entry["settings"].get("slots", router.DESK_SLOTS))}
-                entries[entry["scheduler"]] = {**entry, "capacity": capacity}
+                #: THE DESK'S ONE WORKER: its CPU slots, each card's GPU slots (`gpu<index>`) and, its actions at once,
+                #: what a slot's share of its memory divides by (the entrypoint's FSLA_SLOTS)
+                cards = entry.get("cards") or []
+                capacity = {"gpu": 0, "cpu": int(entry["settings"].get("slots", router.DESK_SLOTS)),
+                            **{card_key(c): int(c["slots"]) for c in cards}}
+                entries[entry["scheduler"]] = {**entry, "capacity": capacity,
+                                               "inflight": capacity["cpu"] + sum(int(c["slots"]) for c in cards)}
                 continue
             if kind == BUILDBUDDY:
                 capacity = {"gpu": 0, "cpu": int(config.machine("host.remote_jobs") or 80)}
                 entries[entry["scheduler"]] = {**entry, "capacity": capacity}
-                continue
-            if kind == DESK_GPU:
-                #: a desk card: the GPU lock's shared holders, every one asked by an exclusive step
-                entries[entry["scheduler"]] = {**entry, "capacity": {"gpu": int(entry["card"]["slots"]), "cpu": 0}}
                 continue
             settings = boxes.filled(boxes.schemas()[kind], entry["settings"])
             slots = [int(v) for p in entry["platforms"] for k, v in p["properties"].items() if k in router.CONSUMABLE]
@@ -777,7 +797,7 @@ class Placer:
 
     def _healthy(self, entry: dict) -> str | None:
         kind = entry["kind"]
-        if kind in (DESK, DESK_GPU):
+        if kind == DESK:
             return None
         why = self._key_row(f"{kind}'s key file", entry["settings"]["key_file"])
         if why or kind == BUILDBUDDY:
@@ -838,17 +858,17 @@ class Placer:
         entry = self.entries[scheduler]
         kind = entry["kind"]
         out = Option(scheduler, kind)
-        if kind == DESK_GPU:
-            why = self._card_refuses(entry, s)
+        if s.cpu and not entry.get("cpu") and kind in HERE:
+            out.why = "it runs no CPU work"
+            return out
+        if not s.cpu and (kind == BUILDBUDDY or (kind == DESK and not entry.get("cards"))):
+            out.why = "it has no GPU: it runs CPU work alone (Bazel's host platform's actions, a test's XML spawn)"
+            return out
+        if not s.cpu and kind == DESK:
+            why = self._cards_refuse(entry, s)
             if why:
                 out.why = why
                 return out
-        elif s.cpu and not entry.get("cpu") and kind in (DESK, BUILDBUDDY):
-            out.why = "it runs no CPU work"
-            return out
-        if not s.cpu and kind in (DESK, BUILDBUDDY):
-            out.why = "it has no GPU: it runs CPU work alone (Bazel's host platform's actions, a test's XML spawn)"
-            return out
         if s.quiet and kind == BUILDBUDDY:
             out.why = "BuildBuddy's executors share their hosts: no quiet host"
             return out
@@ -878,14 +898,25 @@ class Placer:
         return self._assess_box(entry, s, out)
 
     @staticmethod
-    def _card_refuses(entry: dict, s: Step) -> str | None:
-        """Why a desk card does not take the step, or None: GPU work its card serves (`router.card_serves`: its grants,
-        a quiet host among them, are what the machine's host agent offers)."""
+    def serving(entry: dict, s: Step) -> list[dict]:
+        """The desk's cards that serve the GPU step (`router.card_serves`: its architecture, its grants -- a quiet host
+        among them, what the machine's host agent offers -- and the card it names), in their order."""
         from fsla_devtools.graph import router
 
-        if s.cpu:
-            return "a desk card runs GPU work alone: CPU work is the desk executor's"
-        return router.card_serves(entry["card"], {"properties": s.properties})
+        return [c for c in entry.get("cards") or [] if router.card_serves(c, {"properties": s.properties}) is None]
+
+    @staticmethod
+    def _cards_refuse(entry: dict, s: Step) -> str | None:
+        """Why no card of the desk's one worker takes the GPU step, or None: each card's reason (`router.card_serves`),
+        one card's alone."""
+        from fsla_devtools.graph import router
+
+        why = [(c, router.card_serves(c, {"properties": s.properties})) for c in entry.get("cards") or []]
+        if any(w is None for _, w in why):
+            return None
+        if len(why) == 1:
+            return why[0][1]
+        return "no card of it serves the step: " + "; ".join(f"card {c['index']}: {w}" for c, w in why)
 
     @staticmethod
     def _box_refuses(entry: dict, s: Step) -> str | None:
@@ -920,33 +951,41 @@ class Placer:
             return 0
         if s.memory_mb:
             return -(-s.memory_mb // MEMORY_UNIT_MB)
-        slots = caps["gpu"] if entry["kind"] == DESK_GPU else caps["cpu"]
-        return max(1, caps["memory"] // max(1, slots))
+        return max(1, caps["memory"] // max(1, entry.get("inflight") or caps["cpu"]))
 
-    def _queue(self, entry: dict, s: Step, ready: float) -> float:
+    def _queue(self, entry: dict, s: Step, ready: float, card: dict | None = None) -> float:
         """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
         are free, and on a desk worker the memory it needs of the worker's part (`memory_units`), the steps placed on
-        the executor freeing theirs at their expected ends, one past its end queued again
-        for its run (`overdue_ends`). A quiet step on a desk card
-        waits for the desk's every step, its CPU worker's and its other cards' too: the quiet lock is the machine's."""
+        the executor freeing theirs at their expected ends, one past its end queued again for its run
+        (`overdue_ends`). On the desk's one worker a GPU step asks the slots of its `card` (every one where it asks the
+        card to itself), and a quiet step every slot of every kind, CPU and each card's: the quiet lock is the
+        machine's, so it waits for the desk's every step (its drain) and holds the desk whole while it runs."""
         caps = entry["capacities"]
-        here = (DESK, DESK_GPU) if s.quiet and entry["kind"] == DESK_GPU else ()
-        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"] or r.kind in here]
+        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"]]
+        key = card_key(card) if card is not None else "gpu"
         if s.quiet:
-            needs = {"gpu": caps["gpu"], "cpu": caps["cpu"]}
-        elif entry["kind"] == DESK_GPU and s.exclusive:
-            needs = {"gpu": caps["gpu"], "cpu": 0}
+            needs = {k: caps[k] for k in caps if k != "memory"}
         elif s.cpu:
-            needs = {"gpu": 0, "cpu": 1}
+            needs = {"cpu": 1}
+        elif card is not None and s.exclusive:
+            needs = {key: caps[key]}
         else:
-            needs = {"gpu": s.need, "cpu": 0}
+            needs = {key: s.need}
         #: THE WORKER'S MEMORY, counted like its slots (the steps on this worker alone: each worker's part is its own)
         needs["memory"] = self.memory_units(entry, s)
-        mine = [r for r in held if r.scheduler == entry["scheduler"]]
-        held_of = {"gpu": (held, lambda r: r.slots), "cpu": (held, lambda r: r.cpu), "memory": (mine, lambda r: r.memory)}
-        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, of(r)) for r in steps], ready)
-                for k, (steps, of) in held_of.items()}
-        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ends if needs[k] and caps[k]]
+
+        def holds(k: str) -> Callable[[Reserved], int]:
+            if k == "cpu":
+                return lambda r: caps["cpu"] if r.quiet and entry["kind"] == DESK else r.cpu
+            if k == "memory":
+                return lambda r: r.memory
+            if k == "gpu":
+                return lambda r: r.slots
+            #: a desk card's slots: the steps it holds, and a quiet step holds every card whole
+            return lambda r: caps[k] if r.quiet else (r.slots if card_key_of(r.card) == k else 0)
+
+        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, holds(k)(r)) for r in held], ready) for k in caps}
+        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ends if needs.get(k) and caps[k]]
         #: a quiet step waits for every step on it whatever their kinds (its drain)
         if s.quiet:
             waits.append(max([0.0, *(end - ready for k in ends for end, _ in ends[k])]))
@@ -956,16 +995,21 @@ class Placer:
         """The desk (CPU at 0) or BuildBuddy (its plan's price of the run and of the copy's transfer, `router.PLAN`)."""
         now = self.now()
         out.warm = True
-        out.queue_wait = self._queue(entry, s, now)
+        if entry["kind"] == DESK and not s.cpu:
+            #: THE SERVING CARD THAT FREES FIRST (the worker's entrypoint holds the first whose lock grants it)
+            out.queue_wait, chosen = min((self._queue(entry, s, now, c), c["index"]) for c in self.serving(entry, s))
+            out.card = chosen
+        else:
+            out.queue_wait = self._queue(entry, s, now)
         if entry["kind"] == BUILDBUDDY:
             out.price_dph = float(entry["settings"].get("price_dph") or 0.0)
             per_gb = float(entry["settings"].get("transfer_usd_per_gb") or 0.0)
             out.transfer_money = per_gb * out.absent_bytes / 1e9
             out.price_source = f"its plan: ${out.price_dph:g} a running hour, ${per_gb:g} a GB of transfer"
         else:
-            out.price_source = "the desk: 0" + (f" (card {entry['card']['index']}, {entry['card']['device']['name']}, "
-                                                f"{'exclusive' if s.exclusive else 'shared'})"
-                                                if entry["kind"] == DESK_GPU else "")
+            card = next((c for c in entry.get("cards") or [] if c["index"] == out.card), None)
+            out.price_source = "the desk: 0" + (f" (card {card['index']}, {card['device']['name']}, "
+                                                f"{'exclusive' if s.exclusive else 'shared'})" if card else "")
         out.time_cost = s.value / 3600.0 * (out.queue_wait + out.transfer + out.expected)
         out.money = out.price_dph / 3600.0 * out.expected + out.transfer_money
         out.total = out.time_cost + out.money
@@ -1165,7 +1209,12 @@ class Placer:
         operation = str(request.get("operation"))
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
         caps = self.entries[chosen.scheduler]["capacities"]
-        gpu_slots = caps["gpu"] if s.quiet or (kind == DESK_GPU and s.exclusive) else (0 if s.cpu else s.need)
+        if chosen.card >= 0:
+            #: a desk card's slots: every one, asked to itself or quiet; else its need
+            whole = caps[card_key_of(chosen.card)]
+            gpu_slots = whole if s.quiet or s.exclusive else s.need
+        else:
+            gpu_slots = caps["gpu"] if s.quiet else (0 if s.cpu else s.need)
         cpu_slots = caps["cpu"] if s.quiet else (1 if s.cpu else 0)
         #: let go once its worst case would have ended: its timeout, or its box's end where that kills it first
         last = min(begin + s.timeout, chosen.cut_at + boxes.END_MARGIN_SECS) if chosen.cut_at else begin + s.timeout
@@ -1174,7 +1223,8 @@ class Placer:
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
                                             timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
                                             program=s.program,
-                                            memory=self.memory_units(self.entries[chosen.scheduler], s))
+                                            memory=self.memory_units(self.entries[chosen.scheduler], s),
+                                            card=chosen.card, quiet=s.quiet)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -1269,9 +1319,9 @@ class Placer:
             needs.insert(0, f"{router.ARCH_PROPERTY}={props[router.ARCH_PROPERTY]}")
         lacking: list[str] | str = "unknown (the step was not placed by this placer)"
         if entry is not None and held is not None:
-            if entry["kind"] == DESK_GPU:
-                lacking = router.card_serves(entry["card"], {"properties": props}) or "none by its entry"
-            elif entry["kind"] in (DESK, BUILDBUDDY):
+            if entry["kind"] == DESK and props.get(router.ARCH_PROPERTY) and entry.get("cards"):
+                lacking = self._cards_refuse(entry, Step(0, "", 0, properties=props)) or "none by its entry"
+            elif entry["kind"] in HERE:
                 lacking = "a GPU" if props.get(router.ARCH_PROPERTY) else "none by its entry"
             else:
                 lacking = "none by its entry: its box's agent offers less than its platforms grant"

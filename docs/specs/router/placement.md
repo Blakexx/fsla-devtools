@@ -14,8 +14,8 @@ it runs (Blake, 2026-11-29: "why are providers only a gpu thing"): Bazel sees on
 never a provider ([GPU routing](gpu-routing.md#gpu-routing)), so a result is one cache entry whichever executor ran it, and the router
 places each step, CPU and GPU, at dispatch by lowest expected cost (`fsla_devtools.graph.placement`, the placer the
 router's supervisor serves on a Unix socket, `router/placer.sock`, which our NativeLink fork's placed routes ask: [the
-router](router.md#the-router)). The executors (`router.placed`): **the desk** where it runs steps (CPU at 0: [the desk
-executor](router.md#the-desk-executor)), **BuildBuddy** (CPU at its plan's price, 0 by default; <a id="buildbuddy-transfer"></a>its monthly transfer cap is a soft
+router](router.md#the-router)). The executors (`router.placed`): **the desk** where it runs steps, its one worker (CPU
+at 0, and GPU work a card of it serves at 0: [the desk's worker](router.md#the-desk-worker)), **BuildBuddy** (CPU at its plan's price, 0 by default; <a id="buildbuddy-transfer"></a>its monthly transfer cap is a soft
 limit, never a hard stop: past it a gigabyte of the cache's transfer is priced at the plan's price and the step still runs), **each provider's box** (its GPU
 platforms, and CPU work where its entry serves `"host"`, only on a box already up). For each step the fork first
 **surveys** every candidate's reach (one walk of the step's inputs, each store asked once, nearest first: per
@@ -23,7 +23,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 
 1. **the filter**: the executors that run its kind of work (CPU work: Bazel's host platform's actions and a test's XML
    spawn; a GPU step its needs: every entry listing its platform) and its needs (a quiet host, `host_quiet`, only a
-   box's); a desk worker **has room for its memory** (Blake, 2026-12-02: actions declare a memory need that the router
+   box's and the desk's); the desk a card serving it (its architecture, its grants, the card it names: one that no
+   card serves is refused there, naming each card's reason); the desk's worker **has room for its memory** (Blake, 2026-12-02: actions declare a memory need that the router
    places on and the worker enforces): the step's `EstimatedMemory` -- a test's XML spawn, and a step stating none,
    the worker's slot's share -- at most the worker's whole part of the machine's memory budget ([the build's
    limit](../../guides/build-limit.md#the-builds-limit)), which its entrypoint would refuse; a box **fits its expected run** (below) -- the step, after its start and its queue, ends 90 s
@@ -44,8 +45,10 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 2. **the cost** of each (Blake: "we are always billing for my time rate, and then sometimes billing the providers rate,
    and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that
-   executor (until the slots the step asks free, its GPU slots or a CPU slot, and on a desk worker its memory, counted
-   like slots in 256 MiB units of the worker's part, by the expected ends of the steps placed
+   executor (until the slots the step asks free, its GPU slots or a CPU slot -- on the desk's worker a CPU slot, or the
+   GPU slots of the serving card that frees first, each card's its own, the GPU lock's shared holders, all of them for
+   a step asking the card to itself -- and on the desk's worker its memory, CPU and GPU steps alike, counted like slots
+   in 256 MiB units of its one part, by the expected ends of the steps placed
    there; 0 where they are free; a step placed and not ended past its expected end still holds its slots, queued
    again for its run behind the others), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
    **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)
@@ -54,7 +57,7 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    program there -- the desk's docker start is not BuildBuddy's -- else its own runs on any executor, else every
    executor's recent CPU steps; for GPU work the recent GPU steps' median, never past the step's timeout, so a warm box's queue is what its steps take; else its
    timeout, the default only with no run recorded) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
-   the run and of the copy's transfer; a desk card 0; a box already up only the time the step extends its life -- its
+   the run and of the copy's transfer; a box already up only the time the step extends its life -- its
    idle end after the step (the step's expected end plus its idle hold) less its idle end before it (its steps' expected
    ends, else its last step's end, plus its idle hold, never before now), each within its cap: a step inside the idle
    window still moves the end, since the minder restarts the hold after it -- at its price; a cold
@@ -68,8 +71,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 **A quiet host** (Blake, 2026-11-29: a declared need, result-changing, in the cache key): `host_quiet` is a need and a
 platform's grant ([GPU routing](gpu-routing.md#gpu-routing): its exec property `host_quiet=granted`, so its pass's key), granted by
 the platforms of every machine whose host agent offers its quiet lock -- a rented box's, the desk's cards' -- and never
-BuildBuddy's. The router models it: a quiet step asks every slot of its executor -- on a desk card, the whole desk's
-(its CPU worker's and every card's steps) -- so its wait is the machine's drain, and while it runs the executor counts
+BuildBuddy's. The router models it: a quiet step asks every slot of its executor -- on the desk, its one worker's CPU
+slots and every card's -- so its wait is the machine's drain, and while it runs the executor counts
 as full and other steps go elsewhere; the host agent's quiet lock is the machine's own guarantee: each action's
 entrypoint holds the quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), exclusive for a step that needs
 `host_quiet` (`FSLA_HOST_QUIET`, the worker's environment from the property) and shared for every other.
@@ -80,8 +83,8 @@ prices, caps and book, BuildBuddy's plan, the desk's slots, the time value -- wi
 executor added or dropped is NativeLink's config, which restarts the router.
 
 **A test's XML spawn** (Bazel's `generate-xml.sh`, run on the test's own platform with no timeout: T108's finding) is CPU
-work: its program, which the fork names in the place request, places it on the desk's CPU worker (every GPU route's
-candidate for CPU work alone), else on a box already up, never starting one; an executor's entrypoint runs it under
+work: its program, which the fork names in the place request, places it on the desk's worker as CPU work (every GPU
+route's first candidate), else on a box already up, never starting one; an executor's entrypoint runs it under
 `boxes.XML_SECS` (300 s) where it has no timeout of its own, so it never holds a box without one.
 
 **Fast enough for every action** (the budget, before the code: the placer's answer at most 2 ms at the median and 10 ms

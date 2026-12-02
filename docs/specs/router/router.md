@@ -33,7 +33,7 @@ under `host.tools_dir` by
   never its uncommitted edits, where none is named), restarts it, and a start is
   refused, before anything runs, while a tier's directory or a key file is missing;
 - **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it serves an executor
-  (its desk's workers or an executor entry: `router.executor`) `--remote_executor` at the same endpoint with
+  (its desk's worker or an executor entry: `router.executor`) `--remote_executor` at the same endpoint with
   `host.remote_jobs`, the remote strategies and the host platform's exec properties; `--noremote_upload_local_results` whatever
   `host.remote_upload` says only where the desk writes BuildBuddy's cache ([the reach table](#the-reach-table)): a
   local result otherwise lands on this machine's tiers alone; the GPU platforms (`host.gpu_platforms`) are registered
@@ -50,7 +50,7 @@ under `host.tools_dir` by
 | key | what it is |
 |---|---|
 | `cache` | the tiers, fastest first, each `name`d: `{"name", "path", "size_gb"}` a directory on this machine (an SSD, then the big disk), never made by the router, so a tier on an unmounted disk is refused rather than filling the root; `{"name", "buildbuddy": {"key_file", "providers_key_file"?}}` last, BuildBuddy's cache, and the read-only key a provider whose entry reads it reads BuildBuddy with (required there). The slowest local tier also holds the AC's 1 GiB |
-| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (the default's) the desk runs steps on [its workers](#the-desk-executor) -- `slots` (the CPU worker's actions at once, by default half the cores), `work_gb` (each worker's own disk, 10), `sandbox` (the features every action of the desk's runs under, by default `["filesystem", "network"]`: [the one worker](worker.md#the-one-worker)), `cpus` and `memory_gb` (the CPU worker's container's limit: its slots, and its part of the machine's memory budget, by default a third of the budget), `gpu_cpus` and `gpu_memory_gb` (each card's: 4, and a quarter of the budget over the cards; [the build's limit](../../guides/build-limit.md#the-builds-limit): the workers' parts and the builds' sum under the machine's memory) -- and each card of `host.devices` is a provider of its own, [the desk's cards](#the-desk-s-cards) |
+| `desk` | `{"reads": [...], "writes": [...]}`: what Bazel on this machine reads, nearest first, and where its uploads land ([the reach table](#the-reach-table)); with `"platforms": ["host"]` (the default's) the desk runs steps on [its one worker](#the-desk-worker) -- `slots` (its CPU actions at once, by default half the cores), `work_gb` (its own disk, 10), `sandbox` (the features every action of the desk's runs under, by default `["filesystem", "network"]`: [the one worker](worker.md#the-one-worker)), `cpus` and `memory_gb` (its container's limit: by default every core, and its one part of the machine's memory budget, by default a third of the budget; [the build's limit](../../guides/build-limit.md#the-builds-limit): the desk's part and the builds' sum under the machine's memory), `gpu_cpus` and `gpu_memory_gb` (an older pin's, never read) -- and every card of `host.devices` is the worker's, [the desk's cards](#the-desk-s-cards) |
 | `executors` | the upstreams the router routes actions to, each one kind with its settings and the execution platforms it serves (`"host"`, Bazel's own, or a `host.gpu_platforms` name): at most one `{"buildbuddy": {"key_file"}, "platforms": ["host", ...]}`, the default, whose platforms are its pools' alone, and one entry a provider kind, `{"modal": {"key_file", ...its settings}, "platforms": ["h100"]}` or `{"nebius": {...}, "platforms": ["host", "h100", "h100_clock"]}` -- each provider's settings may name its `sandbox` features (`router.PROVIDER_SANDBOX`: Nebius `["filesystem", "network"]`, Modal `[]`) -- which may serve the same need sets as another provider and Bazel's `"host"` platform (CPU work on a box already up, only where `host.remote_exec_properties`' `container-image` is the box image, so a CPU result is one wherever it ran: `router.host_image_refused`) -- the router places each step ([placement](placement.md#placement)). BuildBuddy's entry may name its plan's prices, `price_dph` (a running hour) and `transfer_usd_per_gb` (its cache's transfer: 0 under the plan's monthly cap, the Team plan's price past it), each 0 by default. Each entry declares the tiers it `reads` and `writes` ([the reach table](#the-reach-table)). With no BuildBuddy entry the router refuses an action no route takes, naming its properties. A BuildBuddy executor reads its inputs from BuildBuddy's CAS, so it needs the BuildBuddy tier. Empty: a cache-only router |
 | `port` | the router's port on 127.0.0.1 (default 50051) |
 | `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
@@ -82,11 +82,11 @@ tier behind its health state; the BuildBuddy scheduler forwards with the key hea
 the fork's `platform_router`, which sends each action by its platform properties to a named child scheduler
 (`router.routes`). BuildBuddy's grpc scheduler is the default: every action no route takes -- a GPU platform the
 BuildBuddy entry serves as a pool, and the host platform's (the CPU work) where BuildBuddy alone runs it. THE CPU ROUTE,
-where more than one executor runs Bazel's host platform (`router.placed`: the desk's CPU worker, BuildBuddy, each provider
+where more than one executor runs Bazel's host platform (`router.placed`: the desk's worker, BuildBuddy, each provider
 naming `"host"`), matches `host.remote_exec_properties` and is placed among them. A need set the providers or the desk's
-cards serve is a placed route (`place`: every desk card first, [the desk's cards](#the-desk-s-cards), then the schedulers
-of every entry serving it, in the config's order, then the desk's CPU worker, a candidate for CPU work alone: a test's XML
-spawn), most specific first, and for each of its actions the fork asks the
+cards serve is a placed route (`place`: the desk's worker first -- [the desk's cards](#the-desk-s-cards), and CPU work
+alone where no card serves it: a test's XML spawn -- then the schedulers of every entry serving it, in the config's
+order), most specific first, and for each of its actions the fork asks the
 placer which takes it ([placement](placement.md#placement)); the fork places again an attempt that
 ended without a result, at most twice, and a provider's scheduler retries as little as NativeLink lets it
 (`router.PROVIDER_RETRIES`: once, since it reads 0 as its default; an action waits at most 30 minutes with no worker
@@ -126,8 +126,8 @@ reaches BuildBuddy's cache alone. **A box's own disk is a live copy** (T114's op
 its worker's NativeLink serves its working store read-only on the box (`gpu.BOX_OWN`), its first tunnel brings it to
 `127.0.0.1:<port + 30 + i>` (`router.own_store`, `OWN_<KIND>`, behind its health state and down from the start,
 `start_down`, so no caller waits on a box that is not up), and it is the last, read-only tier of Bazel's CAS and of the
-presence rule's source, after the desk's workers' own disks (each served by its worker through its relay, the source's
-alone: never what Bazel is told is present, since a blob a worker's disk alone holds is one Bazel uploads again or the
+presence rule's source, after the desk's worker's own disk (served by its worker through its relay, the source's
+alone: never what Bazel is told is present, since a blob the worker's disk alone holds is one Bazel uploads again or the
 router copies from that disk): an output whose every tier of this machine was down
 when its box wrote it is served to Bazel by copying it from the box, never "Missing digest" while a live copy exists. From it: Bazel's CAS (the desk's chain), each provider's boxes' server (the tiers of this
 machine it reads), each box's worker (`gpu.worker_config`: its working disk first, its own tiers, the router's server
@@ -154,45 +154,52 @@ BuildBuddy action reads it, and only that action's inputs go (T101's write-throu
 rewind without end it fixed -- 197 runs of the producer -- are both gone); a box that reads BuildBuddy reads what only
 BuildBuddy holds itself, read-only, on the tier's `providers_key_file` (`router.direct`), never through the router.
 
-<a id="the-desk-executor"></a>**The desk's workers** (Blake, 2026-11-29: every executor is a provider; the desk's workers out
-of the router's process): where `host.router.desk` names `"platforms": ["host"]` (the default), the desk runs steps on
-WORKERS OF ITS OWN (`router.desk_workers`): the CPU worker (the `DESK` scheduler, every property ignored -- the placer
-sends it CPU work alone -- its server on `127.0.0.1:<port + 9>`: the worker API, the desk's CAS, the router's AC) and one
-a card ([below](#the-desk-s-cards)). Each is [the one worker](worker.md#the-one-worker): NativeLink's worker in a long-lived
-container of the one image (`router.worker_spec`, `fsla-worker-<port>-<name>`), its own disk under
-`router/desk/workers/<name>/state` (its CAS before the router's: `router.desk_worker_config`), its settings under
-`etc/`, its own resource limit (`cpus`; `memory_gb`, its part of the machine's memory budget, against which each action
-holds its memory need), the router reached through its relays alone (`host-relays.json`,
-`fsla-worker host`), at most `slots` actions at once, each action through the one entrypoint with the desk's `sandbox`
-features. THE SUPERVISOR (`router.DeskWorkers`) starts each worker's relays and container once NativeLink is healthy,
-looks at each every 3 s and starts again the one that ended -- that worker alone, its last log lines in
-`router/supervisor.log` -- holds a connection to the host agent (the actions' locks) and stops them with the router. AN
-EXECUTOR NEVER OVERRIDES THE IMAGE'S USER: a worker and its actions run as the user the image names (the pinned
-devbox_base names none: root), part of an action's environment and in its key through the image's digest; nothing hands
-an action's files back, since the worker that wrote them removes them. Every action holds this machine's quiet lock
-shared, so a measurement here (the lock exclusive) has the desk to itself.
+<a id="the-desk-worker"></a>**The desk's worker** (Blake, 2026-12-02: the desk runs ONE worker -- all its cores, one memory
+part, every card offered; GPU actions serialize per card by the GPU lock and CPU actions share by the per-action memory
+accounting; it amends 2026-11-29's "a local worker per listed GPU" plus a CPU worker): where `host.router.desk` names
+`"platforms": ["host"]` (the default), the desk runs steps on ONE WORKER OF ITS OWN (`router.desk_workers`): the `DESK`
+scheduler (every property ignored: the placer sends it CPU work and the GPU steps a card of it serves), its server on
+`127.0.0.1:<port + 9>` (the worker API, the desk's CAS, the router's AC). It is [the one worker](worker.md#the-one-worker):
+NativeLink's worker in one long-lived container of the one image (`router.worker_spec`, `fsla-worker-<port>-desk`)
+holding every card of `host.devices` (the runtime's GPUs by their uuids), its own disk under
+`router/desk/workers/desk/state` (its CAS before the router's: `router.desk_worker_config`), its settings under `etc/`,
+its one resource limit -- `cpus` (default every core of the machine) and `memory_gb`, its ONE PART of the machine's memory
+budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)), against which every action, CPU and GPU alike,
+holds its memory need -- the router reached through its relays alone (`host-relays.json`, `fsla-worker host`), at most
+`slots` CPU actions and each card's GPU-lock shared holders at once (NativeLink's `max_inflight_tasks`, the sum; a slot's
+share of the part is the part over that sum), each action through the one entrypoint with the desk's `sandbox`
+features. A GPU ACTION is pinned to ONE CARD: its entrypoint lists the cards that serve its needs (its `gpu_arch`, the
+`gpu_card` it names; none refuses it, a routing bug) and holds the host agent's GPU lock of the first of them that grants
+it (the agent's `gpu_lock` of several cards; an agent older than it, the first card), exclusive where its platform grants
+`gpu_exclusive` or asks every slot, shared else, and runs under `CUDA_VISIBLE_DEVICES=<that card>` -- so GPU actions
+serialize per card by the lock, the agent's lock the guarantee (amendment 6), the slots the scheduler's accounting. A CPU
+ACTION holds no card and sees none (`CUDA_VISIBLE_DEVICES` empty, no device node in its sandbox). The older per-card
+keys, `gpu_cpus` and `gpu_memory_gb`, are taken for an older pin's sake and never read; the supervisor removes the
+containers of the workers before the one worker (`fsla-worker-<port>-cpu`, `-gpu<i>`) where an older router left them.
+THE SUPERVISOR (`router.DeskWorkers`) starts the worker's relays and container once NativeLink is healthy, looks at
+them every 3 s and starts again the one that ended -- its last log lines in `router/supervisor.log` -- holds a
+connection to the host agent (the actions' locks) and stops them with the router. AN EXECUTOR NEVER OVERRIDES THE
+IMAGE'S USER: the worker and its actions run as the user the image names (the pinned devbox_base names none: root),
+part of an action's environment and in its key through the image's digest; nothing hands an action's files back, since
+the worker that wrote them removes them. Every action holds this machine's quiet lock shared, so a measurement here
+(the lock exclusive) has the desk to itself.
 
-<a id="the-desk-s-cards"></a>**The desk's cards** (Blake, 2026-11-29: under the router the desk is one more provider -- a
-local worker per listed GPU, pinned by CUDA_VISIBLE_DEVICES, offering that card's architecture and capabilities, placed
-by cost like any provider; a machine may list GPUs of different kinds): where the desk runs steps, each card of
-`host.devices` is a worker of its own (`router.desk_gpus`, `router.desk_workers`): the `DESK_GPU_<i>` scheduler (every
-property ignored: the placer sends it the steps its card serves), its server on `127.0.0.1:<port + 40 + i>`, its
-container holding that card alone (the runtime's GPU by its uuid, and `CUDA_VISIBLE_DEVICES=<uuid>`, so no step lands on
-another card; `gpu_cpus`, `gpu_memory_gb`), at most the GPU lock's shared holders (`host.gpu_shared_slots`) at once --
-the scheduler's accounting; THE AGENT'S LOCK IS THE GUARANTEE (amendment 6): every action takes the host agent's GPU
-lock of its card itself in the one entrypoint, exclusive where its platform grants `gpu_exclusive` or asks every slot,
-shared else, and the quiet lock shared after it, the locks' wait outside the step's timeout. It offers its card's
-architecture (of its compute capability), its model (`router.card_name`: `rtx_3080_ti`, a platform's `card`) and the
-grants `host.device_grants` declares (default `gpu_exclusive`) and `gpu_clock_lock` exactly where the host agent offers
-its clock lock -- never `host_quiet`. Every GPU route lists every card, and the placer refuses one whose card lacks a need, naming why
-(`router.card_serves`: "its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a"); a declared need set no
-provider serves and no BuildBuddy pool names is the cards' route where one serves it, and each card kind's need sets
-that no `host.gpu_platforms` entry declares are platforms of their own (`router.desk_platforms`: the shared one, its
-architecture and its grants but `gpu_exclusive` and what needs it, `sm_86`; and the exclusive one, every grant,
-`sm_86_gpu_clock_lock_gpu_exclusive`), so a machine whose cards are the router's keeps a platform for every device test.
-`local` then holds no device ([GPU routing](gpu-routing.md#gpu-routing)); a desk that runs no step keeps its device there. The GPU
-lock is one a card (T138), so on a machine of several cards an exclusive step on one card holds back no other card's
-steps; a holder naming no card (an older client) waits for every card's.
+<a id="the-desk-s-cards"></a>**The desk's cards** (Blake, 2026-11-29: under the router the desk is one more provider,
+offering each listed card's architecture and capabilities, placed by cost like any provider; a machine may list GPUs of
+different kinds): where the desk runs steps, each card of `host.devices` is the desk's worker's (`router.desk_gpus`). A
+card offers its architecture (of its compute capability), its model (`router.card_name`: `rtx_3080_ti`, a platform's
+`card`) and the grants `host.device_grants` declares (default `gpu_exclusive`), `gpu_clock_lock` exactly where the host
+agent offers its clock lock and `host_quiet` where it offers its quiet lock. The desk is every GPU route's first
+candidate, and the placer refuses it where no card of it serves a need, naming why (`router.card_serves`: "its card
+(NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a"), and queues a step it takes on the serving card that
+frees first ([placement](placement.md#placement)); a declared need set no provider serves and no BuildBuddy pool names
+is the desk's route where a card serves it, and each card kind's need sets that no `host.gpu_platforms` entry declares
+are platforms of their own (`router.desk_platforms`: the shared one, its architecture and its grants but
+`gpu_exclusive` and what needs it, `sm_86`; and the exclusive one, every grant, `sm_86_gpu_clock_lock_gpu_exclusive`),
+so a machine whose cards are the router's keeps a platform for every device test. `local` then holds no device ([GPU
+routing](gpu-routing.md#gpu-routing)); a desk that runs no step keeps its device there. The GPU lock is one a card, so
+on a machine of several cards an exclusive step on one card holds back no other card's steps; a holder naming no card
+(an older client) waits for every card's.
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
@@ -202,11 +209,11 @@ the blobs its CAS took since its worker started that neither the router's copy n
 status`, `stop` and `destroy`, appended to `gpu/<kind>-buildbuddy.log` and booked with the session.
 
 **No local fallback** (Blake, 2026-11-29: under the router the desk is one more provider, so a BuildBuddy outage needs no
-Bazel fallback): under a router that serves an executor (its desk's workers, the default's, or an entry) the machine rc writes
+Bazel fallback): under a router that serves an executor (its desk's worker, the default's, or an entry) the machine rc writes
 `--noremote_local_fallback` after the user rc (a
 BuildBuddy rc sets the fallback): a step the router refuses fails naming why, never runs here outside placement --
 Bazel 9.3.1 runs a fallen-back action here whatever its platform (an H100 test on this machine's card, its result under
-the H100's key) -- and BuildBuddy down, its CPU work goes to the desk's CPU worker by the CPU route's health.
+the H100's key) -- and BuildBuddy down, its CPU work goes to the desk's worker by the CPU route's health.
 
 **Credentials are key files**, mode 0600, named by path, never a value of the config. NativeLink's store headers are
 filled by its supervisor, which reads the key files at start and hands NativeLink its config through a pipe
@@ -221,7 +228,7 @@ existence and mode, never its bytes (a provider's too, which no start needs) -- 
 machine does not declare, the release.
 
 **The samples** (`samples/dev-config/`): `local/host.json` is the default, the local-only router spelled out: one tier
-and the desk's workers, no account. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
+and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform
 (`host.gpu_platforms`), its key file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler; the
 desk an executor of 8 slots and the Nebius box running Bazel's host platform too (the CPU route placed among the desk,

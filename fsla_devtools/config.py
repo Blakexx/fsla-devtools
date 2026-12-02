@@ -39,7 +39,7 @@ class Key:
 #: power (fsla's docs/internals/common/sm_clock.md), the H100 SXM at its 1980 MHz maximum (to be proven on a box)
 LEVELS = {"NVIDIA GeForce RTX 3080 Ti": 1665, "NVIDIA H100 80GB HBM3": 1980}
 
-#: THE LOCAL-ONLY ROUTER (Blake, 2026-11-29: the default machine config is local-only, the desk's workers alone, no
+#: THE LOCAL-ONLY ROUTER (Blake, 2026-11-29: the default machine config is local-only, the desk's worker alone, no
 #: accounts): one cache tier on this machine and the desk running Bazel's host platform's actions (and its cards' steps)
 ROUTER_DEFAULT = {"cache": [{"name": "ssd", "path": "~/.cache/fsla/nativelink", "size_gb": 10}],
                   "desk": {"reads": ["ssd"], "writes": ["ssd"], "platforms": ["host"]}, "executors": []}
@@ -68,21 +68,21 @@ MACHINE: dict[str, dict[str, Key]] = {
                            "\"machine\", every server inside the systemd user slice fsla-build.slice, sized from the "
                            "machine (`bazel run //:dev_slice`), for a machine where several servers build at once"),
         #: ONE MACHINE MEMORY BUDGET (Blake, 2026-12-02; fsla_devtools.graph.build_limit.split): the machine's memory
-        #: less this headroom, split into the desk's worker containers (`router`'s desk `memory_gb`, `gpu_memory_gb`)
-        #: and the builds (the rest), so the parts' ceilings sum under the machine's memory
+        #: less this headroom, split into the desk's one part (`router`'s desk `memory_gb`: Blake, 2026-12-02, the desk
+        #: runs one worker, one memory part) and the builds (the rest), so the parts' ceilings sum under the machine's memory
         "memory_headroom_gb": Key("float?", None, "GiB of the machine's memory outside its memory budget: the router and "
                                   "its supervisor (their slice's MemoryLow, fsla_devtools.graph.build_limit."
                                   "ROUTER_LOW_MB, which it must cover), the host agent, the shells and agents driving "
                                   "the builds and the kernel. The budget -- the machine's memory less it -- is split "
-                                  "into the desk's worker containers (`router`'s desk `memory_gb` and `gpu_memory_gb`, "
-                                  "by default shares of the budget) and the builds, the rest (fsla-build.slice's "
+                                  "into the desk's one worker's container (`router`'s desk `memory_gb`, by default a "
+                                  "third of the budget) and the builds, the rest (fsla-build.slice's "
                                   "MemoryMax under \"machine\", MemoryHigh `MAX_ABOVE_MB` below it, each server's "
                                   "`--local_resources=memory`); the machine check refuses a part below its floor. "
                                   "Null: an eighth of the machine's memory, at least 2 GiB"),
         #: read by fsla-devtools before the one budget (T262) only: what the builds left beside them, now the headroom and
-        #: the desk workers' parts; kept so one dev config serves a checkout pinned before it
+        #: the desk's part; kept so one dev config serves a checkout pinned before it
         "build_reserve_gb": Key("float?", None, "read by fsla-devtools before the one memory budget only (an older pin): "
-                                "GiB the builds left beside them; now `memory_headroom_gb` and the desk workers' parts"),
+                                "GiB the builds left beside them; now `memory_headroom_gb` and the desk's part"),
         "build_swap_gb": Key("float?", None, "GiB of the machine's swap the builds may take (fsla-build.slice's "
                              "MemorySwapMax under \"machine\"): the router's MemoryLow holds only while a reclaim can "
                              "still swap the builds' pages, and the kernel breaks it once swap is full, so the builds "
@@ -137,13 +137,13 @@ MACHINE: dict[str, dict[str, Key]] = {
         #: (fsla_devtools.graph.credentials) and to NativeLink through a pipe: never a value of this config
         "remote": Key("str", "router", "the build path: \"router\", the only one (Blake, 2026-11-29: one development "
                       "path), every command through NativeLink on this machine, configured from `router` "
-                      "(docs/specs/router/router.md#the-router); its default the desk's own workers alone, no account"),
+                      "(docs/specs/router/router.md#the-router); its default the desk's own worker alone, no account"),
         "router": Key("router", ROUTER_DEFAULT, "the router's tiers, the desk and its executors "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"name\", \"path\", \"size_gb\"}..., "
                       "{\"name\", \"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"desk\": "
                       "{\"reads\", \"writes\", \"platforms\"?, \"slots\"?, \"work_gb\"?, \"sandbox\"?, "
-                      "\"cpus\"?, \"memory_gb\"?, \"gpu_cpus\"?, \"gpu_memory_gb\"?} (the workers' memory their "
-                      "parts of the machine's memory budget, `memory_headroom_gb`), \"executors\": "
+                      "\"cpus\"?, \"memory_gb\"?} (its one worker's cores and memory, its part of the machine's "
+                      "memory budget, `memory_headroom_gb`), \"executors\": "
                       "[{\"buildbuddy\": {\"key_file\"}, \"platforms\": [...], \"reads\", \"writes\"}, "
                       "{\"nebius\": {\"key_file\", \"sandbox\"?, ...}, \"platforms\": [...], "
                       "\"reads\", \"writes\"}], \"port\"}: the cache tiers fastest first, each named, BuildBuddy's "
@@ -151,11 +151,11 @@ MACHINE: dict[str, dict[str, Key]] = {
                       "fsla_devtools.graph.cache_reach; docs/specs/router/router.md#the-reach-table); each executor with the "
                       "execution "
                       "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform and "
-                      "placed among the executors serving it (the desk's workers where it names \"platforms\": "
+                      "placed among the executors serving it (the desk's worker where it names \"platforms\": "
                       "[\"host\"], BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's "
                       "name to its copy rate; \"devtools\": the fsla-devtools commit whose code runs the router, "
                       "whatever commit a workspace pins (fsla_devtools.graph.router.REMOTE). Its default is local-only: "
-                      "one tier under the build cache's folder and the desk's workers"),
+                      "one tier under the build cache's folder and the desk's worker"),
         #: THE CONTAINER RUNTIME (Blake, 2026-11-29: a container-runtime interface with Docker first): what starts every
         #: worker's container on this machine and on a box (fsla_devtools.graph.container)
         "container_runtime": Key("str", "docker", "the container runtime the workers' containers run under "

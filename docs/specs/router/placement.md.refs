@@ -1,7 +1,7 @@
 {"python": "3.11"}
-{"pinned_at": "2914eef9b17d", "reviewed": true, "sha256": "f642529db041f021", "target": "docs/guides/build-limit.md#the-builds-limit"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "c0e75bb6a6cf1287", "target": "docs/guides/build-limit.md#the-builds-limit"}
 {"pinned_at": "2914eef9b17d", "reviewed": true, "sha256": "d63b246f72e91189", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "d69240bdb9729202", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
-{"pinned_at": "3c3bb06698f6", "reviewed": true, "sha256": "d639fd8d6fdfc85d", "target": "docs/specs/router/router.md#the-desk-executor"}
-{"pinned_at": "3c3bb06698f6", "reviewed": true, "sha256": "a0b882d6b5f3484e", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e2b844f9a23c7cad", "target": "docs/specs/router/router.md#the-desk-worker"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "9a7493b5c90f4bc0", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/placement.py"}
