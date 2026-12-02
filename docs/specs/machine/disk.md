@@ -113,3 +113,7 @@ by `host.router.desk.work_gb`, each evicting least recently used first. Where a 
 config says so in these paths; nothing else knows. The desk worker empties its work directory when it starts ([the
 worker](../router/worker.md#the-one-worker)): the action folders a crash left. The machine check's one row per local router tier says only
 that its directory exists and is writable (the router never makes it).
+
+## Why
+
+No why is stated beyond the what.

@@ -4,10 +4,11 @@ through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
 `host.disk_cache`, `host.repository_cache` and `host.repo_contents_cache` (each where the machine's config places it) and their
-bounds `host.disk_cache_gc_max_size` and `host.repo_contents_cache_gc_max_age`, build without the bytes, and the router's endpoint as the
-remote cache and executor with its jobs and platform (`remote`), as an rc file read after the workspace's), and, where
-the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this front door runs from as that
-module's override (a second rc file, the workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
+bounds `host.disk_cache_gc_max_size` and `host.repo_contents_cache_gc_max_age`, build without the bytes, and the router's
+endpoint as the remote cache and executor with its jobs and platform (`remote`), as an rc file read after the
+workspace's), and, where the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this
+front door runs from as that module's override (a second rc file, the
+workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
 from its checkout under the build cache, so the graph runs the module its lock was written against and nothing names a
 machine path, or the dev config's `workspace.devtools`, so a change made there is the one the graph runs -- except in a
 commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the

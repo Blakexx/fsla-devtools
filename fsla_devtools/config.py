@@ -101,7 +101,8 @@ MACHINE: dict[str, dict[str, Key]] = {
         "locks_trace": Key("bool", False, "print every lock acquire and release to stderr"),
         "scratch": Key("path", "/tmp/fsla", "the tools' scratch root; never read back as a record"),
         "build_cache": Key("path", "~/.cache/fsla/build", "the build graph's caches: the machine rc and workspaces' rc "
-                           "files (`bazel/`; Bazel's own caches are placed by their own keys), the bundles by content and the commits they are built from (`bundles/`), the "
+                           "files (`bazel/`; Bazel's own caches are placed by their own keys), the bundles by content and the "
+                           "commits they are built from (`bundles/`), the "
                            "fsla-devtools commits the repositories pin, each checked out once for its front door "
                            "(`devtools/`, bazel/bazel), the hermetic sandbox's shell layers by digest (`shell/`), the results "
                            "index (`results/`), the machine's execution "
@@ -116,12 +117,13 @@ MACHINE: dict[str, dict[str, Key]] = {
         "disk_cache_gc_max_size": Key("int?", 8, "the bound of the disk cache in GiB "
                                       "(`--experimental_disk_cache_gc_max_size`): Bazel collects it once a server has "
                                       "idled; null: unbounded"),
-        "repository_cache": Key("path", "~/.cache/fsla/build/bazel/repository", "where Bazel's repository cache keeps the archives a "
-                                "repository rule downloads (`--repository_cache`, its `content_addressable/`); the "
-                                "front door's download trim (`downloads_max_age_days`) reads the same path"),
-        "repo_contents_cache": Key("path", "~/.cache/fsla/build/bazel/repository/contents", "where Bazel keeps the extracted repositories "
-                                   "(`--repo_contents_cache`); the front door's contents cap (`repo_contents_max_gb`) "
-                                   "reads the same path"),
+        "repository_cache": Key("path", "~/.cache/fsla/build/bazel/repository",
+                                "where Bazel's repository cache keeps the archives a repository rule downloads "
+                                "(`--repository_cache`, its `content_addressable/`); the front door's download "
+                                "trim (`downloads_max_age_days`) reads the same path"),
+        "repo_contents_cache": Key("path", "~/.cache/fsla/build/bazel/repository/contents",
+                                   "where Bazel keeps the extracted repositories (`--repo_contents_cache`); the front "
+                                   "door's contents cap (`repo_contents_max_gb`) reads the same path"),
         #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30; three minutes 2026-12-01): a checkout's server exits after three
         #: idle minutes (a command may name its own: the merge queue's lanes name five)
         "server_idle_secs": Key("int?", 180, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "

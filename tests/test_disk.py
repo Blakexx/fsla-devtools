@@ -477,7 +477,9 @@ class Downloads(unittest.TestCase):
         self._tmp.cleanup()
 
     def write_host(self, keys: dict) -> None:
-        (self.root / "config" / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"), "repository_cache": str(self.root / "cache" / "bazel" / "repository"), **keys}))
+        (self.root / "config" / "host.json").write_text(json.dumps(
+            {"build_cache": str(self.root / "cache"), "repository_cache": str(self.root / "cache" / "bazel" / "repository"),
+             **keys}))
         config.reload()
 
     def download(self, digest: str, days: float | None, kind: str = "sha256") -> Path:
