@@ -969,10 +969,9 @@ def write_hold(settings: dict, address: str, hold: int) -> bool:
 
 def _arm_minder(kind: str) -> int:
     """The minder, detached on this machine: `mind`."""
-    from fsla_devtools.graph import front_door
+    from fsla_devtools.graph import front_door, router
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-    env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
+    env = router.service_env(front_door.CHECKOUT)
     log = state_path(kind).with_name(f"minder-{kind}.log")
     with open(log, "ab") as out:
         proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.gpu", "--provider", kind, "mind"],
@@ -1162,7 +1161,6 @@ def worst_minutes(provider: object, settings: dict, book: boxes.Book, minutes: i
 
 def start(minutes: int | None, kind: str | None = None, for_secs: int | None = None, command: str | None = None,
           pid: int | None = None, idle_hold: int | None = None) -> int:
-    from fsla_devtools.graph import router
     from fsla_devtools.locks import host
 
     asked = time.time()
@@ -1314,7 +1312,9 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
             if warmed:
                 state["start"]["warm"] = warmed
                 write_state(state, kind)
-        router.ensure()
+        #: NO ROUTER START HERE (T337): a start on demand is the router's own (its placer's child, the router's code), and
+        #: a start by hand is the owner's code after the front door's `router.ensure` (`front_door.main`); box code that
+        #: started the router would restart it from inside it, and ran the front door's hand-off under the router
         pids = open_tunnel(settings, box.address, entry, kind)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]
         write_state(state, kind)

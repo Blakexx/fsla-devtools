@@ -1459,10 +1459,9 @@ class Placer:
         return said
 
     def _spawn(self, kind: str, argv: list[str], log: Path) -> subprocess.Popen:
-        from fsla_devtools.graph import front_door
+        from fsla_devtools.graph import front_door, router
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-        env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
+        env = router.service_env(front_door.CHECKOUT)
         print(f"placer: starting the {kind} box on demand: {' '.join(argv)}", file=sys.stderr, flush=True)
         with open(log, "ab") as out:
             return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
@@ -1547,12 +1546,11 @@ def ask(folder: Path, request: dict, timeout: float = 10.0) -> dict:
 def spawn(folder: Path) -> subprocess.Popen:
     """THE PLACER'S PROCESS (`python -m fsla_devtools.graph.placement serve FOLDER`, the router's supervisor's child): its
     socket bound before this returns, its output in `FOLDER/placer.log`; it ends with its parent."""
-    from fsla_devtools.graph import front_door
+    from fsla_devtools.graph import front_door, router
 
     path = socket_path(folder)
     path.unlink(missing_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-    env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
+    env = router.service_env(front_door.CHECKOUT)
     with open(folder / "placer.log", "ab") as log:
         proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.placement", "serve", str(folder)],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, cwd=folder)

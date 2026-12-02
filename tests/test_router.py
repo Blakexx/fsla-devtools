@@ -1089,7 +1089,8 @@ class Owner(Machine):
         state = json.loads((router.state_dir() / "state.json").read_text())
         environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
         self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
-        self.assertIn(f"{router.OWNER_RUN}={OWNER}".encode(), environ)
+        #: the hand-off's mark is its one child's: the supervisor never inherits it (T337)
+        self.assertFalse(any(e.startswith(f"{router.OWNER_RUN}=".encode()) for e in environ))
 
     def test_a_pin_move_that_changes_no_router_file_leaves_the_router_alone(self):
         #: T315: the digest covers the router's own code, never the whole devtools commit
@@ -1178,9 +1179,73 @@ class Owner(Machine):
     def test_a_start_in_the_owner_that_would_hand_it_on_again_refuses(self):
         self.owned()
         self.configure(devtools=OWNER)
-        with mock.patch.dict(os.environ, {router.OWNER_RUN: "1"}), self.assertRaises(SystemExit) as refused:
+        with mock.patch.dict(os.environ, {router.OWNER_RUN: OWNER}), self.assertRaises(SystemExit) as refused:
             self.start()
-        self.assertIn("is not the code it runs", str(refused.exception))
+        self.assertIn("is not the code the hand-off to it ran", str(refused.exception))
+        self.assertNotIn(router.OWNER_RUN, os.environ)
+
+    def test_a_hand_off_whose_owner_moved_meanwhile_hands_on_and_nothing_the_router_starts_inherits_its_mark(self):
+        """T337 (nebius-session-7, 2026-12-02): the owner's start ran with the hand-off's mark in its environment, the
+        supervisor and the placer inherited it, and once the owner pin moved every box start the placer made refused
+        ("the machine config's owner changed during the command"). A start whose mark names another owner than the
+        config's now hands the start on; the mark ends with the process that reads it."""
+        tree = self.owned()
+        self.configure(devtools=OWNER)
+        stale = "a3267c4ef822772fb00c0cc4344794794192ed5a"
+        with mock.patch.dict(os.environ, {router.OWNER_RUN: stale}):
+            self.start()
+            self.assertNotIn(router.OWNER_RUN, os.environ)
+        state = router._state()
+        environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
+        self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
+        self.assertFalse(any(e.startswith(f"{router.OWNER_RUN}=".encode()) for e in environ))
+        self.assertEqual(state["protocol"], router.PROTOCOL)
+
+    def test_a_front_door_newer_than_the_owner_starts_it_and_checks_its_protocol_alone(self):
+        """An owner older than this front door (its router writes no protocol: it speaks 1) is started by its own code
+        and spoken to; only a router of another protocol is refused, by name -- never for its commit."""
+        tree = self.owned()
+        code = tree / "fsla_devtools" / "graph" / "router.py"
+        text = code.read_text()
+        self.assertIn('"protocol": PROTOCOL,', text)
+        code.write_text(text.replace('"protocol": PROTOCOL,', ""))
+        self.configure(devtools=OWNER)
+        self.start()
+        self.assertNotIn("protocol", router._state())
+        self.assertIsNone(router.speaks(router._state()))
+        self.assertIsNone(router.speaks(None))
+        with self.assertRaises(SystemExit) as refused:
+            router.speaks({**router._state(), "protocol": max(router.PROTOCOLS) + 1})
+        self.assertIn(f"the router speaks protocol {max(router.PROTOCOLS) + 1} and this front door "
+                      f"{list(router.PROTOCOLS)}", str(refused.exception))
+
+    def test_the_owner_runs_a_front_door_s_router_and_gpu_commands(self):
+        """`bazel --router ...` and `bazel --gpu ...` run the owner's code in its checkout (`router.as_owner`), with
+        no hand-off mark, in the caller's directory; this code where no owner is named."""
+        tree = self.owned()
+        self.configure()
+        self.assertIsNone(router.as_owner("fsla_devtools.graph.gpu", ["status"]))
+        self.configure(devtools=OWNER)
+        ran = mock.Mock(returncode=7)
+        with mock.patch.dict(os.environ, {router.OWNER_RUN: OWNER}), \
+                mock.patch.object(router.subprocess, "run", return_value=ran) as run:
+            self.assertEqual(router.as_owner("fsla_devtools.graph.gpu", ["--provider", "nebius", "stop"]), 7)
+        argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
+        self.assertEqual(argv[3:], [str(tree), "fsla_devtools.graph.gpu", "--provider", "nebius", "stop"])
+        self.assertEqual(env["PYTHONPATH"], str(tree))
+        self.assertNotIn(router.OWNER_RUN, env)
+        self.assertNotIn("cwd", run.call_args.kwargs)
+        #: the owner's module, run for real: its sys.path's first entry is the owner's checkout, never the caller's
+        out = self.root / "argv.json"
+        probe = ("import json, sys; from fsla_devtools.graph import router; "
+                 f"open({str(out)!r}, 'w').write(json.dumps([router.__file__, sys.argv[1:]]))")
+        (tree / "runpy_probe.py").write_text(probe)
+        #: run from this checkout's root, whose own `fsla_devtools` a `python -m` would import first
+        done = router.subprocess.run([sys.executable, "-c", router._OWNER_MAIN, str(tree), "runpy_probe", "a", "b"],
+                                     env={**os.environ, "PYTHONPATH": str(tree)}, cwd=front_door.CHECKOUT,
+                                     capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(out.read_text()), [str(tree / "fsla_devtools" / "graph" / "router.py"), ["a", "b"]])
 
     def test_no_view_of_the_machine_config_is_kept_for_an_old_pin(self):
         #: amendment 5: a reference is a commit whose own pins read the router's config; the direct view is gone

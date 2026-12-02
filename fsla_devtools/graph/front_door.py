@@ -58,7 +58,11 @@ provider's start fetches and unpacks on the provider itself (its warm-up).
 
 It runs THE GPU BOX a router's provider serves (`fsla_devtools.graph.gpu`): `bazel --gpu start|boxes|status|stop|destroy|
 image|prepare|ssh` starts, reads, stops and ends the provider's box, its worker on the provider's scheduler through
-ssh's tunnel.
+ssh's tunnel -- by THE ROUTER'S OWNER's code, as `bazel --router status|start|stop` is (`router.as_owner`): the router
+and the workspace's fsla-devtools pin are independent (Blake, 2026-12-02, T337), so a front door at any commit runs no
+router, placer or box code of its own where the machine config names the owner; it starts the router by the owner's
+code and speaks to it by its endpoint, its headers and its placer's socket, refusing only another protocol
+(`router.PROTOCOLS`).
 
 It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
 [PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
@@ -414,6 +418,18 @@ def heavy(argv: list[str]) -> int:
     return host._main(["--label", "heavy", *argv])
 
 
+def gpu_action(argv: list[str]) -> str | None:
+    """The action of `bazel --gpu [--provider KIND] ACTION ...`: its first word that is neither an option nor
+    `--provider`'s value."""
+    words = iter(argv)
+    for word in words:
+        if word == "--provider":
+            next(words, None)
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
 def main(argv: list[str], workspace: Path) -> int:
     """The front door for the workspace at `workspace` (the stub's repository); `--worktree ...`, the worktree tool
     (`fsla_devtools.disk.worktrees`); `--router ...`, the router's status, start and stop
@@ -431,11 +447,17 @@ def main(argv: list[str], workspace: Path) -> int:
     if argv[:1] == ["--worktree"]:
         return worktrees.main(argv[1:], workspace)
     if argv[:1] == ["--router"]:
-        return router.main(argv[1:])
+        #: THE OWNER'S CODE, never this front door's (`router.as_owner`, T337); this one's where it is the owner's
+        ran = router.as_owner("fsla_devtools.graph.router", argv[1:])
+        return router.main(argv[1:]) if ran is None else ran
     if argv[:1] == ["--gpu"]:
         from fsla_devtools.graph import gpu
 
-        return gpu.main(argv[1:])
+        if gpu_action(argv[1:]) == "start":
+            #: a box's worker registers with the router, so a start by hand starts it first, by the owner's code
+            router.ensure()
+        ran = router.as_owner("fsla_devtools.graph.gpu", argv[1:])
+        return gpu.main(argv[1:]) if ran is None else ran
     if argv[:1] == ["--agent"]:
         return agent.main(argv[1:])
     if argv[:1] == ["--heavy"]:
