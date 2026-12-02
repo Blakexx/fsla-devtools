@@ -80,7 +80,7 @@ entrypoint holds the quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), ex
 **The settings follow the machine config**: the placer looks at `host.json` at most every half second and, where it
 changed, reads it again (`Placer.reload`: whole first, a config it refuses leaving the one in use) -- a provider's
 prices, caps and book, BuildBuddy's plan, the desk's slots, the time value -- with no restart of the router; an
-executor added or dropped is NativeLink's config, which restarts the router. The socket's ops are `place`, `check`, `done` and `drain` (`{"op": "drain", "on": true|false}`: the restart's drain, [the restart](router.md#the-restart), holds new steps and counts `reserved`).
+executor added or dropped is NativeLink's config, which restarts the router. The socket's ops are `place`, `check`, `done`, `drain` and `reap` (`{"op": "drain", "on": true|false}`: the restart's drain, [the restart](router.md#the-restart), holds new steps and counts `reserved`).
 
 **A test's XML spawn** (Bazel's `generate-xml.sh`, run on the test's own platform with no timeout: T108's finding) is CPU
 work: its program, which the fork names in the place request, places it on the desk's worker as CPU work (every GPU
@@ -106,6 +106,21 @@ it): Modal's from its rates (`Workspace.billing.rates()`: a sandbox's GPU-hour `
 settings' rate), a
 Nebius box's from its spot price (`billing v1alpha1 spot-price list`) under its policy's cap, plus the disk; else each
 provider's estimate, its settings' rates. Every session is still booked at the settings' cap prices.
+
+**<a id="holds"></a>The money's holds** (T320, 2026-12-02: session 6 was refused on every GPU step -- "its book has $0.35 left
+of its $113.30 ceiling (placed steps hold $35.47)" -- with ~$1.40 spent: 34 placed steps whose end was never heard held
+their worst cases, their Bazel clients long gone): a placed step holds its worst case against its provider's ceiling, the
+month's cap and a start's cap until **it ends**, and every way it can end releases the hold: the fork's `done` (a
+result, a timeout, a fault, `cancelled`: Bazel closed the Execute stream or the operation's last watcher went); **its
+client gone** -- the front door's process the step names (`x-fsla-pid`) no longer exists, looked at every
+`CLIENT_LOOK_SECS` (5 s) and at a drain, because the fork's report can be lost (its connection to the placer refused when
+a burst of placements filled the socket's backlog: 482 reports lost in a day; the backlog is now `BACKLOG`, 1024); **its
+time past** -- the step's timeout (its box's end where that kills it first) and `RESERVE_GRACE_SECS`; and **a restart**:
+holds live only in the placer's memory, so a restarted router's placer holds exactly the steps placed since, never the
+old one's. Each release the placer itself makes is logged as a `done` with `outcome: released` and `released:
+client_gone|expired` in `router/placements.jsonl`, so a `place` without a `done` there is a step still in flight. The
+one-shot reconcile is `bazel --gpu reconcile` (the placer's `reap` op: it lets go what is stale now and says what the
+steps still in flight hold of each executor); the drain counts only steps whose client lives.
 
 **The runaway guards** (Blake asked how spend is bounded): the budget filter above; at most two retries of one step
 across providers (`placement.MAX_RETRIES`), only for an attempt that ended without a result -- a lost worker, no

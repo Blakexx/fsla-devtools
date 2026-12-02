@@ -709,6 +709,20 @@ def close_tunnel(state: dict) -> None:
 # -- the lifecycle ---------------------------------------------------------------------------------------------------
 
 
+def _reap_holds() -> None:
+    """THE HOLDS' RECONCILE (T320): the router's placer lets go the placed steps whose end it never heard (past their
+    worst case's end, or their Bazel client gone) and says what it still holds of each executor's budget."""
+    from fsla_devtools.graph import placement, router
+
+    answer = placement.ask(router.state_dir(), {"op": "reap"})
+    if "refused" in answer:
+        print(f"gpu: the placer's holds not reconciled: {answer['refused']}")
+        return
+    held = ", ".join(f"{k} ${v:.2f}" for k, v in sorted(answer["holding"].items())) or "nothing"
+    print(f"gpu: the placer let go {answer['released']} hold(s) of steps whose client is gone or whose time is past; "
+          f"{answer['in_flight']} step(s) in flight hold {held}")
+
+
 def _served(kind: str | None = None) -> tuple[str, dict, list[str], dict]:
     """A provider entry of the router (`kind`'s, by default the first): its kind, its settings filled, its platforms'
     names, and the entry."""
@@ -1530,7 +1544,8 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("boxes", help="the boxes the router's log says are up now, with their state and idle time")
     p.add_argument("--json", action="store_true")
     sub.add_parser("price", help="the provider's price: its source of truth's, else its estimate, and the config's")
-    sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives one")
+    sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives one, "
+                   "and the placer's holds against its live steps")
     sub.add_parser("status", help="the box by its provider's two reads, the tunnel and the worker")
     sub.add_parser("stop", help="close the tunnel and stop the box, keeping its disk")
     sub.add_parser("destroy", help="end its session, close the tunnel, destroy the box and its disk (two reads) and "
@@ -1558,6 +1573,7 @@ def main(argv: list[str]) -> int:
                      if settings.get("price_dph") is not None else ""))
         else:
             print(f"gpu: {kind}'s book {placement.reconcile(kind, settings, provider)}")
+            _reap_holds()
         return 0
     if a.action == "ssh":
         kind, settings, _, _ = _served(a.provider)
