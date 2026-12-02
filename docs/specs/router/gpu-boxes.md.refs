@@ -1,5 +1,5 @@
 {"python": "3.11"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "ab343193869b03c4", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
+{"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "5839130b5dbb2767", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "68df9cd1a6e29c83", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "9b784542026a", "reviewed": true, "sha256": "f0587734e59252d9", "target": "docs/specs/router/router.md#the-reach-table"}

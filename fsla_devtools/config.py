@@ -120,11 +120,24 @@ MACHINE: dict[str, dict[str, Key]] = {
                                 "downloads (`--repository_cache`, its `content_addressable/`); null: `build_cache`'s "
                                 "`bazel/repository`. The extracted repositories (`contents/`) stay in "
                                 "`build_cache`'s `bazel/repository/contents` either way"),
-        #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30): ten minutes for every checkout's server (a command may name its
-        #: own)
-        "server_idle_secs": Key("int?", 600, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
+        #: FEWER IDLE BAZEL SERVERS (Blake, 2026-11-30; three minutes 2026-12-01): a checkout's server exits after three
+        #: idle minutes (a command may name its own: the merge queue's lanes name five)
+        "server_idle_secs": Key("int?", 180, "seconds a Bazel server idles before it exits, `startup --max_idle_secs` in the "
                                 "machine's rc (Bazel's own default is three hours, each idle server holding gigabytes); "
                                 "null: Bazel's default"),
+        #: A SERVER RETURNS ITS FREE HEAP (Blake, 2026-12-01): a server's heap stays committed at its high water mark
+        #: (measured: 137-205 MB live of 532-729 MB committed, a process of 1.6-2.4 GB), so the build slice fills with
+        #: free heap. G1 gives it back when asked: a periodic collection of an idle JVM and a ceiling on the free share.
+        #: These are startup flags (`--host_jvm_args`): a running server restarts once on its next command
+        "server_gc_interval_secs": Key("int?", 60, "seconds between the periodic collections an idle Bazel server's JVM "
+                                       "runs, which return its free heap to the machine "
+                                       "(`-XX:G1PeriodicGCInterval`, in the machine's rc); null: none"),
+        "server_heap_max_free_percent": Key("int?", 30, "the share of a Bazel server's heap that may stay committed free "
+                                            "after a collection, in percent (`-XX:MaxHeapFreeRatio`; the JVM's own is 70); "
+                                            "null: the JVM's"),
+        "server_heap_min_free_percent": Key("int?", 10, "the share of a Bazel server's heap kept free after a collection "
+                                            "before it grows, in percent (`-XX:MinHeapFreeRatio`, never above the "
+                                            "maximum; the JVM's own is 40); null: the JVM's"),
         "repo_contents_max_age_days": Key("int?", 3, "an extracted repository in the repository cache's `contents/` "
                                           "unused this many days is collected by Bazel, `--repo_contents_cache_gc_max_age` "
                                           "(each move of a module's pin extracts its toolkits again); null: never"),

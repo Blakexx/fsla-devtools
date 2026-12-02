@@ -71,7 +71,18 @@ Null `host.downloads_max_age_days` trims nothing.
 `host.disk_cache_max_gb` (15 GiB, `--experimental_disk_cache_gc_max_size`), which Bazel collects once a server has
 idled, and the extracted repositories in `contents/` at `host.repo_contents_max_age_days` (3 days unused,
 `--repo_contents_cache_gc_max_age`), since each move of a module's pin extracts its toolkits again (the cache reached
-28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (600, `startup --max_idle_secs`; null leaves Bazel's three hours).
+28 GB without it). Null leaves either unbounded. An idle Bazel server exits after `host.server_idle_secs` (180, `startup --max_idle_secs`; null leaves Bazel's three
+hours; a command's own `--max_idle_secs` wins, the merge queue's lanes' five minutes).
+
+**A Bazel server returns its free heap** (T299; the machine's rc, `startup --host_jvm_args`). A server's G1 heap stays
+committed at its high-water mark -- measured on idle servers, 137 to 205 MB live of 532 to 729 MB committed, in
+processes of 1.6 to 2.4 GB -- and the build slice (`fsla-build.slice`) fills with it. The rc asks G1 to collect an idle
+JVM periodically and to keep little free after a collection: `host.server_gc_interval_secs` (60,
+`-XX:G1PeriodicGCInterval`), `host.server_heap_max_free_percent` (30, `-XX:MaxHeapFreeRatio`) and
+`host.server_heap_min_free_percent` (10, `-XX:MinHeapFreeRatio`, held to the maximum at most); null leaves the JVM's
+own. No heap cap: one above the biggest server buys nothing, one below risks an out-of-memory. These are startup
+options, so a server running without them (or with other values) RESTARTS ONCE at its next command, and a changed key
+restarts it likewise.
 
 <a id="the-contents-cap"></a>**The contents cap.** Beside the age bound, a build, test or run through the front door trims the repo contents cache
 (`contents/`) least recently used first to under `host.repo_contents_max_gb` (20 GiB), at most once an hour (a stamp's

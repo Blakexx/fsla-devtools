@@ -160,6 +160,19 @@ def remote() -> list[str]:
     return lines
 
 
+def server_jvm_flags() -> list[str]:
+    """The JVM flags that make a Bazel server give back its free heap, from the machine's `host.server_gc_interval_secs`,
+    `host.server_heap_max_free_percent` and `host.server_heap_min_free_percent` (a null key adds none)."""
+    interval = config.machine("host.server_gc_interval_secs")
+    high = config.machine("host.server_heap_max_free_percent")
+    low = config.machine("host.server_heap_min_free_percent")
+    if low is not None and high is not None:
+        low = min(low, high)  # the JVM refuses a minimum above the maximum
+    return ([f"-XX:G1PeriodicGCInterval={interval * 1000}"] if interval is not None else []) + (
+        [f"-XX:MaxHeapFreeRatio={high}"] if high is not None else []) + (
+        [f"-XX:MinHeapFreeRatio={low}"] if low is not None else [])
+
+
 def machine_rc() -> Path:
     """The machine's settings as an rc file, regenerated from the dev config on every run."""
     cache = _cache()
@@ -180,6 +193,9 @@ def machine_rc() -> Path:
         f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n"
         #: an idle server exits sooner than Bazel's three hours (`host.server_idle_secs`)
         + (f"startup --max_idle_secs={secs}\n" if (secs := config.machine('host.server_idle_secs')) is not None else "")
+        #: its JVM returns free heap (`host.server_gc_interval_secs` and the free-share keys): startup flags, so a server
+        #: running without them restarts once at its next command
+        + "".join(f"startup --host_jvm_args={flag}\n" for flag in server_jvm_flags())
         #: the caches' bounds: the disk cache's size, the extracted repositories' age
         + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_max_gb'))
            is not None else "")

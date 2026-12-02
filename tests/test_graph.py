@@ -105,11 +105,23 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("build --noremote_upload_local_results\n", front_door.machine_rc().read_text())
 
     def test_the_machine_rc_exits_an_idle_server_after_the_configured_seconds(self):
-        self.assertIn("startup --max_idle_secs=600\n", front_door.machine_rc().read_text())
+        self.assertIn("startup --max_idle_secs=180\n", front_door.machine_rc().read_text())
         self._host(server_idle_secs=1200)
         self.assertIn("startup --max_idle_secs=1200\n", front_door.machine_rc().read_text())
         self._host(server_idle_secs=None)
         self.assertNotIn("max_idle_secs", front_door.machine_rc().read_text())
+
+    def test_the_machine_rc_has_every_server_return_its_free_heap(self):
+        text = front_door.machine_rc().read_text()
+        for flag in ("-XX:G1PeriodicGCInterval=60000", "-XX:MaxHeapFreeRatio=30", "-XX:MinHeapFreeRatio=10"):
+            self.assertIn(f"startup --host_jvm_args={flag}\n", text)
+        self._host(server_gc_interval_secs=30, server_heap_max_free_percent=20, server_heap_min_free_percent=50)
+        text = front_door.machine_rc().read_text()
+        self.assertIn("startup --host_jvm_args=-XX:G1PeriodicGCInterval=30000\n", text)
+        #: the JVM refuses a minimum above the maximum
+        self.assertIn("startup --host_jvm_args=-XX:MinHeapFreeRatio=20\n", text)
+        self._host(server_gc_interval_secs=None, server_heap_max_free_percent=None, server_heap_min_free_percent=None)
+        self.assertNotIn("host_jvm_args", front_door.machine_rc().read_text())
 
     def test_the_machine_rc_builds_without_runfile_links(self):
         self.assertIn("build --nobuild_runfile_links\n", front_door.machine_rc().read_text())
