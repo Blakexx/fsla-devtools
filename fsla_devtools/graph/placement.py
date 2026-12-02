@@ -83,7 +83,9 @@ idle holds for `HOLD_SECS`.
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
+import itertools
 import json
 import os
 import socketserver
@@ -152,6 +154,8 @@ CLIENT_LOOK_SECS = 5.0
 #: the placer's socket accepts this many waiting connections (the stream server's own is 5, which a burst of placements
 #: overflows: the fork's connect then fails at once and its `done` is lost)
 BACKLOG = 1024
+#: the placed steps' operations a `place` record lists as queued ahead (the rest as their count)
+QUEUED_LOGGED = 40
 #: the placer's socket in the router's state directory (fsla_devtools.graph.router.state_dir)
 SOCKET = "placer.sock"
 #: THE DRAIN (T315): the most a needed router restart waits for the steps placed and not ended to end, seconds; and the
@@ -201,6 +205,7 @@ class Option:
     queue_wait: float = 0.0
     #: the operations placed on its executor that its queue counts (a box's: the log's evidence of what holds it)
     queued: list = field(default_factory=list)
+    queued_total: int = 0
     #: a warm box that ends before the step would: a fresh one replaces it
     replace: bool = False
     #: the desk's card a GPU step queues on (`router.desk_gpus`' index: the serving card that frees first), else -1
@@ -367,6 +372,34 @@ def overdue_ends(capacity: int, held: list[tuple[float, float, int]], ready: flo
     return sorted(out)
 
 
+def queue_wait_held(capacity: int, need: int, ends: list[tuple[float, int, str]], begin_of: Callable[[str], float],
+                    ready: float) -> float:
+    """`queue_wait` after `overdue_ends`, over the holders' standing order (`_Held.ends`, sorted by expected end): those
+    ending after `ready` are the tail of it, read in place; only a step past its end (`begin_of`: an operation's expected
+    begin) is queued again, and the answer is the same as `queue_wait(capacity, need, overdue_ends(...))`."""
+    at = bisect.bisect_right(ends, (ready, float("inf")))
+    if not at or capacity <= 0:
+        return queue_wait_sorted(capacity, need, ends[at:], ready)
+    within = ends[at:]
+    #: each slot free at the last end placed on it: the latest ends of the steps within their runs, else now
+    last: list[float] = []
+    for end, slots, _ in reversed(within):
+        last.extend([end] * min(slots, capacity - len(last)))
+        if len(last) >= capacity:
+            break
+    free = sorted([ready] * (capacity - len(last)) + last)
+    again = []
+    for _, run, slots in sorted((begin_of(op), end - begin_of(op), slots) for end, slots, op in ends[:at]):
+        take = min(slots, capacity)
+        stop = max(free[:take]) + max(run, 0.0)
+        free = sorted([*free[take:], *([stop] * take)])
+        again.append((stop, slots, ""))
+    merged = list(within)
+    for item in again:
+        bisect.insort(merged, item)
+    return queue_wait_sorted(capacity, need, merged, ready)
+
+
 def card_key(card: dict) -> str:
     """A desk card's slots' key among the desk's capacities (`router.desk_gpus`' entry)."""
     return card_key_of(card["index"])
@@ -423,6 +456,7 @@ class History:
         self.data = self.read()
         self.written = now()
         self.dirty = False
+        self.flushing = threading.Lock()
 
     def read(self) -> dict:
         try:
@@ -475,16 +509,23 @@ class History:
         elif not cut:
             self.data[GPU_CLASS] = [*self.data.get(GPU_CLASS, []), entry][-self.CLASS_RUNS:]
         self.dirty = True
-        if self.now() - self.written >= HISTORY_WRITE_SECS:
-            self.flush()
 
     def flush(self) -> None:
-        if not self.dirty:
-            return
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
-        tmp.replace(self.path)
-        self.written, self.dirty = self.now(), False
+        """Written from a snapshot (`record` replaces a step's list and never edits one), so a request is never held for
+        the serializing and the file write (T342: 90 ms of the 2.5 MB state, every `HISTORY_WRITE_SECS`)."""
+        with self.flushing:
+            if not self.dirty:
+                return
+            self.dirty = False
+            snapshot = dict(self.data)
+            tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(snapshot, indent=1, sort_keys=True) + "\n")
+                tmp.replace(self.path)
+            except OSError:
+                self.dirty = True
+                raise
+            self.written = self.now()
 
 
 class _Cached:
@@ -656,6 +697,77 @@ class _Book:
         return lambda *a, **k: method(self, *a, **k)
 
 
+class _Held(dict):
+    """THE STEPS PLACED AND NOT ENDED (`Placer.reserved`, operation -> `Reserved`), indexed as they come and go so a
+    place reads what it needs without a pass over every step in flight (T342: 2,900 placed in two seconds, each place's
+    passes over all of them, the 2,900th 3 ms and its client's 10 s deadline passed): by executor and by box kind, the
+    earliest end of any hold's worst case (`next_until`), and, for each executor and kind of slot a step asks, its
+    holders sorted by expected end (`ends`)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_scheduler: dict[str, dict[str, Reserved]] = {}
+        self.by_kind: dict[str, dict[str, Reserved]] = {}
+        self.next_until = float("inf")
+        #: (executor, kind of slot) -> (what a hold of that kind holds, its holders sorted by (end, slots, operation))
+        self.indexes: dict[tuple[str, str], tuple[Callable[[Reserved], int], list[tuple[float, int, str]]]] = {}
+
+    def __setitem__(self, operation: str, held: Reserved) -> None:
+        if operation in self:
+            del self[operation]
+        super().__setitem__(operation, held)
+        self.by_scheduler.setdefault(held.scheduler, {})[operation] = held
+        self.by_kind.setdefault(held.kind, {})[operation] = held
+        self.next_until = min(self.next_until, held.until)
+        for (scheduler, _), (holds, ends) in self.indexes.items():
+            if scheduler == held.scheduler and holds(held):
+                bisect.insort(ends, (held.end, holds(held), operation))
+
+    def __delitem__(self, operation: str) -> None:
+        held = self[operation]
+        super().__delitem__(operation)
+        self.by_scheduler[held.scheduler].pop(operation, None)
+        self.by_kind[held.kind].pop(operation, None)
+        for (scheduler, _), (holds, ends) in self.indexes.items():
+            if scheduler == held.scheduler and holds(held):
+                at = bisect.bisect_left(ends, (held.end, holds(held), operation))
+                if at < len(ends) and ends[at][2] == operation:
+                    del ends[at]
+
+    def pop(self, operation, *default):
+        if operation in self:
+            held = self[operation]
+            del self[operation]
+            return held
+        if default:
+            return default[0]
+        raise KeyError(operation)
+
+    def clear(self) -> None:
+        for operation in list(self):
+            del self[operation]
+
+    def ends(self, scheduler: str, key: str, holds: Callable[[Reserved], int]) -> list[tuple[float, int, str]]:
+        """The executor's holders of `key` slots sorted by expected end, built once and kept as holds come and go."""
+        found = self.indexes.get((scheduler, key))
+        if found is None:
+            found = (holds, sorted((r.end, holds(r), r.operation) for r in self.by_scheduler.get(scheduler, {}).values()
+                                   if holds(r)))
+            self.indexes[(scheduler, key)] = found
+        return found[1]
+
+
+def queue_wait_sorted(capacity: int, need: int, ends: list[tuple[float, int, str]], ready: float) -> float:
+    """`queue_wait` over holders already sorted by end, all of them ending after `ready`: the slots used are their sum
+    and the first end after which enough are free is one search in the running sum, never a pass in Python."""
+    need = max(1, min(need, capacity))
+    used = sum(slots for _, slots, _ in ends)
+    if capacity - used >= need:
+        return 0.0
+    freed = bisect.bisect_left(list(itertools.accumulate(slots for _, slots, _ in ends)), used - (capacity - need))
+    return ends[freed][0] - ready if freed < len(ends) else 0.0
+
+
 class Placer:
     """The router's placer over its executors (`router.placed`), keeping the steps placed and not ended (`reserved`),
     the starts it made, the faults it saw and each executor's last step's end."""
@@ -678,7 +790,7 @@ class Placer:
         self._derived(routing)
         self.history = History(folder / "steps.json", now)
         self.prices = Prices(folder / "prices.json")
-        self.reserved: dict[str, Reserved] = {}
+        self.reserved = _Held()
         self.starts: dict[str, Any] = {}
         self.faults: dict[str, tuple[float, str]] = {}
         #: each step's attempts that ended without a result, by its command's digest: (when, the fault), the latest
@@ -693,6 +805,7 @@ class Placer:
         self.keys: dict[str, tuple[float, str | None]] = {}
         self.boxes: dict[str, tuple[float, dict | None, bool]] = {}
         self.log_file: Any = None
+        self.left = 0
         self.holds: dict[str, tuple[float, float]] = {}
         self.lock = threading.RLock()
         #: set while the router admits new steps; cleared by a drain (`drain`), when `place` holds a first attempt
@@ -779,6 +892,7 @@ class Placer:
         self.routing, self.entries = routing, entries
         self._derived(routing)
         self.holds.clear()
+        self.reserved.indexes.clear()
         self.credits.clear()
         self.keys.clear()
         self._log("reload", {"config": str(self.watch), "executors": list(entries)})
@@ -857,15 +971,24 @@ class Placer:
         if not hasattr(provider, "credits"):
             return None
         kind = entry["kind"]
+        #: only what `refresh_credits` read, never a call to the provider: Modal's summary takes seconds, and a place
+        #: waiting on it held every other (T342); none read yet counts none
         cached = self.credits.get(kind)
-        if cached is None or self.now() - cached[0] >= CREDITS_SECS:
+        return max(0.0, (cached[1] if cached else 0.0) - sum(r.worst for r in self.reserved.values() if r.kind == kind))
+
+    def refresh_credits(self) -> None:
+        """Each provider's credits left, read from its API (`credits`, slow, never under the placer's lock) and kept for
+        `_credits_left`; one that does not answer counts none until the next read."""
+        for entry in list(self.entries.values()):
+            if entry["kind"] in HERE or not hasattr(entry["provider"], "credits"):
+                continue
+            kind, provider = entry["kind"], entry["provider"]
             try:
-                cached = (self.now(), float(provider.credits(book.month())))
+                found = float(provider.credits(self._book(entry).month()))
             except (OSError, SystemExit, ValueError, KeyError) as unread:
                 print(f"placer: {kind}'s credits unread ({unread}); none counted", file=sys.stderr, flush=True)
-                cached = (self.now(), 0.0)
-            self.credits[kind] = cached
-        return max(0.0, cached[1] - sum(r.worst for r in self.reserved.values() if r.kind == kind))
+                found = 0.0
+            self.credits[kind] = (self.now(), found)
 
     def _hold(self, entry: dict, book: Any, state: dict) -> float:
         """A warm box's idle hold, seconds (the minder's, `gpu.mind`), read again after `HOLD_SECS`."""
@@ -1000,7 +1123,7 @@ class Placer:
         card to itself), and a quiet step every slot of every kind, CPU and each card's: the quiet lock is the
         machine's, so it waits for the desk's every step (its drain) and holds the desk whole while it runs."""
         caps = entry["capacities"]
-        held = [r for r in self.reserved.values() if r.scheduler == entry["scheduler"]]
+        scheduler = entry["scheduler"]
         key = card_key(card) if card is not None else "gpu"
         if s.quiet:
             needs = {k: caps[k] for k in caps if k != "memory"}
@@ -1023,8 +1146,22 @@ class Placer:
             #: a desk card's slots: the steps it holds, and a quiet step holds every card whole
             return lambda r: caps[k] if r.quiet else (r.slots if card_key_of(r.card) == k else 0)
 
-        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, holds(k)(r)) for r in held], ready) for k in caps}
-        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ends if needs.get(k) and caps[k]]
+        #: only the kinds the step asks of (T342), from the holders' standing order (`_Held.ends`, `queue_wait_held`); a
+        #: quiet step's drain looks at every kind, the whole pass (`overdue_ends`)
+        waits = []
+        slow = []
+        for k in caps:
+            if not (s.quiet or (needs.get(k) and caps[k])):
+                continue
+            if s.quiet:
+                slow.append(k)
+                continue
+            ends = self.reserved.ends(scheduler, k, holds(k))
+            waits.append(queue_wait_held(caps[k], needs[k], ends, lambda op: self.reserved[op].begin, ready)
+                         if ends else 0.0)
+        held = list(self.reserved.by_scheduler.get(scheduler, {}).values()) if slow else []
+        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, holds(k)(r)) for r in held], ready) for k in slow}
+        waits += [queue_wait(caps[k], needs[k], ends[k], ready) for k in ends if needs.get(k) and caps[k]]
         #: a quiet step waits for every step on it whatever their kinds (its drain)
         if s.quiet:
             waits.append(max([0.0, *(end - ready for k in ends for end, _ in ends[k])]))
@@ -1069,7 +1206,7 @@ class Placer:
         lifetime = settings["minutes"] * 60.0
         wait, billed = cold_medians([*book.samples(), *((state or {}).get("cold_starts") or [])], provider.avoids,
                                     provider.cold_start_secs)
-        held = [r for r in self.reserved.values() if r.kind == kind]
+        held = list(self.reserved.by_kind.get(kind, {}).values())
         #: WHEN ITS WORKER IS READY: now where it is warm; where its start is under way, when that start should end
         #: (its money already held by the step that began it); else after a cold start of its own
         if warm:
@@ -1082,7 +1219,9 @@ class Placer:
         #: THE QUEUE: until the slots that fit the step free, by the steps placed on it and their expected ends (the
         #: operations it counts logged beside it: GPU session 4's queue grew to 41,987 s, which no replay reproduces)
         out.queue_wait = self._queue(entry, s, ready)
-        out.queued = sorted(r.operation for r in self.reserved.values() if r.scheduler == entry["scheduler"])
+        #: the last `QUEUED_LOGGED` of them and the count: a line of every one made a burst's log lines grow with it
+        queued = list(self.reserved.by_scheduler.get(entry["scheduler"], {}))
+        out.queued, out.queued_total = queued[-QUEUED_LOGGED:], len(queued)
         begin = ready + out.queue_wait
         if warm and s.clock and "lock_clock" not in ((state.get("agent") or {}).get("offers") or []):
             #: a step that locks the clock runs only where the box's host agent offers the clock lock
@@ -1215,6 +1354,8 @@ class Placer:
         looked = force or now - self.client_looked >= CLIENT_LOOK_SECS or now < self.client_looked
         if looked:
             self.client_looked = now
+        elif now <= self.reserved.next_until:
+            return []
         gone: dict[int, bool] = {}
         let_go = []
         for operation, held in list(self.reserved.items()):
@@ -1230,6 +1371,7 @@ class Placer:
             self._log("done", {"operation": operation, "scheduler": held.scheduler, "attempt": held.attempt,
                                "outcome": "released", "box": held.kind, "released": why,
                                "worst_usd": round(held.worst, 4), "pid": held.pid})
+        self.reserved.next_until = min((r.until for r in self.reserved.values()), default=float("inf"))
         return let_go
 
     def reap(self, request: dict) -> dict:
@@ -1444,8 +1586,7 @@ class Placer:
         its API gives one (as of the date it names); what was done, one line a provider. The steps' durations
         written where they changed."""
         said = []
-        with self.lock:
-            self.history.flush()
+        self.history.flush()
         for entry in self.entries.values():
             if entry["kind"] in HERE:
                 continue
@@ -1466,6 +1607,13 @@ class Placer:
         with open(log, "ab") as out:
             return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
                                     start_new_session=True)
+
+    def client_left(self) -> None:
+        """A client gone before its answer (NativeLink's scheduler gave up on its deadline, or a probe closed): counted,
+        and said once, never a traceback a request (T342: 2,190 in a day)."""
+        self.left += 1
+        if self.left == 1:
+            print("placer: a client left before its answer (counted; not said again)", file=sys.stderr, flush=True)
 
     def _log(self, what: str, record: dict) -> None:
         if self.log_file is None:
@@ -1507,12 +1655,26 @@ def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None
 
 class _Handler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
-        line = self.rfile.readline()
+        try:
+            line = self.rfile.readline()
+        except OSError:
+            return self.server.placer.client_left()
+        if not line:
+            return self.server.placer.client_left()
         try:
             answer = self.server.placer.handle(json.loads(line))
         except Exception as failed:  # noqa: BLE001 -- the router hears the placer's failure as a refusal, never a hang
             answer = {"refused": f"the placer failed: {type(failed).__name__}: {failed}"}
-        self.wfile.write((json.dumps(answer) + "\n").encode())
+        try:
+            self.wfile.write((json.dumps(answer) + "\n").encode())
+            self.wfile.flush()
+        except OSError:
+            self.server.placer.client_left()
+
+    def finish(self) -> None:
+        #: the client's pipe closed under the final flush: `handle` already counted it
+        with contextlib.suppress(OSError):
+            super().finish()
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -1590,6 +1752,22 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
             time.sleep(refresh_secs)
 
     threading.Thread(target=refresh, daemon=True, name="placer refresh").start()
+
+    def upkeep() -> None:
+        """What a request never waits on (T342): the credits read every `CREDITS_SECS`, the history written every
+        `HISTORY_WRITE_SECS`."""
+        credits_at = 0.0
+        while True:
+            if time.monotonic() - credits_at >= CREDITS_SECS:
+                credits_at = time.monotonic()
+                placer.refresh_credits()
+            try:
+                placer.history.flush()
+            except OSError as unwritten:
+                print(f"placer: the steps' durations unwritten ({unwritten})", file=sys.stderr, flush=True)
+            time.sleep(HISTORY_WRITE_SECS)
+
+    threading.Thread(target=upkeep, daemon=True, name="placer upkeep").start()
     return server
 
 

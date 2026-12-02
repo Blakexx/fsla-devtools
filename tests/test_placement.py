@@ -116,6 +116,12 @@ class _Placement(unittest.TestCase):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        self.placer.refresh_credits()
+
+    def credit(self, left):
+        """Modal's credits as its API now answers (the placer reads them off the request path, `refresh_credits`)."""
+        self.fakes["modal"]._credits = left
+        self.placer.refresh_credits()
 
     def start(self, kind, argv, log):
         self.started.append((kind, argv))
@@ -224,7 +230,7 @@ class Objective(_Placement):
     def test_batch_picks_the_cheapest_money(self):
         #: Modal's credits spent: at list price its start and run cost more than the box's; at $30 an hour of waiting
         #: its shorter start still wins, at the batch's 0 the box does
-        self.fakes["modal"]._credits = 0.0
+        self.credit(0.0)
         self.configure()
         self.assertEqual(self.place(headers={placement.TIME_VALUE_HEADER: "0"}), {"scheduler": "NEBIUS_1"})
         self.configure()
@@ -268,7 +274,7 @@ class Objective(_Placement):
 
     def test_ties_go_to_the_config_s_order(self):
         self.fakes["nebius"] = FakeProvider("nebius", MODAL_DPH, 175, True, {"kind": "resume_stopped"})
-        self.fakes["modal"]._credits = None
+        self.credit(None)
         self.fakes["modal"]._limits = None
         self.configure()
         self.assertEqual(self.place(), {"scheduler": "MODAL_0"})
@@ -299,7 +305,7 @@ class Filter(_Placement):
         self.assertEqual(self.started, [])
 
     def test_a_provider_whose_box_ends_too_soon_is_replaced_when_idle_and_skipped_when_busy(self):
-        self.fakes["modal"]._credits = 0.0
+        self.credit(0.0)
         self.configure(nebius={"minutes": 150})
         #: the box ends in 100 s, short of a 300 s step: idle, a fresh one replaces it
         self.warm("nebius", minutes=150, age=150 * 60 - 100)
@@ -332,7 +338,7 @@ class Filter(_Placement):
 
     def test_steps_placed_and_not_ended_hold_their_worst_case(self):
         (self.root / "nebius-book.json").write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
-        self.fakes["modal"]._credits = 0.0
+        self.credit(0.0)
         self.configure()
         self.warm("nebius")
         #: each 600 s step's worst case is $0.42: two fit the dollar, the third does not
@@ -435,7 +441,7 @@ class ExpectedRun(_Placement):
         """A warm box with one unseen step placed (a 1200 s timeout) is the next step's choice over a box's start: an
         unseen GPU step's expected run is the GPU steps' median, so the box's queue is what such steps take, never their
         timeouts."""
-        self.fakes["modal"]._credits = 0.0
+        self.credit(0.0)
         self.configure(nebius={"minutes": 150})
         self.warm("nebius", minutes=150, age=60)
         for n in range(3):
@@ -453,7 +459,7 @@ class ExpectedRun(_Placement):
         self.assertAlmostEqual(nebius["queue_wait"], 40.0)
 
     def test_the_queue_and_the_life_are_the_placed_steps_expected_runs(self):
-        self.fakes["modal"]._credits = 0.0
+        self.credit(0.0)
         self.configure(nebius={"minutes": 150})
         for n in range(3):
             self.learn(f"q{n}", 200.0)
@@ -581,7 +587,7 @@ class Money(_Placement):
         covered = self.placer.assess("MODAL_0", 600, "s", 30.0)
         self.assertEqual(covered.money, 0.0)
         self.assertIn("cover it: priced at 0", covered.price_source)
-        self.fakes["modal"]._credits = 0.5
+        self.credit(0.5)
         self.configure()
         listed = self.placer.assess("MODAL_0", 600, "s", 30.0)
         self.assertGreater(listed.money, 0.5)
@@ -897,6 +903,168 @@ class Socket(_Placement):
             placement.socket_path(Path("/" + "x" * 120))
 
 
+class Burst(_Placement):
+    """T342 (2026-12-02: "router placer did not answer within 10 s" rejected four gates, and 2,190 BrokenPipeError
+    tracebacks filled placer.log): a request is answered from memory. What reached the provider's API or the disk under
+    the placer's lock -- Modal's credits (a call of seconds, every `CREDITS_SECS`) and the 2.5 MB history's write (90 ms
+    every `HISTORY_WRITE_SECS`) -- is read and written by the upkeep thread. The deadline is the client's (`ask`'s 10 s)."""
+
+    DEADLINE = 10.0
+
+    def serve(self):
+        path = self.root / "router" / placement.SOCKET
+        server = placement._Server(str(path), placement._Handler)
+        server.placer = self.placer
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return self.root / "router"
+
+    def burst(self, folder: Path, steps: int, threads: int = 32) -> list[float]:
+        """`steps` places over the socket by `threads` clients at once, every one still in flight (the live burst: 2,900
+        placed in two seconds, their dones minutes after), then each one's done; each place's seconds."""
+        waited: list[float] = []
+        failed: list[str] = []
+        self.phase: dict[str, float] = {}
+        placed: dict[int, str | None] = {}
+
+        def ask(first: int, op: str) -> None:
+            for n in range(first, steps, threads):
+                began = time.perf_counter()
+                if op == "place":
+                    answer = placement.ask(folder, {
+                        "op": "place", "operation": f"b{n}", "candidates": ["MODAL_0", "NEBIUS_1"], "timeout_s": 30,
+                        "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}, "command_digest": f"step-b{n}",
+                        "attempt": 0, "tried": []}, timeout=self.DEADLINE)
+                    waited.append(time.perf_counter() - began)
+                    if "scheduler" not in answer:
+                        failed.append(str(answer))
+                    placed[n] = answer.get("scheduler")
+                else:
+                    placement.ask(folder, {"op": "done", "operation": f"b{n}", "scheduler": placed[n],
+                                           "outcome": "result", "duration_s": 3.0, "command_digest": f"step-b{n}"},
+                                  timeout=self.DEADLINE)
+
+        for op in ("place", "done"):
+            began = time.perf_counter()
+            clients = [threading.Thread(target=ask, args=(i, op)) for i in range(threads)]
+            for t in clients:
+                t.start()
+            for t in clients:
+                t.join()
+            self.phase[op] = time.perf_counter() - began
+        self.assertEqual(failed, [])
+        self.assertEqual(len(self.placer.reserved), 0)
+        return sorted(waited)
+
+    def test_a_burst_of_places_answers_every_one_inside_the_clients_deadline(self):
+        folder = self.serve()
+        self.warm("nebius", minutes=100000)
+        #: the live history's size: 8,384 steps, 2.5 MB
+        self.placer.history.data = {f"old-{n}": [{"secs": 3.0, "scheduler": "NEBIUS_1", "at": 1}] * 5 for n in range(8000)}
+        began = time.perf_counter()
+        #: 2,900 placed in two seconds was the live 12-02 burst
+        waited = self.burst(folder, 2900)
+        took = time.perf_counter() - began
+        print(f"\nburst: {len(waited)} places in {self.phase['place']:.1f} s ({took:.1f} s with their dones); "
+              f"place p50 {waited[len(waited) // 2] * 1e3:.1f} ms, p99 "
+              f"{waited[int(len(waited) * .99)] * 1e3:.1f} ms, max {waited[-1] * 1e3:.1f} ms")
+        self.assertLess(waited[-1], self.DEADLINE / 5)
+
+    def test_a_place_costs_the_same_with_thousands_of_steps_in_flight(self):
+        self.warm("nebius")
+        costs = []
+        for n in range(3000):
+            self.now += 0.05
+            began = time.perf_counter()
+            self.place(operation=f"f{n}")
+            costs.append(time.perf_counter() - began)
+        early, late = sum(costs[100:600]) / 500, sum(costs[-500:]) / 500
+        print(f"\nplace: {early * 1e3:.2f} ms at 100-600 in flight, {late * 1e3:.2f} ms at 2,500-3,000")
+        self.assertLess(late, max(3 * early, 0.002))
+
+    def test_the_queue_read_from_the_holders_in_order_is_the_queue_read_by_a_pass_over_them(self):
+        import random
+
+        rng = random.Random(3)
+        for _ in range(3000):
+            capacity, ready = rng.randint(1, 8), 100.0
+            held = []
+            for _ in range(rng.randint(0, 15)):
+                begin = rng.uniform(50, 150)
+                held.append((begin, begin + rng.choice([0, 1, 5, 20, 60]), rng.randint(0, min(3, capacity + 1))))
+            need = rng.randint(1, capacity + 1)
+            want = placement.queue_wait(capacity, need, placement.overdue_ends(capacity, held, ready), ready)
+            ends = sorted((end, slots, str(i)) for i, (_, end, slots) in enumerate(held) if slots)
+            begins = {str(i): begin for i, (begin, _, _) in enumerate(held)}
+            got = placement.queue_wait_held(capacity, need, ends, begins.__getitem__, ready) if ends else 0.0
+            self.assertAlmostEqual(got, want, msg=f"{capacity=} {need=} {held=}")
+
+    def test_a_credits_read_that_hangs_delays_no_place(self):
+        folder = self.serve()
+        self.warm("nebius")
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.fakes["modal"].__dict__["credits"] = lambda month_used: gate.wait(60) or 30.0
+        slow = threading.Thread(target=self.placer.refresh_credits, daemon=True)
+        slow.start()
+        self.now += placement.CREDITS_SECS + 1
+        began = time.perf_counter()
+        for n in range(20):
+            self.assertIn("scheduler", placement.ask(folder, {
+                "op": "place", "operation": f"h{n}", "candidates": ["MODAL_0", "NEBIUS_1"], "timeout_s": 30,
+                "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}, timeout=self.DEADLINE))
+        self.assertLess(time.perf_counter() - began, 2.0)
+        self.assertTrue(slow.is_alive())
+
+    def test_a_price_read_that_hangs_delays_no_place(self):
+        folder = self.serve()
+        self.warm("nebius")
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.fakes["nebius"].price = lambda: (gate.wait(60), boxes.Price(1.0, "the fake"))[1]
+        slow = threading.Thread(target=self.placer.refresh, daemon=True)
+        slow.start()
+        began = time.perf_counter()
+        for n in range(20):
+            self.assertIn("scheduler", placement.ask(folder, {
+                "op": "place", "operation": f"p{n}", "candidates": ["MODAL_0", "NEBIUS_1"], "timeout_s": 30,
+                "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}, timeout=self.DEADLINE))
+        self.assertLess(time.perf_counter() - began, 2.0)
+        self.assertTrue(slow.is_alive())
+
+    def test_a_history_write_holds_no_place(self):
+        self.warm("nebius")
+        self.placer.history.data = {f"old-{n}": [{"secs": 3.0, "scheduler": "NEBIUS_1", "at": 1}] * 5 for n in range(8000)}
+        self.placer.history.dirty = True
+        write = threading.Thread(target=self.placer.history.flush)
+        write.start()
+        began = time.perf_counter()
+        self.place(operation="during")
+        self.assertLess(time.perf_counter() - began, 0.05)
+        write.join()
+
+    def test_a_client_gone_before_its_answer_is_said_once_and_leaves_no_traceback(self):
+        folder = self.serve()
+        self.warm("nebius")
+        request = (json.dumps({"op": "place", "operation": "gone", "candidates": ["NEBIUS_1"], "timeout_s": 30,
+                               "properties": {"gpu_arch": "sm_90a", "gpu_slots": "1"}}) + "\n").encode()
+        with redirect_stderr(io.StringIO()) as said:
+            for _ in range(5):
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.connect(str(folder / placement.SOCKET))
+                    sock.sendall(request)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.connect(str(folder / placement.SOCKET))
+            deadline = time.time() + 5
+            while self.placer.left < 5 and time.time() < deadline:
+                time.sleep(0.05)
+        self.assertGreaterEqual(self.placer.left, 5)
+        self.assertEqual(said.getvalue().count("a client left"), 1)
+        self.assertNotIn("Traceback", said.getvalue())
+
+
 class Drain(_Placement):
     """T315: a needed router restart waits for the steps in flight, bounded, and admits no new one meanwhile."""
 
@@ -997,6 +1165,7 @@ class _Desk(_Placement):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start, watch=self.root / "host.json")
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        self.placer.refresh_credits()
 
     def gpu(self, operation: str = "g-1", arch: str = "sm_86", grants: tuple = ("gpu_exclusive",),
             timeout: float = 60.0) -> dict:
@@ -1173,6 +1342,7 @@ class DeskCards(_Desk):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        self.placer.refresh_credits()
         self.assertEqual(self.placer.entries["DESK"]["capacities"]["memory"], 24)
 
         def step(operation, memory):
@@ -1277,6 +1447,7 @@ class CpuWork(_Placement):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
+        self.placer.refresh_credits()
 
     def cpu(self, operation: str = "c-1", absent: dict | None = None, timeout: float = 0.0, **more) -> dict:
         return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK", "BUILDBUDDY",
@@ -1412,9 +1583,8 @@ class CpuWork(_Placement):
             self.placer.handle({"op": "done", "operation": f"s{n}", "scheduler": "DESK", "outcome": "result",
                                 "command_digest": f"cpu-s{n}", "duration_s": 1.0})
         self.assertFalse(steps.exists())
-        self.now += placement.HISTORY_WRITE_SECS
-        self.placer.handle({"op": "done", "operation": "last", "scheduler": "DESK", "outcome": "result",
-                            "command_digest": "cpu-last", "duration_s": 1.0})
+        #: written by the placer's upkeep thread (`serve`), never by a request (T342)
+        self.placer.history.flush()
         self.assertIn("cpu-s19", json.loads(steps.read_text()))
 
     def test_a_test_s_xml_spawn_is_cpu_work_placed_on_the_desk_never_a_box_without_a_timeout(self):
