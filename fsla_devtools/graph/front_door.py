@@ -83,7 +83,7 @@ import uuid
 from pathlib import Path
 
 from fsla_devtools import agent, config, pinned
-from fsla_devtools.disk import contents, downloads, floor, worktrees
+from fsla_devtools.disk import contents, downloads, floor, tiers, worktrees
 from fsla_devtools.graph import build_limit, bundle, devices, placement, platforms, router, warmup
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -190,9 +190,9 @@ def machine_rc() -> Path:
         "# written by fsla_devtools.graph.front_door from the dev config's host.build_cache; regenerated every run\n"
         f"common --disk_cache={cache / 'disk'}\n"
         f"common --repository_cache={config.repository_cache()}\n"
-        #: the extracted repositories stay beside the build's other caches when the archives live elsewhere
-        + (f"common --repo_contents_cache={cache / 'repository' / 'contents'}\n"
-           if config.machine('host.repository_cache') else "")
+        #: the extracted repositories are the download cache's `contents/`: one copy, wherever it lives
+        + (f"common --repo_contents_cache={config.repo_contents_cache()}\n"
+           if config.machine('host.repository_cache') or config.machine('host.cold_cache') else "")
         #: the bundle cache the `bundle` tag's repositories read (fsla_devtools.graph.bundle)
         + f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
         #: read by no graph since the environment is composed in the graph; an older commit a bundle builds by its own
@@ -447,6 +447,7 @@ def main(argv: list[str], workspace: Path) -> int:
         return heavy(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
+        tiers.require_cold()
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
     real = os.environ.get("BAZEL_REAL")
     if not real:
@@ -471,6 +472,7 @@ def main(argv: list[str], workspace: Path) -> int:
     if command in floor.FLOORED:
         worktrees.sweep(workspace)
         floor.hold(command, workspace)
+        tiers.require_cold()
         contents.trim_if_due()
     dev_config_link(workspace)
     #: THE HOST AGENT before the rc, on every machine: this machine's platforms' lock grants are its offers, every

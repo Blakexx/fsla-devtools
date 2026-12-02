@@ -247,7 +247,8 @@ that name never forwarded -- so Bazel holds no key, and the machine rc names no 
 The machine check (fsla's `bazel run //:check`,
 `router.checks`) names what is missing: an unmounted or absent tier, a key file absent or readable by others -- by its
 existence and mode, never its bytes (a provider's too, which no start needs) -- a route refused, a platform this
-machine does not declare, the release.
+machine does not declare, the release, and the cache tiers' rows ([the cache tiers](../machine/disk.md#the-cache-tiers): the cache disk
+unmounted, a cold cache on the fast disk, the warm tier past its limit) -- a tier on the cache disk is never made while it is not mounted.
 
 <a id="provider-resources"></a>**Provider resources** (Blake, 2026-12-02, 2026-12-02-p93-each-provider-manages-its-own-provider-side-reso;
 it supersedes "the router owns its provider apps"): each provider manages its own provider-side resources inside the
@@ -260,7 +261,7 @@ does not answer stops nothing and never fails the poll. The Nebius provider has 
 and its saved images, which it already prunes itself at a save (`prune_images`).
 
 **The samples** (`samples/dev-config/`): `local/host.json` is the default, the local-only router spelled out: one tier
-and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 20 GiB) and the big disk's (`e`, 100 GiB) before
+and the desk's worker, no account. `router/host.json` is the router: an SSD tier (`ssd`, 5 GiB, warm) and the cache disk's (`e`, 100 GiB, cold: `host.cold_cache`) before
 BuildBuddy's (`buildbuddy`); the BuildBuddy executor for Bazel's host platform; a Nebius entry for an `h100` platform
 (`host.gpu_platforms`), its key file the provider's own config's, its `h100` routed to the Nebius boxes' scheduler; the
 desk an executor of 8 slots and the Nebius box running Bazel's host platform too (the CPU route placed among the desk,

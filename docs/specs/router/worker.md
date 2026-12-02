@@ -49,6 +49,10 @@ in the hardened sandbox alone, its firewall holding it to the router and BuildBu
 features its actions hold (`sandbox_holds`; an entry naming another is refused): a declared feature is a guarantee. Measured on the desk (2026-11-29, WSL, Docker Desktop): an action
 under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0.7 s for a container an action.
 
+**The desk worker's work directory is emptied when the worker starts** (T324; `worker_program.clear_work`, before NativeLink
+runs): a folder a killed or crashed action left is never collected otherwise, and piled up. Its store is bounded by
+`host.router.desk.work_gb` and evicts least recently used first ([the cache tiers](../machine/disk.md#the-cache-tiers)).
+
 ## Why
 
 No why is stated beyond the what.

@@ -173,7 +173,7 @@ def trim_if_due(now: float | None = None) -> None:
     """The front door's cap: at most once an `EVERY`, under a lock nobody waits for, one line when it deleted any."""
     cap = config.machine("host.repo_contents_max_gb")
     bazel = _bazel()
-    contents = bazel / "repository" / "contents"
+    contents = config.repo_contents_cache()
     stamp = bazel / "contents-trimmed.stamp"
     now = time.time() if now is None else now
     if cap is None or not contents.is_dir():

@@ -7,8 +7,8 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "a4e4a2c00f987abc", "target": "docs/specs/graph/build-graph.md#the-hermetic-check"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "8a613762582779c2", "target": "docs/specs/graph/build-graph.md#the-stub"}
 {"pinned_at": "73a4e190506d", "reviewed": true, "sha256": "8414fcb2b920f45a", "target": "docs/specs/graph/remote.md#remote"}
-{"pinned_at": "adf5ef6aa0a9", "reviewed": true, "sha256": "c3c4267f4cbe755b", "target": "docs/specs/machine/config-and-locks.md#the-dev-config-and-the-machines-locks"}
-{"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "44e1a5ebef5a1fd7", "target": "docs/specs/machine/disk.md#the-machines-disk"}
+{"pinned_at": "defc6ba1b333", "reviewed": true, "sha256": "d090f4d1a571faf9", "target": "docs/specs/machine/config-and-locks.md#the-dev-config-and-the-machines-locks"}
+{"pinned_at": "50c0f4a7cc7b", "reviewed": true, "sha256": "4c2493f8037f4a35", "target": "docs/specs/machine/disk.md#the-machines-disk"}
 {"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "5839130b5dbb2767", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "0fd91272bab0e155", "target": "docs/specs/measurement/bundles.md#bundles"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "0aa44e5c6db50bc1", "target": "docs/specs/measurement/diff.md#the-diff"}
@@ -18,7 +18,7 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "e8ff3032a85366aa", "target": "docs/specs/process/declarations-and-tripwire.md#the-declarations-and-the-tripwire"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "978f526f4d20c33d", "target": "docs/specs/router/worker.md#the-one-worker"}
+{"pinned_at": "50c0f4a7cc7b", "reviewed": true, "sha256": "13aaa351f2e9acf7", "target": "docs/specs/router/worker.md#the-one-worker"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/docrefs.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/devices.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/elf_needs.py"}
