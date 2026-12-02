@@ -16,7 +16,9 @@ by one function and never written by hand):
 - `layer.json` (`fsla_devtools.cells.layer`): a sequence layer's hidden states and values, and the routing and logit
   gain its producer is built with;
 - `producer.json` (`fsla_devtools.cells.producer`): one routing level's logits at a logit gain;
-- `qkv.json` (`fsla_devtools.cells.qkv`): attention's queries, keys and values.
+- `qkv.json` (`fsla_devtools.cells.qkv`): attention's queries, keys and values;
+- `decode.json` (`fsla_devtools.cells.decode`): one decode step's input -- the token's routing at a stated density on its
+  write heads and their read heads, its values, and the state it steps from.
 
 A cell holds its input and never how a package runs it: a kernel's launch shape, an attention backend, a call count are
 an arm's parameters. A name is unique across every file loaded, so within one run a name is one input for every package
@@ -50,7 +52,7 @@ from pathlib import Path
 SCHEMA = 1
 #: the central registry's files, one per kind of input
 FILES = tuple(Path(__file__).with_name(name)
-              for name in ("bases.json", "carry.json", "layer.json", "producer.json", "qkv.json"))
+              for name in ("bases.json", "carry.json", "layer.json", "producer.json", "qkv.json", "decode.json"))
 
 
 class Registry:

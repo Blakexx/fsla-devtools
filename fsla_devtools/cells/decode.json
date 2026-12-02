@@ -1,0 +1,14 @@
+{
+ "schema": 1,
+ "data": "fsla_devtools.cells.form:cell",
+ "note": "THE DECODE CELLS: one decode step's input as data, in the one form (fsla_devtools.cells.form), named by its fields: the token's routing at a stated density (dense, or k<n> live digits a level-side), its write heads and the read heads a write head (group), the value width, and the state the step steps from (fresh or carried). A record never states how a kernel runs it: a grid, a ring depth or an arm is the kernel's.",
+ "cells": [
+  {"kind": "decode", "seed": 7101, "routing": {"topology": [16, 16], "write": ["dense", "dense"], "read": [["dense", "dense"]]}, "tokens": 1, "note": "dense on both sides at (16, 16): every leaf written and read"},
+  {"kind": "decode", "seed": 7102, "routing": {"topology": [64, 64], "write": ["k4", "dense"], "read": [["dense", "k4"]]}, "tokens": 1, "vary": {"group": [1, 2, 4], "dv": [32, 64]}, "note": "the alternation at k4 on (64, 64), from the empty state: each read-head count and both stored widths"},
+  {"kind": "decode", "seed": 7103, "routing": {"topology": [16, 16, 16], "write": ["k4", "dense", "k4"], "read": [["dense", "k4", "dense"]]}, "tokens": 1, "vary": {"group": [1, 4]}, "note": "the alternation at k4 at three levels"},
+  {"kind": "decode", "seed": 7104, "routing": {"topology": [16, 16, 16, 16], "write": ["k4", "dense", "k4", "dense"], "read": [["dense", "k4", "dense", "k4"]]}, "tokens": 1, "vary": {"group": [1, 4]}, "note": "the alternation at k4 at four levels"},
+  {"kind": "decode", "seed": 7105, "routing": {"topology": [256, 256], "write": ["k4", "dense"], "read": [["dense", "k4"]]}, "tokens": 1, "state": "carried", "note": "one write head at the design geometry (256, 256), the alternation at k4, stepping from a carried state"},
+  {"kind": "decode", "seed": 7106, "routing": {"topology": [256, 256], "write": ["k4", "dense"], "read": [["dense", "k4"]]}, "tokens": 1, "H": 4, "state": "carried", "vary": {"group": [1, 4]}, "note": "the decode step's perf geometry: (256, 256), four write heads, the alternation at k4, stepping from a carried state"},
+  {"kind": "decode", "seed": 7107, "routing": {"topology": [256, 256], "write": ["dense", "dense"], "read": [["dense", "dense"]]}, "tokens": 1, "H": 4, "state": "carried", "note": "the dense end at the perf geometry: every leaf of (256, 256) written and read, four write heads, from a carried state"}
+ ]
+}

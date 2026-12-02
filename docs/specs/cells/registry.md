@@ -13,11 +13,13 @@ applies-to:
 A cell is an input, named once for every package, in ONE FORM for every kind (`fsla_devtools.cells.form.Cell`):
 `fsla_devtools/cells/carry.json` (a sparse recurrence's routing amplitudes, gain, values and the state it enters with,
 including the state's backing), `layer.json` (a layer's hidden states and values, and the routing and logit gain its
-producer is built with), `producer.json` (one routing level's logits at a logit gain) and `qkv.json` (attention's
-queries, keys and values). A cell's routing is stated in FSLA's own terms -- the topology, what the write side does on
-each level, what each read head of a group does -- so a layer and a carry cell state it the same way. A cell's NAME is
-computed from its fields by one function (`form.name`: `carry-alt-k4-256x256-T1024`, `layer-dense-softmax-64x64-T512`,
-`qkv-L1024-dv64`) and never written by hand. A record holds the input and never how a package runs it -- a kernel's
+producer is built with), `producer.json` (one routing level's logits at a logit gain), `qkv.json` (attention's
+queries, keys and values) and `decode.json` (one decode step's input: the token's routing at a stated density -- `dense`
+or `k<n>` live digits a level-side -- on its write heads and the `group` read heads a write head, its values, and the
+state it steps from, `fresh` or `carried`). A cell's routing is stated in FSLA's own terms -- the topology, what the
+write side does on each level, what each read head of a group does -- so a layer, a carry and a decode cell state it the
+same way. A cell's NAME is computed from its fields by one function (`form.name`: `carry-alt-k4-256x256-T1024`,
+`layer-dense-softmax-64x64-T512`, `qkv-L1024-dv64`, `decode-alt-k4-256x256-carried-h4`) and never written by hand. A record holds the input and never how a package runs it -- a kernel's
 launch shape, an attention backend, a call count are an arm's -- so two arms on one cell read the same tensors, and when
 the registry changes, a package that no longer fits it is what changes.
 
