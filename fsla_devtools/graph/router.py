@@ -1254,22 +1254,14 @@ def key_file_row(what: str, path: str) -> tuple[bool, str, str]:
 
 def _problems(router: dict, boxes: bool = True) -> list[tuple[bool, str, str]]:
     """The rows of the tiers and the key files (the providers' with `boxes`: a start needs none of theirs)."""
-    from fsla_devtools.disk import tiers
-
     rows = []
-    cold = tiers.cold()
     for t in router["cache"]:
         if "path" not in t:
             continue
         path = Path(t["path"])
-        #: a tier on the cold disk is there only while the disk is mounted: its mount point is a directory of the root
-        #: filesystem otherwise, and a tier made in it would fill the fast disk
-        away = cold is not None and tiers.under(path, cold) and tiers.missing() is not None
-        ok = path.is_dir() and os.access(path, os.W_OK) and not away
-        rows.append((ok, f"cache tier {path} ({t['size_gb']} GiB)" + ("" if ok else (
-            f": {tiers.missing()}" if away else ": not a writable directory -- an unmounted disk, or not made; the "
-            "router never makes it")), "" if ok else (f"attach the cache disk at {cold}" if away else
-                                                      f"mount its disk, or mkdir -p {path}")))
+        ok = path.is_dir() and os.access(path, os.W_OK)
+        rows.append((ok, f"cache tier {path} ({t['size_gb']} GiB)" + ("" if ok else ": not a writable directory -- not "
+                     "made or not mounted; the router never makes it"), "" if ok else f"mount its disk, or mkdir -p {path}"))
     rows += [key_file_row(what, path) for what, path in key_files(router, boxes)]
     return rows
 
@@ -1278,8 +1270,6 @@ def checks() -> list[tuple[bool, str, str]]:
     """The machine check's rows (`(ok, what, fix)`, fsla's `bazel run //:check`): the build path, each tier's directory,
     each key file by existence and mode, the executors and their routes against the machine's platforms, the desk's
     workers, the pinned release and whether NativeLink runs."""
-    from fsla_devtools.disk import tiers
-
     where = config.directory() / "host.json"
     try:
         mode()
@@ -1288,7 +1278,6 @@ def checks() -> list[tuple[bool, str, str]]:
     router = settings()
     rows = [(True, f"build path \"router\": NativeLink at {endpoint(router)}", "")]
     rows += _problems(router)
-    rows += tiers.rows(router, state_dir())
     workers = desk_workers(router)
     rows.append((True, "the desk's worker: " + ("; ".join(
         f"{w['container']} (sandbox {w['sandbox'] or 'none'}, {w['cpus']} cores, {w['memory_mb']} MB, {w['slots']} CPU "

@@ -85,6 +85,7 @@ class _Machine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"),
+                                                          "repository_cache": str(self.root / "cache/bazel/repository"),
                                                           "agent_dir": fake_agent.locks_agent(self)}))
         patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root)})
         patcher.start()

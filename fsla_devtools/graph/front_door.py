@@ -3,11 +3,12 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.build_cache` (the repository cache's archives where `host.repository_cache` puts them) and their bounds
-`host.disk_cache_max_gb` and `host.repo_contents_max_age_days`, build without the bytes, and the router's endpoint as the
-remote cache and executor with its jobs and platform (`remote`), as an rc file read after the workspace's), and, where
-the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this front door runs from as that
-module's override (a second rc file, the workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
+`host.disk_cache`, `host.repository_cache` and `host.repo_contents_cache` (each where the machine's config places it) and their
+bounds `host.disk_cache_gc_max_size` and `host.repo_contents_cache_gc_max_age`, build without the bytes, and the router's
+endpoint as the remote cache and executor with its jobs and platform (`remote`), as an rc file read after the
+workspace's), and, where the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this
+front door runs from as that module's override (a second rc file, the
+workspace's own): the stub (`bazel/bazel`) runs the commit the workspace pins,
 from its checkout under the build cache, so the graph runs the module its lock was written against and nothing names a
 machine path, or the dev config's `workspace.devtools`, so a change made there is the one the graph runs -- except in a
 commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
@@ -83,7 +84,7 @@ import uuid
 from pathlib import Path
 
 from fsla_devtools import agent, config, pinned
-from fsla_devtools.disk import contents, downloads, floor, tiers, worktrees
+from fsla_devtools.disk import contents, downloads, floor, worktrees
 from fsla_devtools.graph import build_limit, bundle, devices, placement, platforms, router, warmup
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
@@ -187,30 +188,24 @@ def machine_rc() -> Path:
     """The machine's settings as an rc file, regenerated from the dev config on every run."""
     cache = _cache()
     text = (
-        "# written by fsla_devtools.graph.front_door from the dev config's host.build_cache; regenerated every run\n"
-        f"common --disk_cache={cache / 'disk'}\n"
+        "# written by fsla_devtools.graph.front_door from the dev config; regenerated every run\n"
+        #: Bazel's caches, each where `host.json` places it (`host.disk_cache`, `host.repository_cache`,
+        #: `host.repo_contents_cache`): honoured as given, no notion of a disk
+        f"common --disk_cache={config.machine('host.disk_cache')}\n"
         f"common --repository_cache={config.repository_cache()}\n"
-        #: the extracted repositories are the download cache's `contents/`: one copy, wherever it lives
-        + (f"common --repo_contents_cache={config.repo_contents_cache()}\n"
-           if config.machine('host.repository_cache') or config.machine('host.cold_cache') else "")
+        f"common --repo_contents_cache={config.repo_contents_cache()}\n"
         #: the bundle cache the `bundle` tag's repositories read (fsla_devtools.graph.bundle)
         + f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
-        #: read by no graph since the environment is composed in the graph; an older commit a bundle builds by its own
-        #: pins still builds its store venv there, under this front door
-        f"common --repo_env=FSLA_GRAPH_STORE={cache / 'store'}\n"
-        #: read by no graph since a compile's `--threads` became its architecture count; an older commit a `bundle` builds
-        #: by its own pins still writes its flags from it, under this front door
-        f"common --repo_env=FSLA_NVCC_THREADS={config.machine('host.nvcc_threads')}\n"
         #: an idle server exits sooner than Bazel's three hours (`host.server_idle_secs`)
         + (f"startup --max_idle_secs={secs}\n" if (secs := config.machine('host.server_idle_secs')) is not None else "")
         #: its JVM returns free heap (`host.server_gc_interval_secs` and the free-share keys): startup flags, so a server
         #: running without them restarts once at its next command
         + "".join(f"startup --host_jvm_args={flag}\n" for flag in server_jvm_flags())
         #: the caches' bounds: the disk cache's size, the extracted repositories' age
-        + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_max_gb'))
+        + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_gc_max_size'))
            is not None else "")
         + (f"common --repo_contents_cache_gc_max_age={days}d\n"
-           if (days := config.machine('host.repo_contents_max_age_days')) is not None else "")
+           if (days := config.machine('host.repo_contents_cache_gc_max_age')) is not None else "")
         #: the machine's devices, as the config names them (fsla_devtools.graph.devices): the `host_gpu` repository's input
         + devices.rc_line(devices.configured())
         #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
@@ -447,7 +442,6 @@ def main(argv: list[str], workspace: Path) -> int:
         return heavy(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
-        tiers.require_cold()
         return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
     real = os.environ.get("BAZEL_REAL")
     if not real:
@@ -472,7 +466,6 @@ def main(argv: list[str], workspace: Path) -> int:
     if command in floor.FLOORED:
         worktrees.sweep(workspace)
         floor.hold(command, workspace)
-        tiers.require_cold()
         contents.trim_if_due()
     dev_config_link(workspace)
     #: THE HOST AGENT before the rc, on every machine: this machine's platforms' lock grants are its offers, every

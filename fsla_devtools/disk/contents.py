@@ -1,6 +1,6 @@
-"""THE CONTENTS CAP (2026-11-29): the front door trims the repo contents cache (`host.build_cache`'s
-`bazel/repository/contents`) least recently used first to under `host.repo_contents_max_gb` (20) before a build, beside
-Bazel's own age bound (`--repo_contents_cache_gc_max_age`, `host.repo_contents_max_age_days`).
+"""THE CONTENTS CAP (2026-11-29): the front door trims the repo contents cache (`host.repo_contents_cache`)
+least recently used first to under `host.repo_contents_max_gb` (20) before a build, beside
+Bazel's own age bound (`--repo_contents_cache_gc_max_age`, `host.repo_contents_cache_gc_max_age`).
 
 An entry is `contents/<predeclared inputs hash>/<uuid>/` (the extracted repository) with its `<uuid>.recorded_inputs`
 beside it; Bazel touches the `.recorded_inputs` on every use, so its modification time is the entry's last use. Never
