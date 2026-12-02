@@ -1,10 +1,10 @@
 {"python": "3.11"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "ab343193869b03c4", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "d0cacfdfac4bb80d", "target": "docs/specs/router/placement.md#placement"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "85ca80044fd44953", "target": "docs/specs/router/router.md#the-reach-table"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "9a7493b5c90f4bc0", "target": "docs/specs/router/router.md#the-router"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "978f526f4d20c33d", "target": "docs/specs/router/worker.md#the-one-worker"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "ab343193869b03c4", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "68df9cd1a6e29c83", "target": "docs/specs/router/placement.md#placement"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "85ca80044fd44953", "target": "docs/specs/router/router.md#the-reach-table"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "9a7493b5c90f4bc0", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "978f526f4d20c33d", "target": "docs/specs/router/worker.md#the-one-worker"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_modal.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_sandbox.py"}

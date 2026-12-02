@@ -15,7 +15,8 @@ never a provider ([GPU routing](gpu-routing.md#gpu-routing)), so a result is one
 places each step, CPU and GPU, at dispatch by lowest expected cost (`fsla_devtools.graph.placement`, the placer the
 router's supervisor serves on a Unix socket, `router/placer.sock`, which our NativeLink fork's placed routes ask: [the
 router](router.md#the-router)). The executors (`router.placed`): **the desk** where it runs steps, its one worker (CPU
-at 0, and GPU work a card of it serves at 0: [the desk's worker](router.md#the-desk-worker)), **BuildBuddy** (CPU at its plan's price, 0 by default), **each provider's box** (its GPU
+at 0, and GPU work a card of it serves at 0: [the desk's worker](router.md#the-desk-worker)), **BuildBuddy** (CPU at its plan's price, 0 by default; <a id="buildbuddy-transfer"></a>its monthly transfer cap is a soft
+limit, never a hard stop: past it a gigabyte of the cache's transfer is priced at the plan's price and the step still runs), **each provider's box** (its GPU
 platforms, and CPU work where its entry serves `"host"`, only on a box already up). For each step the fork first
 **surveys** every candidate's reach (one walk of the step's inputs, each store asked once, nearest first: per
 candidate the blobs and bytes its reads lack, `absent` in the place request, and the program the step runs), then:
@@ -119,4 +120,4 @@ contract's FOCUS export (`billing v1alpha1 one-time-export`, where its entry nam
 
 ## Why
 
-No why is stated beyond the what.
+Blake (2026-12-01): "the bb is not a hard stop".

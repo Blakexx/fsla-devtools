@@ -3,7 +3,7 @@
 `host.build_limit` chooses how the machine's Bazel servers are held (`fsla_devtools.graph.build_limit`); it is set, never
 detected.
 
-**ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`:
+<a id="one-machine-memory-budget"></a>**ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`:
 the router and its supervisor, the host agent, the shells and agents driving the builds and the kernel; null an eighth
 of the memory, at least 2 GiB) is split into THE DESK'S ONE PART and the builds
 (`fsla_devtools.graph.build_limit.split`; Blake, 2026-12-02: the desk runs one worker, all its cores, one memory part,
@@ -57,7 +57,7 @@ MemoryHigh they are throttled, and only a build is killed, past MemoryMax with i
 Every compile declares what it takes (a repository's `resource_set`), and a device test takes the server's `gpu`
 resource (`resources:gpu:1`, `pytest_tier` and `device_lane`); the GPU lock holds the machine's device.
 
-**Setting "machine" up.** Once, as root (the owner's step; both are read at WSL's next start, `wsl.exe --shutdown`):
+<a id="setting-machine-up"></a>**Setting "machine" up.** Once, as root (the owner's step; both are read at WSL's next start, `wsl.exe --shutdown`):
 
 ```ini
 # /etc/wsl.conf
