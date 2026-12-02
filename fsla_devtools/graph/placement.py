@@ -938,7 +938,12 @@ class Placer:
         log = self.folder / f"start-{kind}.log"
         tail = log.read_text(errors="replace").strip().splitlines()[-3:] if log.exists() else []
         why = f"its start failed (exit {proc.returncode}): {' / '.join(tail)[-300:]}"
-        self.faults[kind] = (self.now(), why)
+        from fsla_devtools.graph import boxes
+
+        if proc.returncode != boxes.PREEMPTED_EXIT:
+            self.faults[kind] = (self.now(), why)
+        #: A PREEMPTION IS NO FAULT (T373): a start that ended preempted past its retries holds no provider unhealthy; the
+        #: step's next placement starts again
         del self.starts[kind]
         self.ready.pop(kind, None)
         return why

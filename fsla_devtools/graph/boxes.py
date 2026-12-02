@@ -131,6 +131,20 @@ class Status:
     verified: bool
 
 
+#: THE START'S EXIT WHEN A BOX WAS PREEMPTED (EX_TEMPFAIL) and the retries ran out: no fault (the placer holds no provider
+#: unhealthy for it, `placement.Placer._start_failed`), the next step places a start again
+PREEMPTED_EXIT = 75
+
+
+class Preempted(SystemExit):
+    """A spot box its provider reclaimed (stopped, its disk kept) under a start: no fault. `box` is the stopped box
+    where it is known; `capacity` says the provider refused the box's resume for capacity (a new box is the way on)."""
+
+    def __init__(self, message: str, box: Box | None = None, capacity: bool = False):
+        super().__init__(message)
+        self.box, self.capacity = box, capacity
+
+
 class Provider(Protocol):
     kind: str
     #: whether a stopped box is billed for its disk alone (else it is destroyed, never stopped)
