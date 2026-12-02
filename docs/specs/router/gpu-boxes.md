@@ -15,7 +15,7 @@ applies-to:
 A rented GPU box is reached through one interface (`fsla_devtools.graph.boxes`, Blake, 2026-11-29): `start(image,
 minutes)`, `status` (verified when the box's record by id and a successful listing agree), `stop` and `resume` (a
 stopped box keeps its disk, where the provider bills it for its disk alone), `destroy` (gone by the same two reads, the
-delete repeated until then), `save_image` and `cost` against the provider's spend book, whose ceiling refuses a start
+delete repeated until then), `save_image` and `cost` (actual dollars) against the provider's spend book, whose ceiling refuses a start
 before anything is rented. Every implementation logs each call to its provider, arms a watchdog on this machine that
 ends the box at its cap and is never disarmed, and reads no credential: the provider's own program does, from its own
 config. Two implementations: Modal (`fsla_devtools.graph.box_modal`, below: a sandbox holding one GPU, billed by the
@@ -32,10 +32,10 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 |---|---|
 | `key_file`, `profile` | the CLI profile's credentials file (checked by existence and mode, never read) and the profile the calls act as |
 | `image`, `policy`, `project`, `subnet` | the image family the box boots from (the project's own: the prepared image), the spot pricing policy, where the box lives |
-| `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session at the cap prices; by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
+| `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session in actual dollars: [the budget](#budget); by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
 | `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
 | `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
-| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its booked prices ($2.50 a GPU-hour, $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
+| `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its cap price ($2.50 a GPU-hour, the most a running hour is counted at; $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
 | `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](placement.md#placement)); none: the book is not reconciled |
 
 **The box's worker** is [the one worker](worker.md#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
@@ -157,8 +157,8 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
 - **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after the idle hold with no action
   (the idle hold, below: its cold starts' median, 175 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
   at a GPU's fraction of the price;
-- **the money**: every running minute at the settings' rates (`gpu_dph`, `cpu_dph` a core, `mem_dph` a GiB: Modal's
-  sandbox rates), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
+- **the money**: every running minute at Modal's own rates (`Workspace.billing.rates`; the settings' `gpu_dph`,
+  `cpu_dph` a core, `mem_dph` a GiB where they do not answer), in actual dollars ([the budget](#budget)), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
 
 | setting | what it is |
 |---|---|
@@ -167,7 +167,7 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
 | `idle_secs`, `idle_max_secs` | the idle hold in place of its cold starts' median, its most (600 s) |
 | `app`, `volume`, `cache_max_gb` | the Modal app the sandboxes belong to (`fsla-box`), the Volume (`fsla-box-cas`), its bound |
 | `gpu`, `cpu`, `memory_gib` | the sandbox's shape (`H100!`, 4, 32) |
-| `gpu_dph`, `cpu_dph`, `mem_dph` | the booked rates ($3.95, $0.1419, $0.024 an hour) |
+| `gpu_dph`, `cpu_dph`, `mem_dph` | the fallback rates ($3.95, $0.1419, $0.024 an hour), counted only where Modal's own rates do not answer |
 | `minutes`, `run_usd`, `month_usd` | a start's cap (15, the trial cap; Modal's sandbox maximum is 24 hours, `box_modal.MAX_MINUTES`, a longer cap refused), its own dollar cap ($2), the month's ($30) |
 | `credits_usd` | the plan's monthly credits ($30): a step is priced at 0 while what is left of them this month covers its worst case, at the list price after ([placement](placement.md#placement)) |
 | `python` | the interpreter of Modal's own client |
@@ -181,6 +181,27 @@ holds it, found from the book's own absolute path (never the command's directory
 by a command running in another repository's worktree commits nowhere else; T344), that file alone, and pushed where
 that commit is the branch's only one ahead of its upstream; a book in no checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
 ceiling, the box by its path).
+
+<a id="budget"></a>**The budget counts actual dollars** (Blake, 2026-12-02: "The budget should be actual dollars"). The book's
+ceiling, its spent, the month's spend, a start's worst case and `bazel --gpu status` are all in dollars the provider
+actually charges, never minutes booked at a cap price (which ran about three times the bill). Where each figure comes from:
+- **a session when it ends** is its running minutes at the provider's real price of a running hour -- Nebius's spot price
+  of the platform (`billing v1alpha1 spot-price list`) under the policy's cap, plus the boot disk's hour for every minute
+  the box existed; Modal's own rates (`Workspace.billing.rates`) -- as `price` reads it at that moment, and the session
+  records `price_dph`, `price_source` and `priced: "price"`, with `capped`, the same minutes at the cap prices, beside it. A
+  price that cannot be read counts the cap, never less, and the session has no `priced` (said by `status`).
+- **a session once a bill covers it** counts the bill: `bazel --gpu reconcile` (at most a day apart) reads the provider's
+  bill (Nebius's FOCUS billing export; Modal's hourly cost report), gives each of its parts to the session it names (by VM)
+  or the one session its interval overlaps, and sets that session's `dollars` to its billed dollars, `priced: "billed"`,
+  `capped` keeping the figure it was booked at; a session no part names, or that several share, stays as it was. The
+  `billed` record keeps the bill's total as of its date and its months (`by_month`).
+- **spent** is the bill's total as of its date plus every session since; **the month** is the bill's own month (by its
+  parts) plus the month's sessions since, else the month's sessions; **the ceiling** refuses a start whose worst case --
+  the start's cap minutes (a start on demand's: its cold start, the step and the hold) at the real price -- passes the spend.
+- **the session still running** counts its minutes so far at the real price (`bazel --gpu status`, the idle hold's bound),
+  though it is booked only when it ends.
+The price a start's worst case counts is read at the start; a spot price that rises under the policy's cap during a long
+session is caught by the bill, which replaces the session's figure at the next reconcile.
 
 **The idle hold** (Blake, 2026-11-29: a box holds idle about its measured cold start, and as that start comes down the
 hold comes down too). A start is COLD exactly when the provider's `start` or `resume` runs (a live worker reused, a

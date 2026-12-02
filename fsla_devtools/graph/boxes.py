@@ -20,7 +20,8 @@ THE INTERFACE (`Provider`):
   the provider says so (`Provider.stops`); `resume` boots it again;
 - `destroy(box) -> bool`: the box and its disk gone, by the two reads;
 - `save_image(box, family) -> str`: its boot disk as an image of the family (the box stopped first);
-- `cost(running_minutes, minutes) -> dollars` at the provider's cap prices, the book's unit;
+- `cost(running_minutes, minutes) -> dollars`, ACTUAL DOLLARS (Blake, 2026-12-02): at the provider's real price as
+  `price` last read it, else at its cap prices; `capped(running_minutes, minutes)` the same minutes at the cap prices;
 - `price() -> Price`: its list price of a running hour of its box as configured, from the provider's source of truth
   where it has one, else its own estimate (`Price.source` says which); the machine config's `price_dph` replaces it
   (`price`, cached a day: fsla_devtools.graph.placement);
@@ -446,10 +447,14 @@ def provider(kind: str, settings: dict) -> Provider:
 
 
 class Book:
-    """THE SPEND BOOK, a provider's (`book`): `{"ceiling", "billed": {"dollars", "as_of"}?, "sessions": [...]}`,
-    every session booked at the provider's cap prices. Spent is the provider's billed total as of its reconciliation
-    plus every session since, or every session where none is reconciled; a start whose worst case passes the ceiling is
-    refused before anything is rented."""
+    """THE SPEND BOOK, a provider's (`book`): `{"ceiling", "billed": {"dollars", "as_of", "by_month"}?, "sessions":
+    [...]}`, COUNTING ACTUAL DOLLARS (Blake, 2026-12-02: the budget is actual dollars, never booked at cap prices). A
+    session's `dollars` are its minutes at the provider's real price when it was booked (`priced`: "price", with
+    `price_dph` and `price_source`) or, once a bill covers it, its billed dollars (`priced`: "billed"); `capped` is the
+    figure at the cap prices it was once booked at, kept beside it, and a session with no `priced` is still at them.
+    Spent is the provider's billed total as of its reconciliation plus every session since, or every session where
+    none is reconciled; a start whose worst case, at the real price, passes the ceiling is refused before anything is
+    rented."""
 
     def __init__(self, path: str | Path):
         #: absolute, so no later git call or write follows the process's directory (a relative `book` once committed
@@ -468,36 +473,46 @@ class Book:
         billed = book.get("billed")
         if not billed:
             return round(sum(s["dollars"] for s in book["sessions"]), 4)
-        return round(billed["dollars"] + sum(s["dollars"] for s in book["sessions"] if s["date"] > billed["as_of"]), 4)
+        return round(billed["dollars"] + sum(s["dollars"] for s in book["sessions"] if _after_bill(s, billed)), 4)
 
     def left(self) -> float:
         return round(self.read()["ceiling"] - self.spent(), 4)
 
     def booked(self) -> float:
-        """Every session booked, at its cap prices, reconciled or not."""
+        """Every session's dollars, actual where it is priced, reconciled or not."""
         return round(sum(s["dollars"] for s in self.read()["sessions"]), 4)
 
+    def at_cap(self) -> list[dict]:
+        """The sessions still counted at their cap prices (no `priced`) that spent counts: those since the bill's date,
+        or every one where there is no bill."""
+        book = self.read()
+        since = (book.get("billed") or {}).get("as_of", "")
+        return [s for s in book["sessions"] if s["date"] > since and not s.get("priced")]
+
     def summary(self) -> str:
-        """The book as one line, each figure read from it: what is booked, what is spent against the ceiling (the billed
-        total as of its reconciliation plus the sessions booked since), and the ceiling -- the two differ where a bill
-        came in below the cap prices the sessions were booked at."""
+        """The book as one line, each figure read from it, in ACTUAL DOLLARS: what its sessions add to, what is spent
+        against the ceiling (the billed total as of its reconciliation plus the sessions since), and the ceiling; the
+        sessions still at their cap prices (no real price yet) are said."""
         book, spent = self.read(), self.spent()
         billed = book.get("billed")
-        how = (f"billed ${billed['dollars']:.2f} as of {billed['as_of']} + ${spent - billed['dollars']:.2f} booked since"
-               if billed else "nothing billed yet: every session at its cap prices")
-        return (f"the book {self.path.name}: ${self.booked():.2f} booked; ${spent:.2f} spent of its "
-                f"${book['ceiling']:.2f} ceiling ({how})")
+        how = (f"billed ${billed['dollars']:.2f} as of {billed['as_of']} + ${spent - billed['dollars']:.2f} of sessions since"
+               if billed else "nothing billed yet: every session at its own price")
+        capped = self.at_cap()
+        left = f"; {len(capped)} sessions still at cap prices (${sum(s['dollars'] for s in capped):.2f})" if capped else ""
+        return (f"the book {self.path.name}: ${self.booked():.2f} in its sessions; ${spent:.2f} spent of its "
+                f"${book['ceiling']:.2f} ceiling ({how}{left}), all actual dollars")
 
     def month(self, now: dt.datetime | None = None) -> float:
-        """The calendar month's (UTC, of `now`) spend: its booked sessions, or, where the book is reconciled within the
-        month, the billed total as of then plus the month's sessions since (a billed total that spans months only
-        overstates the month, never understates it)."""
+        """The calendar month's (UTC, of `now`) spend in actual dollars: its sessions, or, where the book is reconciled
+        within the month, the billed total of the month as of then (`by_month`, from the bill's parts; the whole billed
+        total where it gives none, which only overstates the month) plus the month's sessions since."""
         stamp = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m")
         book = self.read()
         sessions = [s for s in book["sessions"] if s["date"].startswith(stamp)]
         billed = book.get("billed")
         if billed and billed["as_of"].startswith(stamp):
-            return round(billed["dollars"] + sum(s["dollars"] for s in sessions if s["date"] > billed["as_of"]), 4)
+            month = (billed.get("by_month") or {}).get(stamp, billed["dollars"])
+            return round(month + sum(s["dollars"] for s in sessions if _after_bill(s, billed)), 4)
         return round(sum(s["dollars"] for s in sessions), 4)
 
     def refuse(self, worst: float, run: float | None = None, month: float | None = None) -> None:
@@ -559,14 +574,21 @@ class Book:
 
     def reconcile(self, billed: Billed) -> dict:
         """THE RECONCILIATION: the provider's billed total as of its date replaces the booked sessions up to then
-        (`spent`, `month`), with what the book had booked to then beside it; returns the record."""
+        (`spent`, `month`), with what the book had counted to then beside it; each session the bill's parts name is
+        repriced at its billed dollars (`reprice`); returns the record (`repriced`: how many)."""
         with self._locked():
             book = self.read()
-            booked = round(sum(s["dollars"] for s in book["sessions"] if s["date"] <= billed.as_of), 4)
+            #: a session that began before the bill's date is in it (its part), though it ended, and was booked, after
+            before = [s for s in book["sessions"] if s["date"] <= billed.as_of
+                      or _when(s["date"]) - s.get("minutes", 0) * 60 < _when(billed.as_of)]
+            booked = round(sum(s["dollars"] for s in before), 4)
+            attributed = attribute(billed.items, before)
             record = {"dollars": round(float(billed.dollars), 4), "as_of": billed.as_of, "source": billed.source,
                       "booked_to_then": booked,
-                      "checked": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
-                      **attribute(billed.items, [s for s in book["sessions"] if s["date"] <= billed.as_of])}
+                      "checked": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), **attributed,
+                      **({"by_month": by_month(billed.items)} if billed.items else {})}
+            record["repriced"] = reprice(before, attributed.get("by_session", []))
+            record["sessions_in_bill"] = len(before)
             book["billed"] = record
             self._write(book)
         return record
@@ -646,8 +668,10 @@ def attribute(items: tuple | list, sessions: list[dict]) -> dict:
     billed: dict[int, float] = {}
     unattributed = 0.0
     for item in items:
-        named = [i for i, (s, _, _) in enumerate(spans) if item.get("resource") and s.get("vm")
-                 and s["vm"] in item["resource"]]
+        resource = item.get("resource") or ""
+        #: a VM's part names its id; its boot disk's names the box (the disk is `<name>-boot`)
+        named = [i for i, (s, _, _) in enumerate(spans) if resource and (
+            (s.get("vm") and s["vm"] in resource) or (s.get("name") and s["name"] in resource))]
         start, end = _when(item["start"]), _when(item["end"])
         overlap = named or [i for i, (_, a, b) in enumerate(spans) if a < end and start < b]
         if len(overlap) == 1:
@@ -657,6 +681,33 @@ def attribute(items: tuple | list, sessions: list[dict]) -> dict:
     return {"by_session": [{"vm": s.get("vm"), "date": s["date"], "booked": s["dollars"],
                             "billed": round(billed.get(i, 0.0), 4)} for i, (s, _, _) in enumerate(spans)],
             "unattributed": round(unattributed, 4)}
+
+
+def _after_bill(session: dict, billed: dict) -> bool:
+    """Whether a session is counted on top of the bill: booked after its date, and not one the bill's parts priced."""
+    return session["date"] > billed["as_of"] and session.get("priced") != "billed"
+
+
+def by_month(items: tuple | list) -> dict[str, float]:
+    """A bill's parts summed by the calendar month (UTC) each begins in."""
+    months: dict[str, float] = {}
+    for item in items:
+        month = dt.datetime.fromtimestamp(_when(item["start"]), dt.timezone.utc).strftime("%Y-%m")
+        months[month] = round(months.get(month, 0.0) + float(item["dollars"]), 4)
+    return months
+
+
+def reprice(sessions: list[dict], attributed: list[dict]) -> int:
+    """Each session (in place) the bill's parts were attributed to, `attributed` its entry in `attribute`'s order, counts
+    its billed dollars: `capped` keeps the figure it was booked at, `priced` is "billed". A session with no billed
+    part (the bill not yet covering it, or a part shared by several) is left as it is. Returns how many."""
+    done = 0
+    for session, part in zip(sessions, attributed, strict=False):
+        if part["billed"] > 0 and session["vm"] == part["vm"] and session["date"] == part["date"]:
+            session.setdefault("capped", session["dollars"])
+            session["dollars"], session["priced"] = part["billed"], "billed"
+            done += 1
+    return done
 
 
 def labelled(sample: dict, before: list[dict]) -> dict:
@@ -697,6 +748,6 @@ def arm_watchdog(script: str, seconds: int, log: Path) -> int:
 __all__ = ["BOOK_SETTINGS", "COLD_STARTS", "DEADLINE", "DEADLINE_BIN", "END_FILE", "END_MARGIN_SECS", "HOLD_FILE",
            "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD", "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS",
            "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book", "Box", "Price", "Provider",
-           "Setting", "Status", "arm_watchdog", "attribute", "book", "box_end", "deadline_script", "end_line",
-           "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "provider", "schemas",
-           "step_run", "withheld", "box_name"]
+           "Setting", "Status", "arm_watchdog", "attribute", "book", "box_end", "by_month", "deadline_script",
+           "end_line", "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "provider", "reprice",
+           "schemas", "step_run", "withheld", "box_name"]
