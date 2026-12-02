@@ -27,6 +27,10 @@ def short_dir(case: unittest.TestCase) -> Path:
     return where
 
 
+#: the longest a stopped agent is given to exit: a hang guard, never a speed the test asserts
+HANG_SECS = 300
+
+
 class Agent:
     def __init__(self, case: unittest.TestCase, where: Path, *, slots: int = 2, levels: dict | None = None,
                  card: str | None = CARD, clock: str | None = None, idle: int = 0, uuids: tuple[str, ...] = ()):
@@ -55,13 +59,21 @@ class Agent:
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
     def stop(self) -> None:
+        """SIGTERM ends the agent (its handler exits); the wait is no assertion of speed (T371: 10 s failed a gate at load
+        average 38-144), only a guard against a hung agent, which is killed and then fails the test."""
         if self.proc.poll() is None:
             self.proc.terminate()
-            self.proc.wait(timeout=10)
+            try:
+                self.proc.wait(timeout=HANG_SECS)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+                log = (self.dir.parent / "agent.log").read_text()
+                raise RuntimeError(f"the agent ignored SIGTERM for {HANG_SECS} s: {log}") from None
 
     def kill(self) -> None:
         self.proc.kill()
-        self.proc.wait(timeout=10)
+        self.proc.wait()
 
 
 def env_for(config_dir: Path) -> dict:

@@ -1124,6 +1124,11 @@ class Drain(_Placement):
         held.join(5)
         self.assertEqual(answers[0]["scheduler"], "NEBIUS_1")
 
+    def test_the_router_s_deadline_for_the_placer_outlasts_a_drain_s_hold(self):
+        """T371: a `place` held while the router drains is answered when the drain ends, at most its bound and slack
+        on; the fork's client gave up at its default 10 s (four runs of gate rejections, each inside a drain)."""
+        self.assertGreater(placement.PLACE_ANSWER_SECS, placement.DRAIN_SECS + placement.DRAIN_SLACK_SECS)
+
     def test_the_restart_waits_for_the_step_in_flight_and_logs_it(self):
         folder = self.serve()
         self.warm("nebius")

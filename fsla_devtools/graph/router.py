@@ -1007,6 +1007,7 @@ def nativelink_config(router: dict) -> dict:
             "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
             "child_timeout_s": CHILD_TIMEOUT_SECS, "reach": reach,
             **({"placer": {"socket": str(placer_socket()), "max_retries": placement.MAX_RETRIES,
+                           "timeout_s": placement.PLACE_ANSWER_SECS,
                            "headers": list(placement.HEADERS)}} if placed else {})}}]
         if bb:
             out["schedulers"].append({"name": BUILDBUDDY_SCHEDULER, "grpc": {
