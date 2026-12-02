@@ -2,7 +2,7 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "be3217dbed03757d", "target": "docs/guides/bootstrap.md#the-bootstrap"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "c0e75bb6a6cf1287", "target": "docs/guides/build-limit.md#the-builds-limit"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "19c8fedc195c0d8a", "target": "docs/specs/graph/build-graph.md#bazel-run"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e34d8057076f2888", "target": "docs/specs/graph/remote.md#remote"}
+{"pinned_at": "73a4e190506d", "reviewed": true, "sha256": "8414fcb2b920f45a", "target": "docs/specs/graph/remote.md#remote"}
 {"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "44e1a5ebef5a1fd7", "target": "docs/specs/machine/disk.md#the-machines-disk"}
 {"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "5839130b5dbb2767", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}

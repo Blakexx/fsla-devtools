@@ -14,7 +14,12 @@ A worktree's output base holds what the checkout runs, not the graph's intermedi
 downloads the outputs of the targets it was asked for and what a local action or test reads; every other output stays
 in the cache) and `--experimental_remote_cache_eviction_retries=5` (an output the cache evicted mid-build is rebuilt and
 the build retried). Both are Bazel 9's defaults, written so a user rc read before the machine's cannot widen them; with
-no remote cache they change nothing. The rc also writes `build --nobuild_runfile_links`: `bazel build` writes each
+no remote cache they change nothing. The rc also writes `--remote_retries=25` and `--remote_retry_max_delay=10s` (T313: Bazel's default, 5
+retries capped at 5 s, gives up after about 10 s, while a router restart -- a devtools landing moves `router.devtools`,
+and the next front door restarts NativeLink under every other build -- closes the endpoint for 13 to 107 s, and every
+in-flight call failed `Exit 34: UNAVAILABLE: io exception`): one call retries for about 3 minutes and an action the
+restart killed runs again. It covers a transient loss of the router's endpoint; a router down longer, and an action that
+fails by its exit code, still fail, and a refusal the router gives at dispatch takes as long to surface. The rc also writes `build --nobuild_runfile_links`: `bazel build` writes each
 target's runfiles manifest and no tree of links; `bazel run` and `bazel test` create the tree for what they run. Never run
 a built program by its `bazel-bin` path (its runfiles tree is not there). `host.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
 remote cache and does not upload its results (remote execution is unaffected), for a cache whose monthly transfer is
