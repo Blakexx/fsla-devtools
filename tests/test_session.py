@@ -233,6 +233,24 @@ class Session(SessionCase):
                                   p for p in (str(ROOT), os.environ.get("PYTHONPATH")) if p)})
 
 
+class NoCard(unittest.TestCase):
+    def test_an_action_told_it_sees_no_card_names_no_device_and_asks_nvidia_smi_nothing(self):
+        """T268's CPU action on the desk's one worker (`CUDA_VISIBLE_DEVICES` empty, a sandbox with no device mounted):
+        nvidia-smi exits 255 there, so the session must not ask it."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            smi = Path(tmp) / "nvidia-smi"
+            smi.write_text("#!/bin/sh\nexit 255\n")
+            smi.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": tmp, "CUDA_VISIBLE_DEVICES": ""}):
+                self.assertEqual(session.devices(), [])
+            with mock.patch.dict(os.environ, {"PATH": tmp}), mock.patch.dict(os.environ, clear=False):
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                with self.assertRaises(session.Refused):
+                    session.devices()
+
+
 class OlderWorker(unittest.TestCase):
     def test_a_worker_of_an_older_pin_that_knows_no_ping_is_started_all_the_same(self):
         """A bundle runs the entry worker of its own fsla-devtools pin: one from before the ping answers it with an
