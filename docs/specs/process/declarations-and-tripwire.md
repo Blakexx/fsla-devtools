@@ -19,7 +19,7 @@ true; a code repository whose agent configuration is public declares `"agent_fil
 
 **The tripwire** refuses a private-shaped string: a home directory, the private scratch repository's name, an email
 address other than the declared `emails` (`noreply` and `example` addresses never count), an IPv4 address (loopback and
-the documentation ranges excepted), a cloud project or bucket identifier, a provider account or instance id, a ledger
+the documentation ranges excepted, and a warpline loop's name, a quoted `loop ` and its dotted nesting path, which is no address), a cloud project or bucket identifier, a provider account or instance id, a ledger
 event id, or a credential (GitHub, Hugging Face, Anthropic and AWS token shapes, a private key block); a credential can
 never be allowed. Every pattern is spelled so that the tool's own text does not match it. `SCRATCHPAD.md` is always
 refused. The checks run over the lines a change adds, so a violation is refused before it is history:
