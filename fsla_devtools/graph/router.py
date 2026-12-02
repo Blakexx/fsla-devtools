@@ -1728,6 +1728,12 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
     tmp = folder / f".state.{os.getpid()}"
     tmp.write_text(json.dumps(state))
     os.replace(tmp, folder / "state.json")
+    #: THE POLL of the providers' listings against the router's box log (fsla_devtools.graph.boxpoll): a box that ended
+    #: on its own is recorded ended, a box the log never knew is recorded and flagged
+    if routing and providers(routing):
+        from fsla_devtools.graph import boxpoll
+
+        boxpoll.BoxPoll().start()
     #: polled, never a blocking wait: SIGTERM's handler waits on NativeLink itself, which a wait it interrupted would
     #: hold the lock of
     while proc.poll() is None:

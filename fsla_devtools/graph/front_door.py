@@ -89,6 +89,9 @@ from fsla_devtools.graph import build_limit, bundle, devices, placement, platfor
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
 BUILDS = ("build",)
 TESTS = ("test",)
+#: the commands that run actions without being a build or a test (their steps carry the command's id too, so a box
+#: started for one is named for it, not `hand`)
+RUNS = ("run",)
 #: the module this checkout is, overriding a workspace's pin of it
 MODULE = "fsla_devtools"
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -433,7 +436,9 @@ def main(argv: list[str], workspace: Path) -> int:
     #: THE COMMAND'S ID and process, with which the router's log names a box it starts for this command's step and the
     #: actions it places for it (`Announcer`, `boxlog`)
     announce = uuid.uuid4().hex[:12] if command in BUILDS or command in TESTS else None
-    rest = [*urgency, *hold, *(placement.command_flags(announce, os.getpid()) if announce else []), *rest]
+    #: a `run`'s actions carry its id as well, though its output announces nothing (the program's is its own)
+    named = announce or (uuid.uuid4().hex[:12] if command in RUNS else None)
+    rest = [*urgency, *hold, *(placement.command_flags(named, os.getpid()) if named else []), *rest]
     if command == "coverage":
         raise SystemExit("bazel coverage is refused: its instrumented build differs from the graph's, and the graph has "
                          "no coverage target")

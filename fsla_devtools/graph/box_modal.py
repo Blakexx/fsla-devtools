@@ -537,6 +537,12 @@ class Modal:
             return Status("RUNNING", address, listed)
         return Status("GONE", None, not listed)
 
+    def listing(self) -> list[dict] | None:
+        """The sandboxes Modal lists for the app, each `{"id"}` (the router's poll), or None where it did not answer."""
+        code, reply, _ = self.call("listing", {"app": self.s["app"]}, timeout=120)
+        return [{"id": b["id"], "name": "", "state": "RUNNING"} for b in reply["boxes"]] \
+            if code == 0 and "boxes" in reply else None
+
     def stop(self, box: Box) -> Status:
         raise SystemExit("a Modal sandbox is not stopped: it is billed by the second and ends (bazel --gpu destroy)")
 

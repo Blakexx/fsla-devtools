@@ -17,7 +17,10 @@ a record read whole and folded. A line is a JSON object with `t` (epoch seconds)
   `start` (`command`, `pid`, `minutes`; `resumed` for a stopped box resumed), `ready` (its worker registered), `idle`
   (`since`, `hold`: no action in flight since then, stopped at the hold) and `busy`, `stop` (its disk kept: `dollars`
   to date), and `end` (its session booked: `minutes`, `running_minutes`, `dollars`, `gone` once the provider's two
-  reads agree it is).
+  reads agree it is; `by` `poll` where the router's poll (`fsla_devtools.graph.boxpoll`) found the provider no longer
+  listing a box the log had up, and `estimated` where its dollars are the provider's rate over its minutes, not a
+  billed figure). A `start` the poll writes for a box the provider lists and the log never knew carries `found`: the
+  box was not started by the router's commands, and `bazel --gpu boxes` flags it.
 
 `current(records, now)` folds the box events to the boxes not ended, with their state and idle time;
 `bazel --gpu boxes` prints them, and the machine's box watch reads that.
@@ -32,8 +35,10 @@ import time
 from pathlib import Path
 
 NAME = "placements.jsonl"
-#: a box idle this long past its hold is one whose minder is gone (the minder polls every few seconds)
-SLACK_SECS = 120
+#: a box idle this long past its hold is one whose minder is gone: the box's own guard ends it at its hold plus its margin
+#: (120 s) at its next poll (30 s), and the minder reads it every 15 s, so a box past that is one nothing ended (T241: the
+#: 120 s this was named a box "past its hold" in the very window its guard was still counting)
+SLACK_SECS = 195
 
 
 def path() -> Path:
@@ -131,6 +136,7 @@ def current(records: list[dict], now: float | None = None) -> list[dict]:
                      minutes=r.get("minutes"), state="starting", idle_since=None)
             if not r.get("resumed"):
                 b["started"] = r["t"]
+            b["found"] = bool(r.get("found"))
         elif key in boxes:
             b = boxes[key]
             if what == "ready":
@@ -163,7 +169,8 @@ def report(as_json: bool = False, now: float | None = None) -> int:
     for b in found:
         idle = f", idle {b['idle_secs']:.0f} s of its hold {b['hold']} s" + (" -- PAST ITS HOLD" if b["past_hold"] else "") \
             if "idle_secs" in b else ""
-        print(f"gpu: {b['provider']} box {b['box']} ({b['name']}): {b['state']}{idle}; started "
+        print(f"gpu: {b['provider']} box {b['box']} ({b['name']}): {b['state']}{idle}"
+              + ("; FOUND BY THE POLL, started by no command of the router's" if b.get("found") else "") + "; started "
               f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime(b['started']))} by command {b.get('command')} (pid "
               f"{b.get('pid')})" + (f"; ${b['dollars']:.2f} so far" if b.get("dollars") is not None else ""))
     return 0

@@ -118,6 +118,14 @@ def status(a: dict) -> dict:
     return out
 
 
+def listing(a: dict) -> dict:
+    """The app's sandboxes Modal lists (the router's poll, fsla_devtools.graph.boxpoll)."""
+    import modal
+
+    app = modal.App.lookup(a["app"], create_if_missing=False)
+    return {"boxes": [{"id": s.object_id} for s in modal.Sandbox.list(app_id=app.app_id)]}
+
+
 def terminate(a: dict) -> dict:
     import modal
 
@@ -200,7 +208,7 @@ def summary(a: dict) -> dict:
 def main(argv: list[str]) -> int:
     verb, arg = argv[0], json.loads(argv[1])
     out = {"create": create, "status": status, "terminate": terminate, "rates": rates, "billing": billing,
-           "summary": summary, "warmed": warmed, "warm": warm}[verb](arg)
+           "summary": summary, "listing": listing, "warmed": warmed, "warm": warm}[verb](arg)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 

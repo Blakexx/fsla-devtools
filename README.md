@@ -1746,8 +1746,9 @@ by hand's is the cap's minutes at the cap price; a start on demand's (`--for-sec
 the step and the idle hold after it (`gpu.worst_minutes`), never past the cap. NO TASK OR AGENT OWNS A BOX (Blake,
 2026-12-01: the router knows Bazel, not our tasks; boxes are the router's resource, shared as it decides): a box is named
 for its provider, its start time and the id of the command that started it (`fsla-box-<provider>-<time>-<command>`;
-`hand` for a start by hand, `--command ID --pid N` as the placer passes them), and the router's log is its record. The
-front door sends each build and test command's id and process to the router (`x-fsla-command`, `x-fsla-pid`
+`hand` for a start by hand, `--command ID --pid N` as the placer passes them; `router` where the step carried no
+command id), and the router's log is its record. The
+front door sends each build, test and run command's id and process to the router (`x-fsla-command`, `x-fsla-pid`
 headers); it prints on the command's own output each box started on demand for its steps (provider, the step, what sent
 it there: `gpu_counters`, `gpu_clock_lock`, ... else a GPU, and the box's name), reading the placer's `start` records by
 the command's id. THE BOX LOG is `placements.jsonl` in the router's state directory (graph/boxlog.py), the
@@ -1757,7 +1758,16 @@ action placed (`place`: step digest, `program` its mnemonic, `needs`, the `box` 
 `command` and `pid` that asked, the time, the idle hold it asked; `done` ends it) and each box's lifecycle (`box` lines:
 `start`, `ready`, `idle` since and its hold, `busy`, `hold`, `stop`, `end` with the session's minutes and dollars).
 `bazel --gpu boxes [--json]` prints the boxes the log says are up now, each with its state (`starting`, `busy`, `idle`,
-`stopped`) and idle time, and flags one idle past its hold (its minder gone); the machine's box watch reads it.
+`stopped`) and idle time, and flags one idle past its hold (its minder gone: its hold, the guard's 120 s margin, the guard's
+30 s poll and the minder's 15 s, `boxlog.SLACK_SECS`); the machine's box watch reads it.
+THE ROUTER POLLS ITS PROVIDERS (Blake, 2026-12-01; `graph/boxpoll.py`): its supervisor reads each provider's listing every
+60 s (one API call, no money; the minute a box can run unlogged is under the 195 s at which a box is called abandoned) and
+reconciles the log with it: a box the log has up that the listing lacks and the provider's own status read confirms gone
+is recorded `end` (`by` `poll`; where this machine's state names it, `gpu.settle_gone` books its session, else its dollars
+are the provider's rate over its minutes, `estimated`: the providers bill by the hour for the whole app or project, never
+by the box); a box the provider lists that the log never knew, seen in two polls running and named by no state of this
+machine, is recorded as a `start` with `found` and flagged by `bazel --gpu boxes`. A listing that did not answer is skipped,
+never read as empty.
 A COMMAND'S OWN IDLE HOLD: `--gpu_idle_hold=<minutes>` on a build or test command (0: none) is how long a box its steps ran
 on stays after its last step, carried as the `x-fsla-idle-hold` header (no part of any action's key) and logged on the
 `place` line. The box keeps the longest hold any command asked within the last hour (the log's `HoldWatch`), else the default
