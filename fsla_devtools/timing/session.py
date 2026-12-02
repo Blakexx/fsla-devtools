@@ -33,6 +33,10 @@ environment, the cells, rounds, reps, warm-up and processes per bundle, the cloc
 -- and the provenance is each bundle's stamped commit. A refusal, a clock off the lock, two stopwatches, a worker lost
 or nothing set up exits non-zero and writes no sample.
 
+A ROUND ACTION (`device_session` of several rounds, bazel/private/build/session.bzl; `rounds.py`): the program on a manifest
+of one round whose `first_round` is its index in the session, every sample's `round` that index and the process shares
+counted from it. The rounds' directories are assembled into the session's sample by `fsla_devtools.timing.rounds`.
+
 PROCESSES PER BUNDLE (`device_session(processes_per_bundle = N)`, default 1; Blake, 2026-11-30): a member's timed calls
 are SPREAD over the N processes of its bundle -- round r's rep k goes to process (r x reps + k) mod N, so each process
 takes its share of every member's calls -- and POOLED: each member's record holds `pooled`, its median over every timed
@@ -107,12 +111,15 @@ SPLIT = ("start", "cell", "warmup", "timed", "reset", "other")
 
 
 def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, seed: int, env: dict | None = None,
-               portable: Callable[[str], str] = str, split: dict | None = None) -> tuple[list[dict], list[str]]:
+               portable: Callable[[str], str] = str, split: dict | None = None,
+               first_round: int = 0) -> tuple[list[dict], list[str]]:
     """Set every member up in each of its processes behind the barrier, warm each process of it, and time `rounds` x
     `reps`, each rep in a fresh order drawn from `seed`, a member's call in rep k of round r on its process
-    (r x reps + k) mod N; returns the samples in the order taken and the stopwatches the live members time with, and
-    adds the set-up's, warm-up's, timed calls' and resets' seconds to `split`. A member that cannot set up in a process
-    or fails a call is recorded and dropped; two stopwatches, or a worker that dies, raise."""
+    (r x reps + k) mod N, r counting from `first_round` (a round action of a session of several: its index, so the
+    processes' shares balance across the session's rounds as they do in one action); returns the samples in the order
+    taken and the stopwatches the live members time with, and adds the set-up's, warm-up's, timed calls' and
+    resets' seconds to `split`. A member that cannot set up in a process or fails a call is recorded and dropped; two
+    stopwatches, or a worker that dies, raise."""
     env = env if env is not None else {}
     split = split if split is not None else {}
     for share in ("cell", "warmup", "timed", "reset"):
@@ -181,7 +188,7 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
                     if member in live:
                         call(member, process, "warmup", "warmup")
         rng, samples = random.Random(seed), []
-        for rnd in range(rounds):
+        for rnd in range(first_round, first_round + rounds):
             for rep in range(reps):
                 for position, member in enumerate(rng.sample(live, len(live))):
                     process = (rnd * reps + rep) % len(member.workers)
@@ -299,6 +306,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     p = manifest
     if p.get("mode") == "memory":
         return memory(p, runfiles, run=run, scratch=scratch, read_devices=read_devices)
+    first_round = p.get("first_round", 0)
     processes = p.get("processes_per_bundle", 1)
     check_shape(p["rounds"], p["reps"], p["warmup"], p["session"], processes)
     entries = [_read(runfiles, path) for path in p["entries"]]
@@ -329,7 +337,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
         if not clock.within(before, cfg):
             raise Refused(f"CLOCK: the device reads {before} GHz before the session, off the lock at {cfg['ghz']} GHz")
         samples, instruments = interleave(members, rounds=p["rounds"], reps=p["reps"], warmup=p["warmup"], seed=seed,
-                                          portable=portable, split=split)
+                                          portable=portable, split=split, first_round=first_round)
         after = read_clock()
     finally:
         split["start"] = pool.start_s()
@@ -339,6 +347,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     records = [m.record for m in members]
     session = {"session": p["session"], "run": run, "claim": p["claim"], "instrument": instruments[0] if instruments else None,
                "rounds": p["rounds"], "reps": p["reps"], "warmup": p["warmup"], "processes_per_bundle": processes,
+               "first_round": first_round,
                "seed": seed, "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None,
                                        "mhz": cfg["mhz"] if cfg else None, "before": before, "after": after},
                "split": {f"{share}_s": split.get(share, 0.0) for share in (*SPLIT, "wall")},
