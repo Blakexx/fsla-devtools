@@ -920,6 +920,35 @@ class Lifecycle(_Box):
         self.registered.return_value = True
         self._arm_minder.return_value = 4343
 
+    def test_a_box_starts_for_a_workspace_whose_devtools_is_not_the_router_s_owner(self):
+        """T337 (nebius-session-7, 2026-12-02): every box the placer started refused, "the router's owner (...7ac74d4a)
+        is not the code it runs (...a3267c4e)": the start ran the front door's router start under the router, with the
+        hand-off's mark the supervisor had inherited. A start on demand is the router's own -- the placer's child, the
+        router's code -- whatever commit the workspace pins or the owner is: it starts no router, and its environment
+        carries no mark."""
+        from fsla_devtools.graph import front_door, placement
+
+        doc = json.loads((self.root / "host.json").read_text())
+        #: the machine config names an owner that is neither this code nor the workspace's (the pin moved on)
+        doc["router"]["devtools"] = "7ac74d4aba1a0918f502687bfc2f86c21fc3d237"
+        (self.root / "host.json").write_text(json.dumps(doc))
+        config.reload()
+        stale = {router.OWNER_RUN: "a3267c4ef822772fb00c0cc4344794794192ed5a"}
+        #: the placer's spawn of the start: the router's code, no mark, whatever the router's own environment held
+        with mock.patch.dict(os.environ, stale), mock.patch.object(placement.subprocess, "Popen") as popen:
+            placer = placement.Placer.__new__(placement.Placer)
+            placer._spawn("nebius", placement._start_command("nebius", 600, None, "4193c781f633"), self.root / "s.log")
+        env = popen.call_args.kwargs["env"]
+        self.assertNotIn(router.OWNER_RUN, env)
+        self.assertEqual(env["PYTHONPATH"], str(front_door.CHECKOUT))
+        self.assertEqual(popen.call_args.args[0][1:4], ["-m", "fsla_devtools.graph.gpu", "--provider"])
+        #: the start itself, under the mark and the moved owner: the box starts, and no router start runs in it
+        with mock.patch.dict(os.environ, stale):
+            self.assertEqual(gpu.start(30, "nebius", 600, "4193c781f633"), 0)
+        self.ensure.assert_not_called()
+        self.assertEqual([c[0] for c in self.fake.calls], ["start"])
+        self.assertTrue(gpu.up(gpu.read_state("nebius")))
+
     def test_a_box_is_its_router_s_and_one_an_older_devtools_recorded_refuses_a_start(self):
         """A BOX IS ITS ROUTER'S (T52): its state in the router's state directory, so a router of another build cache
         (a session's private one, whose `gpu/` may link to the machine's) never sees it; a state where an older devtools

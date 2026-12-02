@@ -3,7 +3,7 @@
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
 {"pinned_at": "ba269ee35d55", "reviewed": true, "sha256": "6f16e16c1ba5337e", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "9dc8a42a080a8ad9", "target": "docs/specs/router/router.md#the-reach-table"}
-{"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "fe8dd976540eb7e2", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "81bc496acdda", "reviewed": true, "sha256": "37eac4df70ecf853", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "3544977ef2b11b53", "target": "docs/specs/router/worker.md#the-one-worker"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_modal.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/box_nebius.py"}

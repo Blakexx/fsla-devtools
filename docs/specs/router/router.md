@@ -55,16 +55,34 @@ under `host.tools_dir` by
 | `copy_mb_s` | a tier's name to the megabytes a second a copy into or out of it moves, placement's data-movement rate (`cache_reach.copy_rate`; by default a local disk 500, BuildBuddy 10, a placeholder for the home link: set the machine's) |
 | `devtools` | the fsla-devtools commit (40 hex digits) whose code runs the router: [the router's owner](#the-routers-owner) |
 
-**<a id="the-routers-owner"></a>The router's owner** (T52, 2026-11-29: one router config for every repository). The
-router is one process a machine, shared by every workspace's front door, and its config, supervisor, placer and desk
-scripts are fsla-devtools code; each workspace's front door runs the commit that workspace pins, so two front doors of
-different pins would generate two configs and restart the router under each other's builds. Where `host.router.devtools`
-names a commit, every front door -- whatever its workspace pins, a devtools worktree's own included -- starts the router
-from that commit's checkout under the build cache (`router.owner_checkout`: the stub's `checkout`, fetched once from
-`router.REMOTE`, read-only) by `bazel --router start` there, and the in-process start runs only where its own code is the
-owner's: NativeLink's config is the machine config's alone. Moving the router to newer code is a machine config edit
-(an owner that predates the key refuses the config). Each front door still writes its own rc (the endpoint, the uploads,
-the fallback), from the same machine config. Unset, each front door runs its own (a test's or a scratch dev config).
+**<a id="the-routers-owner"></a>The router's owner** (T52, 2026-11-29: one router config for every repository; T337, Blake,
+2026-12-02: "THEY SHOULD BE COMPLETELY INDEPENDENT" -- the router and the repositories' devtools). The router is one
+process a machine, shared by every workspace's front door, and its config, supervisor, placer, box starts, minder and
+desk scripts are fsla-devtools code. Where `host.router.devtools` names a commit, THE ROUTER RUNS ITS OWNER'S CODE
+ALONE, and a front door at any commit -- whatever its workspace pins, older or newer than the owner, a devtools
+worktree's own included -- does two things and no more:
+
+- **it makes sure a router is running, by the owner's code**: `router.ensure` hands the start to the owner's checkout
+  under the build cache (`router.owner_checkout`: the stub's `checkout`, fetched once from `router.REMOTE`, read-only),
+  `bazel --router start` there, and never starts, stops or restarts the router by its own; `bazel --router
+  status|start|stop` and `bazel --gpu ...` by hand run the owner's code too (`router.as_owner`: the owner's module in its
+  checkout, in the caller's directory), and a box's start by hand first makes sure the router runs;
+- **it talks to the router through its API**: the endpoint at `host.router.port`, the headers its command's flags send,
+  the placer's socket and log, and the router's state, which carries THE PROTOCOL (`router.PROTOCOL`, in `state.json`;
+  a router that predates it speaks 1). A front door refuses only a router whose protocol it does not speak
+  (`router.PROTOCOLS`), by name; no check anywhere compares a repository's devtools to the router's.
+
+The router alone starts, stops and minds the boxes and their providers: the placer starts a box inside the router (its
+child, the router's code: `placement.Placer._spawn`), and a box's start never starts the router (it ran the front
+door's hand-off inside the router, and once restarted the router from inside itself). The hand-off's mark
+(`router.OWNER_RUN`: the owner it handed to) is its one child's: that child's `ensure` takes it out of its environment
+as it reads it and every process the router starts gets `router.service_env`, so nothing the router starts inherits it
+(nebius-session-7, 2026-12-02: the supervisor inherited the mark, the owner pin moved, and every box the placer started
+refused, "the machine config's owner changed during the command"). A start handed to an owner the config has since
+moved off hands it on to the new one; only a hand-off to the owner the config still names whose checkout is not that
+code refuses (it would loop). Moving the router to newer code is a machine config edit. Each front door still writes
+its own rc (the endpoint, the uploads, the fallback), from the same machine config. Unset, each front door runs its own
+(a test's or a scratch dev config).
 
 **<a id="the-restart"></a>The restart** (T315, 2026-12-02: ~12 restarts in a day, each landing of fsla-devtools moving the owner pin, failed the
 in-flight remote calls of every workspace -- T313's finding). The router restarts only where `ensure`'s digest changed, and the
