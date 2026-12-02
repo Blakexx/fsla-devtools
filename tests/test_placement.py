@@ -241,6 +241,20 @@ class Objective(_Placement):
         [option] = [o for o in self.log()[-1]["options"] if o["scheduler"] == "NEBIUS_1"]
         self.assertEqual(option["queue_wait"], 20.0)
 
+    def test_a_step_past_its_expected_end_is_queued_again_for_its_run(self):
+        #: within their runs: as placed
+        self.assertEqual(placement.overdue_ends(2, [(90.0, 110.0, 1), (95.0, 130.0, 1)], 100.0),
+                         [(110.0, 1), (130.0, 1)])
+        #: past their ends: each its run again, on the first slot free, in the order placed
+        self.assertEqual(placement.overdue_ends(2, [(10.0, 20.0, 1), (11.0, 21.0, 1), (12.0, 22.0, 1)], 100.0),
+                         [(110.0, 1), (110.0, 1), (120.0, 1)])
+        self.assertEqual(placement.overdue_ends(2, [(90.0, 150.0, 1), (10.0, 30.0, 1)], 100.0),
+                         [(120.0, 1), (150.0, 1)])
+        held = placement.overdue_ends(2, [(10.0, 20.0, 1), (11.0, 21.0, 1), (12.0, 22.0, 1)], 100.0)
+        self.assertEqual(placement.queue_wait(2, 1, held, 100.0), 10.0)
+        #: a step holding none of the kind is none of its queue
+        self.assertEqual(placement.overdue_ends(2, [(10.0, 20.0, 0)], 100.0), [])
+
     def test_the_queue_waits_only_for_a_slot_that_fits(self):
         self.assertEqual(placement.queue_wait(4, 1, [(110.0, 1), (200.0, 2)], 100.0), 0.0)
         self.assertEqual(placement.queue_wait(4, 4, [(110.0, 1), (200.0, 2)], 100.0), 100.0)
@@ -1087,6 +1101,44 @@ class CpuWork(_Placement):
                                 "command_digest": f"cpu-r{n}", "duration_s": secs})
         self.cpu("new")
         self.assertTrue(all(o["expected"] == 4.0 for o in self.log()[-1]["options"] if o["ok"]))
+
+    def test_a_cpu_step_with_no_runs_of_its_own_expects_its_program_s_runs_on_that_executor(self):
+        """T258: the desk's tests (`test-setup.sh`, staging a 6 GB environment) ran 72 s where its CPU steps' median was
+        1.7 s, so a gate's new tests were each costed at 1.7 s there and went to its 8 slots, BuildBuddy idle."""
+        self.configure_cpu()
+        test = "external/bazel_tools/tools/test/test-setup.sh"
+        runs = [("DESK", "gcc", 1.0), ("DESK", "gcc", 2.0), ("DESK", "gcc", 1.5), ("DESK", test, 80.0),
+                ("BUILDBUDDY", test, 5.0)]
+        for n, (scheduler, program, secs) in enumerate(runs):
+            self.cpu(f"r{n}", program=program)
+            self.placer.handle({"op": "done", "operation": f"r{n}", "scheduler": scheduler, "outcome": "result",
+                                "command_digest": f"cpu-r{n}", "duration_s": secs})
+        self.assertEqual(self.cpu("new", self.lacking(0), program=test), {"scheduler": "BUILDBUDDY"})
+        options = {o["scheduler"]: o for o in self.log()[-1]["options"]}
+        self.assertEqual((options["DESK"]["expected"], options["BUILDBUDDY"]["expected"]), (80.0, 5.0))
+        #: a compile there expects the compiles' runs; a program never run there, the executor's every CPU step
+        self.cpu("cc", self.lacking(0), program="external/x/bin/gcc")
+        self.assertEqual(next(o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK")["expected"], 1.5)
+        self.cpu("other", self.lacking(0), program="bin/ar")
+        self.assertEqual(next(o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK")["expected"], 1.75)
+        #: and the log names no device need for CPU work
+        self.assertEqual(self.log()[-1]["needs"], [])
+
+    def test_steps_past_their_expected_ends_still_hold_the_desk(self):
+        """T258: 150 steps placed on the desk's worker and queued there, their 1.7 s expected runs long passed, read as
+        a free desk (queue 0 s) while each waited 326 s; held until their ends come back, they queue the next step."""
+        self.configure_cpu()
+        self.cpu("seed", self.lacking(0), candidates=["DESK"])
+        self.placer.handle({"op": "done", "operation": "seed", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "cpu-seed", "duration_s": 60.0})
+        for n in range(6):
+            self.cpu(f"q{n}", self.lacking(0), candidates=["DESK"])
+        self.assertEqual([r.scheduler for r in self.placer.reserved.values()].count("DESK"), 6)
+        self.now += 600
+        self.cpu("next", self.lacking(0))
+        desk = next(o for o in self.log()[-1]["options"] if o["scheduler"] == "DESK")
+        #: two slots, six steps of 60 s outstanding: three rounds before a slot frees for this one
+        self.assertAlmostEqual(desk["queue_wait"], 180.0)
 
     def test_the_placer_writes_no_file_a_step(self):
         self.configure_cpu()

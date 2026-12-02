@@ -1448,10 +1448,14 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that
    executor (until the slots the step asks free, its GPU slots or a CPU slot, by the expected ends of the steps placed
-   there; 0 where they are free), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
+   there; 0 where they are free; a step placed and not ended past its expected end still holds its slots, queued again
+   for its run behind the others -- T258: the desk's 150 queued steps read as an idle desk), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
    **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)
    and the expected run (the step's recorded durations' median, by its command's digest, else for CPU work the recent
-   CPU steps' median on that executor -- the desk's docker start is not BuildBuddy's -- else on any; for GPU work the
+   CPU steps' median of its program on that executor (a test's `test-setup.sh`, `python3`, `gcc`: T258, the desk's
+   tests ran 72 s, staging a 6 GB environment, where its CPU steps' median was 1.7 s), else of every program there --
+   the desk's docker start is not BuildBuddy's -- else its own runs on any executor, else every executor's recent CPU
+   steps; for GPU work the
    recent GPU steps' median, never past the step's timeout, so a warm box's queue is what its steps take; else its
    timeout, the default only with no run recorded) -- plus **the money, marginal**: the desk 0; BuildBuddy its plan's price of
    the run and of the copy's transfer; a desk card 0; a box already up only the time the step extends its life -- its

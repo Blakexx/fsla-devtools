@@ -38,11 +38,15 @@ THE RULE, for each step the router asks about (`Placer.place`):
    providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
    the result -- the queue's wait (until the slots the step asks free on that executor, by the expected ends of the
-   steps placed on it: 0 where they are free; a quiet step asks all of them, so its wait is the executor's drain, and it
-   holds the executor full while it runs), the start's wait (0 on a warm worker, else the median of its cold starts'
-   waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads holds, which the presence
-   rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the expected run (the step's
-   recorded durations' median, else for CPU work the recent CPU steps' median on that executor, else on any, and for GPU
+   steps placed on it: 0 where they are free; a step placed and not ended past its expected end still holds its slots,
+   queued again behind the others for its expected run (`overdue_ends`); a quiet step asks all of them, so its wait is
+   the executor's drain, and it holds the executor full while it runs), the start's wait (0 on a warm worker, else the
+   median of its cold starts' waits: asked to first step), THE DATA MOVEMENT (the inputs none of the executor's reads
+   holds, which the presence rule copies before the step goes there: their bytes at `cache_reach.copy_rate`) and the
+   expected run (the step's
+   recorded durations' median, else for CPU work the recent CPU steps' median of its program on that executor (a test's
+   `test-setup.sh`, a compile's `gcc`: `program_class`), else of every program there, else its own runs on any, else
+   every executor's recent CPU steps, and for GPU
    work the recent GPU steps' median (`GPU_CLASS`, never past its timeout), else its timeout, the default only with no
    run recorded) -- plus THE MONEY, MARGINAL: the desk and its cards 0; BuildBuddy its
    plan's price of the run and of the copy's transfer; a warm box only the time the step extends its life -- its idle
@@ -147,7 +151,8 @@ HERE = (DESK, DESK_GPU, BUILDBUDDY)
 REFUSED_EXIT = _server.REFUSED
 #: a quiet host's property (fsla_devtools.graph.platforms.QUIET): the step asks every slot of its executor
 QUIET = "host_quiet"
-#: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own
+#: the history's key of every CPU step's runs, the expected run of a CPU step with none of its own; `CPU_CLASS` plus an
+#: executor's scheduler its CPU steps', and plus `:` and a program's name its CPU steps of that program (`program_class`)
 CPU_CLASS = "cpu:"
 #: THE GPU STEPS' RUNS, the expected run of a GPU step with none of its own -- so a warm box's queue is what its steps
 #: take, not their timeouts: their median, never past the step's timeout; the timeout only with no GPU run recorded
@@ -213,6 +218,8 @@ class Reserved:
     cut_at: float = 0.0
     #: its exec properties, its needs: what a routing bug names (`Placer.done`)
     properties: dict = field(default_factory=dict)
+    #: its program, its run's class among its executor's CPU steps (`program_class`)
+    program: str = ""
 
 
 def step_timeout(request: dict) -> float:
@@ -284,6 +291,29 @@ def idle_hold_flags(rest: list[str]) -> tuple[list[str], list[str]]:
     return kept, flags
 
 
+def overdue_ends(capacity: int, held: list[tuple[float, float, int]], ready: float) -> list[tuple[float, int]]:
+    """THE PLACED STEPS' ENDS AS THE QUEUE SEES THEM at `ready` (`held`: each step placed on an executor and not ended,
+    its expected begin, its expected end and its slots there): a step whose expected end is still ahead ends then; A STEP
+    PAST ITS EXPECTED END STILL HOLDS ITS SLOTS (T258, 2026-12-01: the desk's worker had 150 steps placed and queued
+    whose 1.7 s expected runs had passed, its real wait 326 s, and the queue read 0 s): it ran long or never began, so it
+    is queued again, in the order the steps were placed, for its expected run on the first slots free -- after the
+    steps still within their runs -- never freeing a slot it has not given back."""
+    within = sorted((end, slots) for _, end, slots in held if end > ready and slots)
+    late = sorted((begin, end - begin, slots) for begin, end, slots in held if end <= ready and slots)
+    if not late or capacity <= 0:
+        return within
+    #: each slot free at the last end placed on it: the latest ends of the steps within their runs, else now
+    ends = sorted([end for end, slots in within for _ in range(slots)] + [ready] * capacity)[-capacity:]
+    out = list(within)
+    for _, run, slots in late:
+        take = min(slots, capacity)
+        start = max(ends[:take])
+        end = start + max(run, 0.0)
+        ends = sorted([*ends[take:], *([end] * take)])
+        out.append((end, slots))
+    return sorted(out)
+
+
 def queue_wait(capacity: int, need: int, held: list[tuple[float, int]], ready: float) -> float:
     """THE QUEUE WAIT, seconds after `ready`: until `need` of a box's `capacity` slots are free, the steps placed on it
     (`held`: each its expected end and its slots) freeing theirs at their ends; 0 where a fitting slot is free."""
@@ -339,10 +369,12 @@ class History:
             return {}
 
     def expected(self, step: str, cpu: bool = False, scheduler: str | None = None,
-                 most: float | None = None) -> float | None:
+                 most: float | None = None, program: str = "") -> float | None:
         """A step's expected run, a median: a GPU step's own runs, any executor's, else the recent GPU steps' (never past
         `most`, its timeout); CPU work's own runs on the executor
-        asked about (`scheduler`), else the recent CPU steps there (an executor's start of an action is its own: the
+        asked about (`scheduler`), else the recent CPU steps OF ITS PROGRAM there (`program_class`; T258: a test's
+        input tree, its runfiles' 6 GB environment, is no compile's -- the desk's tests ran 72 s, its CPU steps' median
+        1.7 s), else every recent CPU step there (an executor's start of an action is its own: the
         desk's docker start is not BuildBuddy's), else its own runs anywhere, else every executor's recent CPU steps.
         A run killed at its box's end (`cut`) is no sample, only a bound: the step runs longer than it did, so its
         expected run is at least `CUT_GROWTH` times its longest such run, at most `most` (its timeout)."""
@@ -351,8 +383,9 @@ class History:
         own = self.data.get(step or "", [])
         whole = [r for r in own if not r.get("cut")]
         if cpu:
-            runs = ([r for r in whole if r.get("scheduler") == scheduler] or self.data.get(CPU_CLASS + (scheduler or ""))
-                    or whole or self.data.get(CPU_CLASS, []))
+            runs = ([r for r in whole if r.get("scheduler") == scheduler]
+                    or self.data.get(program_class(scheduler or "", program) or "")
+                    or self.data.get(CPU_CLASS + (scheduler or "")) or whole or self.data.get(CPU_CLASS, []))
         else:
             runs = whole or self.data.get(GPU_CLASS, [])
         found = boxes.median([r["secs"] for r in runs]) if runs else None
@@ -364,16 +397,19 @@ class History:
         bound = CUT_GROWTH * max(cut)
         return max(found or 0.0, bound if most is None else min(bound, most))
 
-    def record(self, step: str, secs: float, scheduler: str, cpu: bool = False, cut: bool = False) -> None:
-        """A run of a step: its seconds and executor; `cut`, a run killed at its box's end (a bound, never a sample,
-        and never among the CPU steps')."""
+    def record(self, step: str, secs: float, scheduler: str, cpu: bool = False, cut: bool = False,
+               program: str = "") -> None:
+        """A run of a step: its seconds and executor (and, CPU work, among its executor's CPU steps and those of its
+        `program` there); `cut`, a run killed at its box's end (a bound, never a sample, and never among the CPU
+        steps')."""
         if not step:
             return
         entry = {"secs": round(secs, 2), "scheduler": scheduler, "at": round(time.time()), **({"cut": True} if cut else {})}
         self.data[step] = [*self.data.get(step, []), entry][-HISTORY:]
         if cpu and not cut:
-            for key in (CPU_CLASS, CPU_CLASS + scheduler):
-                self.data[key] = [*self.data.get(key, []), entry][-self.CLASS_RUNS:]
+            for key in (CPU_CLASS, CPU_CLASS + scheduler, program_class(scheduler, program)):
+                if key:
+                    self.data[key] = [*self.data.get(key, []), entry][-self.CLASS_RUNS:]
         elif not cut:
             self.data[GPU_CLASS] = [*self.data.get(GPU_CLASS, []), entry][-self.CLASS_RUNS:]
         self.dirty = True
@@ -468,10 +504,21 @@ def command_flags(command: str, pid: int | None = None) -> list[str]:
             *([f"--remote_exec_header={PID_HEADER}={pid}"] if pid else [])]
 
 
-def needs_of(properties: dict) -> list[str]:
-    """What sent a step to a box: each capability its platform asks (`platforms.GRANTS`), else a GPU."""
+def program_class(scheduler: str, program: str) -> str | None:
+    """The history's key of an executor's recent CPU steps of one program (its file's name: a test's `test-setup.sh`,
+    `python3`, `gcc`), or None for a step that names none."""
+    name = os.path.basename(program or "")
+    return f"{CPU_CLASS}{scheduler}:{name}" if name else None
+
+
+def needs_of(properties: dict, cpu: bool = False) -> list[str]:
+    """What sent a step where it went: each capability its platform asks (`platforms.GRANTS`), else a GPU -- and none
+    for CPU work (Bazel's host platform's actions and a test's XML spawn need no device: T258, the log's `["gpu"]` on
+    every CPU step read as a device need)."""
     from fsla_devtools.graph import platforms, router
 
+    if cpu:
+        return []
     asked = [g for g in platforms.GRANTS if properties.get(g) == router.GRANTED]
     return asked or ["gpu"]
 
@@ -804,7 +851,7 @@ class Placer:
         out.absent_bytes = int(lacking.get("bytes") or 0)
         out.transfer = out.absent_bytes / (self.copy_rate * 1e6)
         #: THE EXPECTED RUN: its recorded runs' median, else its class's (`History.expected`), its timeout only with none
-        out.expected = self.history.expected(s.digest, s.cpu, scheduler, s.timeout) or s.timeout
+        out.expected = self.history.expected(s.digest, s.cpu, scheduler, s.timeout, s.program) or s.timeout
         if kind in HERE:
             return self._assess_here(entry, s, out)
         return self._assess_box(entry, s, out)
@@ -844,7 +891,8 @@ class Placer:
 
     def _queue(self, entry: dict, s: Step, ready: float) -> float:
         """THE QUEUE's wait after `ready`: until the slots the step asks of each kind -- every one, a quiet step --
-        are free, the steps placed on the executor freeing theirs at their expected ends. A quiet step on a desk card
+        are free, the steps placed on the executor freeing theirs at their expected ends, one past its end queued again
+        for its run (`overdue_ends`). A quiet step on a desk card
         waits for the desk's every step, its CPU worker's and its other cards' too: the quiet lock is the machine's."""
         caps = entry["capacities"]
         here = (DESK, DESK_GPU) if s.quiet and entry["kind"] == DESK_GPU else ()
@@ -857,11 +905,12 @@ class Placer:
             needs = {"gpu": 0, "cpu": 1}
         else:
             needs = {"gpu": s.need, "cpu": 0}
-        waits = [queue_wait(caps[k], needs[k], [(r.end, r.slots if k == "gpu" else r.cpu) for r in held], ready)
-                 for k in ("gpu", "cpu") if needs[k] and caps[k]]
+        ends = {k: overdue_ends(caps[k], [(r.begin, r.end, r.slots if k == "gpu" else r.cpu) for r in held], ready)
+                for k in ("gpu", "cpu")}
+        waits = [queue_wait(caps[k], needs[k], ends[k], ready) for k in ("gpu", "cpu") if needs[k] and caps[k]]
         #: a quiet step waits for every step on it whatever their kinds (its drain)
         if s.quiet:
-            waits.append(max([0.0, *(r.end - ready for r in held)]))
+            waits.append(max([0.0, *(end - ready for k in ends for end, _ in ends[k])]))
         return max(waits, default=0.0)
 
     def _assess_here(self, entry: dict, s: Step, out: Option) -> Option:
@@ -1070,7 +1119,7 @@ class Placer:
             from fsla_devtools.graph import boxes
 
             self._log("start", {"command": s.command, "provider": kind, "step": s.digest,
-                                "program": s.program, "needs": needs_of(s.properties),
+                                "program": s.program, "needs": needs_of(s.properties, s.cpu),
                                 "box": boxes.box_name(kind, "<time>", s.command)})
         operation = str(request.get("operation"))
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
@@ -1082,7 +1131,8 @@ class Placer:
         self.reserved[operation] = Reserved(operation, chosen.scheduler, kind, chosen.worst,
                                             last + RESERVE_GRACE_SECS, int(request.get("attempt") or 0),
                                             slots=gpu_slots, begin=begin, end=begin + chosen.expected, cpu=cpu_slots,
-                                            timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties)
+                                            timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
+                                            program=s.program)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -1090,7 +1140,7 @@ class Placer:
         self._log("place", {"operation": operation, "step": s.digest, "timeout_s": s.timeout, "time_value_dph": s.value,
                             "waited_us": getattr(self, "waited_us", 0),
                             "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"),
-                            "needs": needs_of(s.properties), "command": s.command, "pid": s.pid,
+                            "needs": needs_of(s.properties, s.cpu), "command": s.command, "pid": s.pid,
                             "idle_hold_s": s.idle_hold, "box": kind, "chosen": chosen.scheduler,
                             "options": [dict(vars(o)) for o in options]})
         return {"scheduler": chosen.scheduler}
@@ -1135,10 +1185,12 @@ class Placer:
         elif request.get("outcome") in ("result", "timeout", "cached"):
             self.step_faults.pop(digest, None)
         if request.get("outcome") in ("result", "timeout") and request.get("duration_s"):
-            self.history.record(digest, float(request["duration_s"]), str(request.get("scheduler")), cpu, cut)
+            self.history.record(digest, float(request["duration_s"]), str(request.get("scheduler")), cpu, cut,
+                                held.program if held else "")
         elif cut and held:
             #: no result came back (the box ended before it was told): the time it ran is the bound
-            self.history.record(digest, max(0.0, self.now() - held.begin), str(request.get("scheduler")), cpu, cut)
+            self.history.record(digest, max(0.0, self.now() - held.begin), str(request.get("scheduler")), cpu, cut,
+                                held.program)
         self._log("done", {**{k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
                                                             "duration_s", "retried", "error")},
                            "box": entry["kind"] if entry is not None else None,
@@ -1343,7 +1395,8 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
            "SOCKET", "Step", "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
-           "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout", "time_value", "urgency_flags"]
+           "overdue_ends", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn", "step_timeout",
+           "time_value", "urgency_flags"]
 
 
 if __name__ == "__main__":

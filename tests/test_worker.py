@@ -19,6 +19,8 @@ import time
 import unittest
 from pathlib import Path
 
+import fake_agent
+
 from fsla_devtools.graph import worker, worker_program
 
 #: a host agent's `hold` that records its arguments and runs the command after `--`
@@ -286,6 +288,110 @@ class Layer(unittest.TestCase):
         self.assertIsNone(worker.invalid_sandbox([]))
         for bad in (["pid"], "filesystem", ["network", "network"], True):
             self.assertIsNotNone(worker.invalid_sandbox(bad))
+
+
+#: an action that says it runs, then waits until told to end (its stdin is the worker's, not the test's: a file)
+STEP = ("import pathlib, sys, time\n"
+        "here = pathlib.Path(sys.argv[1]); (here / (sys.argv[2] + '.running')).touch()\n"
+        "while not (here / (sys.argv[2] + '.release')).exists(): time.sleep(0.02)\n"
+        "(here / (sys.argv[2] + '.running')).unlink()\n")
+
+
+class SecondLayer(unittest.TestCase):
+    """T258 (Blake, 2026-12-01: the two layers of trust): the router's placing well is the first layer; the worker's own
+    holding of each action's declared needs is the second and stays authoritative -- CPU actions run several at once on
+    one worker under the quiet lock shared, while a quiet step runs alone and an exclusive step has its card alone.
+    The entrypoint with the real host agent (fake_agent's: the stub clock backend), its steps real processes."""
+
+    def setUp(self):
+        self.root = fake_agent.short_dir(self)
+        self.agent = fake_agent.Agent(self, self.root, slots=2, card=None, uuids=(fake_agent.CARD_A,))
+        self.layer, self.etc, self.work = self.root / "layer", self.root / "etc", self.root / "work"
+        files = {n: (d.replace(worker.LAYER.encode(), str(self.layer).encode()).replace(
+            worker.ETC.encode(), str(self.etc).encode()), m) for n, (d, m) in worker.layer_files(releases=False).items()}
+        worker.write_layer(self.layer, files)
+        self.etc.mkdir()
+        self.marks = self.root / "marks"
+        self.marks.mkdir()
+        self.procs: list[subprocess.Popen] = []
+
+    def start(self, name: str, gpu: str | None = None, **needs) -> subprocess.Popen:
+        #: a worker of its own each: the CPU worker, the card's
+        etc = self.etc / (gpu or "cpu")
+        entry = self.layer / "bin" / "fsla-action"
+        script = self.root / f"fsla-action-{gpu or 'cpu'}"
+        if not script.exists():
+            etc.mkdir()
+            (etc / "action.env").write_text(worker.action_env(str(self.work), [], str(self.agent.dir), gpu, 2,
+                                                              door=False))
+            script.write_text(entry.read_text().replace(str(self.etc) + "/action.env", str(etc) + "/action.env"))
+            script.chmod(0o755)
+        here = self.work / name / "work"
+        here.mkdir(parents=True)
+        env = {"PATH": os.environ["PATH"], **{f"FSLA_{k.upper()}": v for k, v in needs.items()}}
+        proc = subprocess.Popen([str(script), sys.executable, "-c", STEP, str(self.marks), name], cwd=here, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait(), proc.stdout.close(),
+                                 proc.stderr.close()))
+        self.procs.append(proc)
+        return proc
+
+    def running(self) -> set[str]:
+        return {m.name.removesuffix(".running") for m in self.marks.glob("*.running")}
+
+    def until(self, names: set[str], why: str) -> None:
+        deadline = time.monotonic() + 10
+        while self.running() != names:
+            if time.monotonic() > deadline:
+                ended = {p.args[-1]: (p.returncode, p.stderr.read()) for p in self.procs if p.poll() is not None}
+                self.fail(f"{why}: running {sorted(self.running())}, wanted {sorted(names)}; ended {ended}")
+            time.sleep(0.02)
+
+    def stays(self, names: set[str], why: str, secs: float = 1.0) -> None:
+        deadline = time.monotonic() + secs
+        while time.monotonic() < deadline:
+            self.assertEqual(self.running(), names, why)
+            time.sleep(0.05)
+
+    def end(self, *names: str) -> None:
+        for name in names:
+            (self.marks / f"{name}.release").touch()
+
+    def test_cpu_actions_run_at_once_and_a_quiet_step_runs_alone(self):
+        for name in ("a", "b", "c"):
+            self.start(name)
+        self.until({"a", "b", "c"}, "the CPU actions did not run at once")
+        quiet = self.start("quiet", host_quiet="granted")
+        self.stays({"a", "b", "c"}, "the quiet step ran beside CPU actions")
+        self.end("a", "b")
+        self.until({"c"}, "the CPU actions told to end did not")
+        self.stays({"c"}, "the quiet step ran beside a CPU action", 0.5)
+        self.end("c")
+        self.until({"quiet"}, "the quiet step did not run once the CPU actions ended")
+        later = self.start("d")
+        self.stays({"quiet"}, "a CPU action ran beside the quiet step")
+        self.end("quiet")
+        self.until({"d"}, "the CPU action did not run once the quiet step ended")
+        self.end("d")
+        for proc in (quiet, later):
+            self.assertEqual(proc.wait(timeout=10), 0, proc.stderr.read())
+
+    def test_an_exclusive_step_has_its_card_alone_while_cpu_actions_run_beside_it(self):
+        card = fake_agent.CARD_A
+        self.start("shared", card)
+        self.start("cpu1")
+        self.until({"shared", "cpu1"}, "a shared card step and a CPU action did not run at once")
+        self.start("exclusive", card, gpu_exclusive="granted")
+        self.stays({"shared", "cpu1"}, "the exclusive step ran beside a shared one on its card")
+        self.end("shared")
+        self.until({"exclusive", "cpu1"}, "the exclusive step did not run once its card was free")
+        self.start("cpu2")
+        self.start("shared2", card)
+        self.until({"exclusive", "cpu1", "cpu2"}, "a CPU action waited on the card")
+        self.stays({"exclusive", "cpu1", "cpu2"}, "a shared step ran beside the exclusive one")
+        self.end("exclusive", "cpu1", "cpu2")
+        self.until({"shared2"}, "the shared step did not run once the exclusive one ended")
+        self.end("shared2")
 
 
 if __name__ == "__main__":
