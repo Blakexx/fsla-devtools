@@ -1,0 +1,736 @@
+"""THE UNIT TESTS, one target a test file: each runs the suite (`fsla_devtools.graph.suite`, unittest's discovery failing when it finds nothing) on its own file, over the directories its module imports (reached by its imports) and what it reads;
+the cpu files are `:unit`, the device's `:device`."""
+
+load("//bazel:workspace.bzl", "tree_part", "tree_test")
+
+package(default_visibility = ["//:__pkg__"])
+
+exports_files(
+    glob(["*.py", "*.json"]),
+    visibility = ["//tests/rules:__pkg__"],
+)
+
+tree_test(
+    name = "device_cells",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "device_cells.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/cells:files",
+        "//fsla_devtools/graph:files",
+        "//tests:device_cells.py",
+    ],
+    git = True,
+    needs = ["gpu_device"],
+)
+
+tree_test(
+    name = "device_session",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "device_session.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//fsla_devtools/timing:files",
+        "//tests:device_session.py",
+        "//tests:test_session.py",
+    ],
+    git = True,
+    needs = ["gpu_device"],
+)
+
+tree_test(
+    name = "test_agent",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_agent.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_agent.py",
+        "//tests:fake_agent.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_box_modal",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_box_modal.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_box_modal.py",
+        "//tests:fake_agent.py",
+        "//tests:fake_reach.py",
+        "//:tree",
+        "//pins:files",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_boxes",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_boxes.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_boxes.py",
+        "//tests:fake_agent.py",
+        "//tests:fake_reach.py",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_build_limit",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_build_limit.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_build_limit.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_bundle",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_bundle.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_bundle.py",
+        "//:requirements.lock",
+        "//bazel:hermetic.json",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_cells",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_cells.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/cells:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_cells.py",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_central_cells",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_central_cells.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/cells:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_central_cells.py",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_devices",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_devices.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_devices.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_diff",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_diff.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/cells:files",
+        "//fsla_devtools/diff:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//fsla_devtools/timing:files",
+        "//tests:test_diff.py",
+        "//fsla_devtools/results/views:files",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_disk",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_disk.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_disk.py",
+        "//tests:fake_agent.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_docrefs",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_docrefs.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_docrefs.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_elf_needs",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_elf_needs.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_elf_needs.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_graph",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_graph.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_graph.py",
+        "//:requirements.lock",
+        "//:tree",
+        "//bazel:hermetic.json",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_heavy",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_heavy.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_heavy.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_hermetic",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_hermetic.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_hermetic.py",
+        "//:requirements.lock",
+        "//bazel:hermetic.json",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_layout",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_layout.py"],
+    data = [
+        "//fsla_devtools/graph:files",
+        "//tests:test_layout.py",
+        "//:tree",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_locks",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_locks.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_locks.py",
+        "//tests:fake_agent.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_mirror",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_mirror.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_mirror.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_pinned",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_pinned.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_pinned.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_pins",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_pins.py"],
+    data = [
+        "//fsla_devtools/graph:files",
+        "//tests:test_pins.py",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_placement",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_placement.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_placement.py",
+        "//tests:fake_agent.py",
+        "//tests:fake_reach.py",
+        "//pins:files",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_platforms",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_platforms.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_platforms.py",
+        "//tests:fake_reach.py",
+        "//:requirements.lock",
+        "//:tree",
+        "//bazel:hermetic.json",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_process",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_process.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_process.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_record",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_record.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_record.py",
+        "//fsla_devtools/results/views:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_repro",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_repro.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_repro.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_results_dashboard",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_results_dashboard.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_results_dashboard.py",
+        "//tests:test_results_index.py",
+        "//tests:test_verdict.py",
+        "//fsla_devtools/results/views:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_results_index",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_results_index.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_results_index.py",
+        "//fsla_devtools/results/views:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_results_store",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_results_store.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_results_store.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_router",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_router.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_router.py",
+        "//tests:fake_agent.py",
+        "//tests:fake_reach.py",
+        "//:tree",
+        "//pins:files",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_rpm_root",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_rpm_root.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_rpm_root.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_rules",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_rules.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/rules:files",
+        "//tests:test_rules.py",
+        "//:tree",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_session",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_session.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/cells:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//fsla_devtools/timing:files",
+        "//tests:test_session.py",
+        "//tests:fake_agent.py",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_siblings",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_siblings.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_siblings.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_starlark_layout",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_starlark_layout.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//tests:test_starlark_layout.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_stub",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_stub.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_stub.py",
+        "//bazel:bazel",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_suite",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_suite.py"],
+    data = [
+        "//fsla_devtools/graph:files",
+        "//tests:test_suite.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_tripwire",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_tripwire.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_tripwire.py",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_verdict",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_verdict.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//fsla_devtools/results:files",
+        "//tests:test_verdict.py",
+        "//tests:test_results_index.py",
+        "//fsla_devtools/results/views:files",
+        "//tests:fakes",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_warmup",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_warmup.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_warmup.py",
+        "//tests:fake_agent.py",
+        "//tests:test_rpm_root.py",
+        "//:requirements.lock",
+        "//bazel:hermetic.json",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
+    name = "test_worker",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_worker.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_worker.py",
+        "//tests:fake_agent.py",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+#: the stubs the tests stand in the graph with, which a test names by file
+filegroup(
+    name = "fakes",
+    srcs = glob(["fake_*.py", "*.json"]),
+    visibility = ["//:__pkg__"],
+)
+
+test_suite(
+    name = "unit",
+    tests = [
+        ":test_agent",
+        ":test_box_modal",
+        ":test_boxes",
+        ":test_build_limit",
+        ":test_bundle",
+        ":test_cells",
+        ":test_central_cells",
+        ":test_devices",
+        ":test_diff",
+        ":test_disk",
+        ":test_docrefs",
+        ":test_elf_needs",
+        ":test_graph",
+        ":test_heavy",
+        ":test_hermetic",
+        ":test_layout",
+        ":test_locks",
+        ":test_mirror",
+        ":test_pinned",
+        ":test_pins",
+        ":test_placement",
+        ":test_platforms",
+        ":test_process",
+        ":test_record",
+        ":test_repro",
+        ":test_results_dashboard",
+        ":test_results_index",
+        ":test_results_store",
+        ":test_router",
+        ":test_rpm_root",
+        ":test_rules",
+        ":test_session",
+        ":test_siblings",
+        ":test_starlark_layout",
+        ":test_stub",
+        ":test_suite",
+        ":test_tripwire",
+        ":test_verdict",
+        ":test_warmup",
+        ":test_worker",
+    ],
+)
+
+test_suite(
+    name = "device",
+    tests = [
+        ":device_cells",
+        ":device_session",
+    ],
+)
+
+#: this package's part of the tree the checks read
+tree_part()

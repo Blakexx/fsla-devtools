@@ -19,7 +19,7 @@ def _files(directory, prefix):
     return found
 
 def _rules_impl(rctx):
-    source = rctx.path(Label("//:fsla_devtools/rules/__init__.py")).dirname
+    source = rctx.path(Label("//fsla_devtools/rules:__init__.py")).dirname
     rctx.watch_tree(source)
     rctx.file("fsla_devtools/__init__.py", "")
     for entry, name in _files(source, "fsla_devtools/rules"):

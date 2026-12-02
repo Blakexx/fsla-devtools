@@ -1,0 +1,23 @@
+"""fsla_devtools/rules/shared/agent: this directory's files as the unit tests' inputs."""
+
+load("//bazel:workspace.bzl", "tree_part")
+
+exports_files(
+    glob(
+        ["*"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+#: this directory's files, which a test that imports or reads them takes (the directories import each other, so each target is its own directory's alone)
+filegroup(
+    name = "files",
+    srcs = glob(
+        ["*"],
+        exclude = ["BUILD.bazel"],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+#: this package's part of the tree the checks read
+tree_part()
