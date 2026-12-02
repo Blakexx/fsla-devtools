@@ -236,8 +236,20 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 #: a front door whose own code is the owner's runs it in-process. Unset (a test's or a scratch dev config), each front
 #: door runs its own, as before
 REMOTE = "https://github.com/Blakexx/fsla-devtools.git"
-#: set in the owner's own start, so a start there that would hand it on again refuses instead
+#: THE HAND-OFF'S MARK: set by `ensure` in the one child it hands the start to (the owner's `router start`), naming the
+#: owner it handed to, and taken out of the environment by that child's own `ensure` as it reads it -- so nothing the
+#: router starts (its supervisor, the placer, a box's start, the minder) ever inherits it (T337, 2026-12-02: it leaked
+#: into the supervisor, and every box start the placer made refused once the owner pin moved)
 OWNER_RUN = "FSLA_ROUTER_OWNER_RUN"
+#: THE FRONT DOOR'S PROTOCOL WITH THE ROUTER (T337; Blake, 2026-12-02: "THEY SHOULD BE COMPLETELY INDEPENDENT"): what a
+#: front door at any fsla-devtools commit and the router at its owner's speak -- the endpoint at `host.router.port`
+#: (REAPI over gRPC), the headers a command's flags send (`placement.TIME_VALUE_HEADER`, `placement.COMMAND_HEADER`,
+#: `placement.PID_HEADER`, `placement.IDLE_HOLD_HEADER`), the placer's socket and log records (`placement.ask`,
+#: `placements.jsonl`), and the router's `state.json`. The router writes it in its state; a front door refuses only a
+#: router whose protocol is not one of `PROTOCOLS`, by name -- never because the two run different commits. A router
+#: that predates the number speaks 1
+PROTOCOL = 1
+PROTOCOLS = (1,)
 _PLACEHOLDER = re.compile(r'"@@KEY:([^"@]+)@@"')
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _HEADER_VALUE = re.compile(rf"({re.escape(HEADER)}[\"']?\s*[:=]\s*[\[\"']*)[^\s\"',\]}}]+", re.IGNORECASE)
@@ -1516,13 +1528,61 @@ def _stub():
     return stub
 
 
+def service_env(checkout: Path) -> dict[str, str]:
+    """The environment of a process the router's code starts (the supervisor, the placer, a box's start, the minder, a
+    front door's run of the owner's code): this one's, without a held lock's marker (the child takes no lock under this
+    one's) and without THE HAND-OFF'S MARK (`OWNER_RUN`: one child's alone), its code `checkout`'s, on this machine
+    config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_") and k != OWNER_RUN}
+    env.update({"PYTHONPATH": str(checkout), config.POINTER: str(config.directory())})
+    return env
+
+
+#: a front door's run of a module of the owner's checkout: its `sys.path[0]` is the owner's checkout, never the caller's
+#: directory (`python -m` puts the directory first, and a devtools worktree's own package would shadow the owner's)
+_OWNER_MAIN = ("import runpy, sys; sys.path[0] = sys.argv[1]; module = sys.argv[2]; sys.argv = [module, *sys.argv[3:]]; "
+               "runpy.run_module(module, run_name='__main__', alter_sys=True)")
+
+
+def as_owner(module: str, argv: list[str]) -> int | None:
+    """THE OWNER RUNS THE ROUTER'S AND THE BOXES' CODE (T337): a front door's `bazel --router ...` or `bazel --gpu ...`
+    run as `python MODULE ARGV` in the owner's checkout (`owner_checkout`), in the caller's directory, and its exit
+    code; None where the config names no owner or the owner's code is this process's (the caller runs it itself)."""
+    owner = owner_checkout({"devtools": _owner_commit()})
+    if owner is None:
+        return None
+    return subprocess.run([sys.executable, "-c", _OWNER_MAIN, str(owner), module, *argv], env=service_env(owner)).returncode
+
+
+def _owner_commit() -> str | None:
+    """The router's owner as the machine config names it now (`host.router.devtools`, read again)."""
+    from fsla_devtools import services
+
+    config.reload()
+    return services.pinned()
+
+
+def speaks(state: dict | None) -> None:
+    """Refuse a running router whose protocol (its state's `protocol`; one that predates the number speaks 1) is none
+    of this front door's (`PROTOCOLS`), by name -- the one check between a front door and the router; their commits
+    are never compared (T337)."""
+    spoken = (state or {}).get("protocol", 1)
+    if state is not None and spoken not in PROTOCOLS:
+        raise SystemExit(f"the router speaks protocol {spoken} and this front door {list(PROTOCOLS)}: the workspace's "
+                         f"fsla-devtools pin moves to a release that speaks {spoken}")
+
+
 def ensure(router: dict | None = None) -> None:
     """The router running on this config, started where it is not (or restarted where its config or the code it
     runs changed); refused, before anything starts, where a tier's directory or a key file is missing. Where the config
     names the router's owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout
-    does all of it (`bazel --router start` there, on this machine config)."""
+    does all of it (`bazel --router start` there, on this machine config), and this front door then checks only the
+    router's protocol (`speaks`): THE FRONT DOOR AND THE ROUTER ARE INDEPENDENT (T337) -- a front door at any commit
+    starts the router by the owner's code, never its own, and never compares its commit to the owner's."""
     from fsla_devtools.locks import host
 
+    #: THE HAND-OFF'S MARK, taken out as it is read: nothing this process starts inherits it
+    asked = os.environ.pop(OWNER_RUN, None)
     if router is None:
         #: THE CONFIG AS IT IS NOW, never as the command found it at its start: a front door reaches here after its
         #: bundles, and a router owner switched meanwhile would hand the start to the old owner, which the new config
@@ -1531,19 +1591,19 @@ def ensure(router: dict | None = None) -> None:
         router = settings()
     owner = owner_checkout(router)
     if owner is not None:
-        if os.environ.get(OWNER_RUN):
-            asked = os.environ.get(OWNER_RUN)
-            raise SystemExit(f"the router's owner ({owner}) is not the code it runs ({__file__})" + (
-                f": the machine config's owner changed during the command (it was {asked[:12]}): run it again"
-                if asked not in ("1", router.get("devtools")) else
-                ": its checkout under the build cache is no fsla-devtools commit's own"))
-        env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-        env.update({"PYTHONPATH": str(owner), config.POINTER: str(config.directory()), OWNER_RUN: router["devtools"]})
+        if asked == router.get("devtools"):
+            #: handed to this owner's checkout, and that checkout is not the code that runs: handing on would loop
+            raise SystemExit(f"the router's owner's checkout ({owner}) is not the code the hand-off to it ran "
+                             f"({__file__}): its checkout under the build cache is no fsla-devtools commit's own")
+        #: an owner the config moved to after the hand-off to the one before is handed the start in turn: each hop is a
+        #: machine config edit, so it ends
+        env = {**service_env(owner), OWNER_RUN: router["devtools"]}
         done = subprocess.run([sys.executable, "-m", "fsla_devtools.graph.router", "start"], env=env,
                               stdin=subprocess.DEVNULL, cwd=owner)
         if done.returncode:
             raise SystemExit(f"the router's owner (fsla-devtools {router['devtools'][:12]}, {owner}) did not start it "
                              f"(exit {done.returncode})")
+        speaks(_state())
         return
     providers(router)
     routes(router)
@@ -1582,8 +1642,7 @@ def _start(text: str, digest: str, port: int, image: str = "") -> None:
     unfilled = folder / "nativelink.json"
     unfilled.write_text(text)
     #: the held lock's marker is not the child's: it takes no lock of its own under this one
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FSLA_FILE_LOCK_HELD_")}
-    env.update({"PYTHONPATH": str(front_door.CHECKOUT), config.POINTER: str(config.directory())})
+    env = service_env(front_door.CHECKOUT)
     #: THE ROUTER'S PROTECTION: under "machine" the supervisor, and every process it starts, in a scope of the
     #: router's slice, whose MemoryLow keeps NativeLink's memory and its stores' metadata from the builds' reclaim
     #: (fsla_devtools.graph.build_limit.in_router_slice; systemd-run execs the command, so the child is the supervisor)
@@ -1795,6 +1854,7 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
             stop()
             return 1
     state = {"supervisor": os.getpid(), "nativelink": proc.pid, "port": port, "digest": digest, "ready": True,
+             "protocol": PROTOCOL,
              "started": time.time(), "workers": [w["container"] for w in desk[0].workers] if desk else []}
     tmp = folder / f".state.{os.getpid()}"
     tmp.write_text(json.dumps(state))
