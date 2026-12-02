@@ -1,0 +1,12 @@
+{"python": "3.11"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "bazel/hermetic.json::mounts"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "a4e4a2c00f987abc", "target": "docs/specs/graph/build-graph.md#the-hermetic-check"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "f6fcb2606dff7646", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "596929e5572090c4", "target": "docs/specs/measurement/instruments.md#the-store-step"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "c709794ddca1e21c", "target": "docs/specs/router/placement.md#placement"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "56de9f0542609632", "target": "docs/specs/router/router.md#the-desk-s-cards"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "339bb9075ecbad2f", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/platforms.py"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "07e962e77c3fd7c5", "target": "fsla_devtools/graph/platforms.py::sandbox_lines"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "d636bd8a5a90ea9b", "target": "fsla_devtools/graph/platforms.py::unserved_hint"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/locks/clock.py"}

@@ -1,5 +1,6 @@
-"""THE GPU BOX, on the router (README.md#gpu-boxes): a box of a router's provider (fsla_devtools.graph.boxes) whose
-NativeLink worker serves that provider's GPU platforms, `bazel --gpu start|status|stop|destroy|image|prepare|ssh`.
+"""THE GPU BOX, on the router (docs/specs/router/gpu-boxes.md#gpu-boxes): a box of a router's provider
+(fsla_devtools.graph.boxes) whose NativeLink worker serves that provider's GPU platforms,
+`bazel --gpu start|status|stop|destroy|image|prepare|ssh`.
 
 The router serves each provider entry (`host.router`'s `{"<kind>": {settings}, "platforms": [names], "reads": [tiers],
 "writes": [tiers]}`) as a simple scheduler and one server on 127.0.0.1 at `worker_port` (the router's port + 10 + the
@@ -716,7 +717,8 @@ def _served(kind: str | None = None) -> tuple[str, dict, list[str], dict]:
     routing = router.settings()
     found = [e for e in (router.providers(routing) if routing else []) if kind in (None, e["kind"])]
     if not found:
-        raise SystemExit(f"bazel --gpu: host.router serves no {kind or 'box'} provider (README.md#gpu-boxes)")
+        raise SystemExit(f"bazel --gpu: host.router serves no {kind or 'box'} provider "
+                         "(docs/specs/router/gpu-boxes.md#gpu-boxes)")
     entry = found[0]
     kind = entry["kind"]
     return kind, boxes.filled(boxes.schemas()[kind], entry["settings"]), [p["name"] for p in entry["platforms"]], entry

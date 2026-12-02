@@ -1,6 +1,6 @@
 """THE ROUTER: the one build path (Blake, 2026-11-29: one development path, the router every developer runs), NativeLink
-on this machine as the one endpoint every Bazel command speaks to (README.md#the-router); the default machine config
-is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front door starts it when a command needs it
+on this machine as the one endpoint every Bazel command speaks to (docs/specs/router/router.md#the-router); the default machine
+config is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front door starts it when a command needs it
 (`ensure`), configures it from the dev config's `host.router`, points Bazel at it (`--remote_cache`, and
 `--remote_executor` where it serves an executor); once started it stays up (THE ROUTER STAYS UP, below).
 
@@ -302,7 +302,7 @@ def invalid(value: Any) -> str | None:
                f"\"devtools\"): unknown " \
                f"{unknown}" + (
             "" if "desk" in value else ", and no \"desk\": what Bazel here reads and writes, {\"reads\": [...], "
-            "\"writes\": [...]} (README.md#the-reach-table)")
+            "\"writes\": [...]} (docs/specs/router/router.md#the-reach-table)")
     owner = value.get("devtools")
     if owner is not None and not (isinstance(owner, str) and _COMMIT.fullmatch(owner)):
         return f"devtools is the fsla-devtools commit the router runs (its 40 hex digits), got {owner!r}"
@@ -345,7 +345,7 @@ def invalid(value: Any) -> str | None:
         kinds = [k for k in KINDS if isinstance(entry, dict) and k in entry]
         if len(kinds) != 1 or sorted(entry) != sorted([kinds[0], "platforms", "reads", "writes"]):
             return f"executor {i} is one of {list(KINDS)} with its \"platforms\" and the tiers it \"reads\" and " \
-                   f"\"writes\" (README.md#the-reach-table), got {entry!r}"
+                   f"\"writes\" (docs/specs/router/router.md#the-reach-table), got {entry!r}"
         why = (_provider_invalid if kinds[0] in PROVIDERS else _kind_invalid)(kinds[0], entry[kinds[0]])
         if why:
             return f"executor {i}: {why}"
@@ -705,14 +705,14 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
                 continue
             if name not in declared:
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, which host.gpu_platforms does not "
-                                 "declare (README.md#gpu-routing)")
+                                 "declare (docs/specs/router/gpu-routing.md#gpu-routing)")
             platform = declared[name]
             from fsla_devtools.graph import boxes
 
             withheld = sorted(set(platform.get("grants", [])) & set(boxes.withheld(kind)))
             if withheld:
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, which grants {withheld}: a {kind} box "
-                                 "cannot offer it (README.md#gpu-boxes)")
+                                 "cannot offer it (docs/specs/router/gpu-boxes.md#gpu-boxes)")
             if platform.get("card") and e[kind].get("card") != platform["card"]:
                 raise SystemExit(f"the {kind} executor serves platform {name!r}, whose card is {platform['card']!r}, "
                                  f"and its own card is {e[kind].get('card')!r}: name the card its boxes hold "

@@ -3,7 +3,7 @@ resolves into how its action runs, the needs as the test exec group's constraint
 platforms serve, by which a test none serves is incompatible (skipped by a suite, refused by name when asked for). A test
 declares what it needs (`needs = ["sm_90a"]`), never where: the machine's execution platforms (the front door's
 `@host_platforms`, `fsla_devtools.graph.platforms`) say what each offers, and Bazel resolves the first that satisfies.
-Docs: README.md#gpu-routing.
+Docs: docs/specs/router/gpu-routing.md#gpu-routing.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")

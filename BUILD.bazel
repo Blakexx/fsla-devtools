@@ -2,7 +2,7 @@
 package's project file and the files its install reads), and this workspace's own checks and gate."""
 
 load("//bazel:defs.bzl", "bazel_version_test", "stub_test")
-load("//bazel:workspace.bzl", "docrefs_test", "hermetic_test", "starlark_layout_test", "tool_run", "tree_part", "tree_test")
+load("//bazel:workspace.bzl", "docrefs_test", "hermetic_test", "rules_test", "starlark_layout_test", "tool_run", "tree_part", "tree_test")
 
 exports_files([
     "LICENSE",
@@ -38,6 +38,9 @@ filegroup(
     srcs = [
         ":tracked",
         "//bazel:tracked",
+        "//bazel/private/build:tracked",
+        "//bazel/private/python:tracked",
+        "//bazel/private/repo:tracked",
         "//pins:tracked",
         "//platforms:tracked",
         "//fsla_devtools/graph:tracked",
@@ -120,6 +123,13 @@ tree_test(
     git = True,
 )
 
+#: the same check as a workspace with no environment of this module's runs it (`rules_test`, the `rules` repository's copy of the code,
+#: in the checkout)
+rules_test(
+    name = "rules_checkout",
+    size = "small",
+)
+
 #: every citation the README makes of the tree pinned and read (fsla_devtools.docrefs, this workspace's own)
 docrefs_test(
     name = "docrefs",
@@ -154,6 +164,7 @@ hermetic_test(
         ":ruff",
         ":ruff_e3",
         ":rules",
+        ":rules_checkout",
         ":starlark_layout",
         ":stub",
         ":tests",
@@ -179,6 +190,7 @@ test_suite(
         ":ruff",
         ":ruff_e3",
         ":rules",
+        ":rules_checkout",
         ":starlark_layout",
         ":stub",
         ":tests",

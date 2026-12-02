@@ -36,7 +36,7 @@ THE MIRROR'S SHAPE is checked beside the pins, under the mirror rules named comp
 sources has its
 page (a `.cu` and its `.cuh` share one), and a page names in code font only identifiers its sources or the tree carry
 (`<!-- ABSENT: name -->` declares a name that is gone, and fails once the tree carries it again).
-Docs: fsla-devtools' README.md#the-doc-references.
+Docs: fsla-devtools' docs/specs/docs/doc-references.md#the-doc-references.
 """
 from __future__ import annotations
 

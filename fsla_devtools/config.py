@@ -130,7 +130,7 @@ MACHINE: dict[str, dict[str, Key]] = {
         #: (fsla_devtools.graph.credentials) and to NativeLink through a pipe: never a value of this config
         "remote": Key("str", "router", "the build path: \"router\", the only one (Blake, 2026-11-29: one development "
                       "path), every command through NativeLink on this machine, configured from `router` "
-                      "(README.md#the-router); its default the desk's own workers alone, no account"),
+                      "(docs/specs/router/router.md#the-router); its default the desk's own workers alone, no account"),
         "router": Key("router", ROUTER_DEFAULT, "the router's tiers, the desk and its executors "
                       "(fsla_devtools.graph.router.invalid): {\"cache\": [{\"name\", \"path\", \"size_gb\"}..., "
                       "{\"name\", \"buildbuddy\": {\"key_file\", \"providers_key_file\"}}], \"desk\": "
@@ -140,7 +140,8 @@ MACHINE: dict[str, dict[str, Key]] = {
                       "{\"nebius\": {\"key_file\", \"sandbox\"?, ...}, \"platforms\": [...], "
                       "\"reads\", \"writes\"}], \"port\"}: the cache tiers fastest first, each named, BuildBuddy's "
                       "last; the desk's and each executor's tiers it reads, nearest first, and writes (the reach table, "
-                      "fsla_devtools.graph.cache_reach; README.md#the-reach-table); each executor with the execution "
+                      "fsla_devtools.graph.cache_reach; docs/specs/router/router.md#the-reach-table); each executor with the "
+                      "execution "
                       "platforms it serves (\"host\", Bazel's own, or a `gpu_platforms` name), routed to by platform and "
                       "placed among the executors serving it (the desk's workers where it names \"platforms\": "
                       "[\"host\"], BuildBuddy, the providers; fsla_devtools.graph.placement); \"copy_mb_s\": a tier's "

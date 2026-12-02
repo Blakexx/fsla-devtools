@@ -203,8 +203,8 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%environment": {
       "general": {
-        "bzlTransitiveDigest": "8bIEawFsUnwM5wxQau+oNKtkI11QeIP5+xk271nAbe8=",
-        "usagesDigest": "0kaq9QZKcry3X/FnPnXnhCkMt59Sy76OG2fZlptZ+5o=",
+        "bzlTransitiveDigest": "4UBmctsewdB6vyaIOAOvrP1YVJvrCkSKRffuLH3Hpig=",
+        "usagesDigest": "oocwduUVfUCdlKIISAfgZVFSaS1hSUbJg1XWs8nerjM=",
         "recordedInputs": [
           "REPO_MAPPING:,fsla_pypi rules_python++pip+fsla_pypi",
           "REPO_MAPPING:,python_3_11_x86_64-unknown-linux-gnu rules_python++python+python_3_11_x86_64-unknown-linux-gnu",
@@ -239,6 +239,10 @@
             "attributes": {
               "python": "@@rules_python++python+python_3_14_host//:python"
             }
+          },
+          "devtools_rules": {
+            "repoRuleId": "@@//bazel/private/repo:rules_code.bzl%rules_repo",
+            "attributes": {}
           }
         }
       }

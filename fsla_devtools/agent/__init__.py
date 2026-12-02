@@ -1,4 +1,5 @@
-"""THE HOST AGENT'S CLIENT (the agent is `fsla_devtools.agent.server`, README.md#the-host-agent): every lock of the
+"""THE HOST AGENT'S CLIENT (the agent is `fsla_devtools.agent.server`,
+docs/specs/machine/host-agent.md#the-host-agent): every lock of the
 machine -- the GPU lock, the quiet lock and the clock lock, which every action's worker takes for it
 (fsla_devtools.graph.worker: `fsla-host-agent hold`), and the machine's own tools' file locks (`fsla_devtools.locks.host`;
 Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its socket (`host.agent_dir`).
@@ -113,7 +114,7 @@ def connect(path: Path | None = None) -> Connection:
 
 def absent_hint(why: str) -> str:
     return (f"{why}: the front door starts it for every bazel command on a machine with a device; by hand, "
-            "`bazel --agent start` (README.md#the-host-agent)")
+            "`bazel --agent start` (docs/specs/machine/host-agent.md#the-host-agent)")
 
 
 def offers() -> list[str]:
@@ -307,7 +308,8 @@ def rule(user: str | None = None) -> str:
 
 def install_text(user: str | None = None) -> str:
     """What Blake runs once, as root: the agent's root-owned copy and the one sudoers rule naming it."""
-    return (f"# the host agent as root (README.md#the-host-agent): a root-owned copy of the machine's pinned agent, and\n"
+    return (f"# the host agent as root (docs/specs/machine/host-agent.md#the-host-agent): a root-owned copy of the machine's\n"
+            f"# pinned agent, and\n"
             f"# one sudoers rule naming that copy alone; run again after an agent change (`bazel --agent status` says so)\n"
             f"sudo install -o root -g root -m 0755 {server_file()} {INSTALLED}\n"
             f"echo '{rule(user)}' | sudo tee {SUDOERS}.new >/dev/null\n"

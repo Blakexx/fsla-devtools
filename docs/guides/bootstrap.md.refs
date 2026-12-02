@@ -1,0 +1,5 @@
+{"python": "3.11"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "8a613762582779c2", "target": "docs/specs/graph/build-graph.md#the-stub"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/pinned.py"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "804d9ad29e96b796", "target": "fsla_devtools/pinned.py::ensure"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "pins/bazelisk_pin.json"}

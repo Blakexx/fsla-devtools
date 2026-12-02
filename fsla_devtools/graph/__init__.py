@@ -2,5 +2,5 @@
 (`front_door`), the bundle tag's export of another workspace's timing entries and diff sides (`export`), the test
 tiers' sharding plugin (`pytest_shards`) and the unittest runner that fails a suite whose discovery found no test and
 runs one shard of it under Bazel's sharding (`suite`). Standard library only: the front door runs under the machine's
-`python3` before any environment exists. Docs: README.md#the-build-graph.
+`python3` before any environment exists. Docs: docs/specs/graph/build-graph.md#the-build-graph.
 """

@@ -133,7 +133,7 @@ def outer_free(environ) -> dict[str, str]:
 #: A COMMIT BUILT BY ITS OWN PINS reads this machine's config (amendment 5: no config view for old pins): its pinned
 #: fsla-devtools must read the router's config, so a reference is a commit whose own pins do (one whose devtools refuses
 #: a key of it fails its build naming the key); an older commit is built by hand through its own front door with a dev
-#: config of its own era (`FSLA_DEV_CONFIG`), never through a bundle (README.md#bundles)
+#: config of its own era (`FSLA_DEV_CONFIG`), never through a bundle (docs/specs/measurement/bundles.md#bundles)
 
 
 def _bazel(checkout: Path, command: str, *args: str, own_pins: bool) -> str:

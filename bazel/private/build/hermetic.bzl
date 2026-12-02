@@ -74,7 +74,7 @@ def _hermetic_aspect_impl(target, ctx):
         #: one file a target and configuration: a target built in two (a transition's) has two runfiles paths
         rows = ctx.actions.declare_file("%s.%d.hermetic.json" % (target.label.name, hash(ctx.bin_dir.path) & 0xffffffff))
         #: the target's opt-out tags, which its actions carry as execution requirements and the check reads, and the
-        #: opt-outs its own `ExecutionInfo` gives (a routed device test's backend: README.md#gpu-routing)
+        #: opt-outs its own `ExecutionInfo` gives (a routed device test's backend: docs/specs/router/gpu-routing.md#gpu-routing)
         given = target[testing.ExecutionInfo].requirements if testing.ExecutionInfo in target else {}
         tags = [t for t in getattr(ctx.rule.attr, "tags", []) if t in _OPT_OUTS] + sorted([t for t in given if t in _OPT_OUTS])
         needs = _needs(ctx)

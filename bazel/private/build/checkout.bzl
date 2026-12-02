@@ -1,5 +1,5 @@
 """THE CHECKS OF THE COMMIT, run in the checkout, never cached: a command (`checkout_test`), the doc references
-(`docrefs_test`) and the declarations (`declarations_test`).
+(`docrefs_test`), the declarations (`declarations_test`) and the rules (`rules_test`).
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -159,3 +159,50 @@ def declarations_test(name, **kwargs):
     the sandbox, never cached, on the interpreter it names (a workspace with no environment of this module's: rules_python's
     `@rules_python//python/bin:python`), the tool the environment extension's `declarations` repository's."""
     _declarations_test(name = name, tags = ["external", "local"], **kwargs)
+
+_RULES_TEST = """\
+#!/bin/bash
+# the rules and specifications (fsla_devtools' rules_test): fsla_devtools.rules check on the repository's interpreter, in
+# the checkout it is made from: every rule and spec in form, in its folder, its id its own, its guide held and each of
+# its globs matching a tracked file; never cached
+set -euo pipefail
+python="$TEST_SRCDIR/_main/{python}"
+code="$(dirname "$(dirname "$(readlink -f "$TEST_SRCDIR/_main/{init}")")")"
+cd "$(dirname "$(readlink -f "$TEST_SRCDIR/_main/{anchor}")")"
+PYTHONPATH="$code" exec "$python" -B -m fsla_devtools.rules check "$@"
+"""
+
+def _rules_test_impl(ctx):
+    runtime = ctx.attr.python[DefaultInfo]
+    python = runtime.files_to_run.executable
+    if python == None:
+        found = runtime.files.to_list()
+        if len(found) != 1:
+            fail("%s: python names %d files, not one interpreter" % (ctx.label, len(found)))
+        python = found[0]
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, _RULES_TEST.format(python = python.short_path, init = ctx.file.init.short_path,
+                                                 anchor = ctx.file.anchor.short_path), is_executable = True)
+    runfiles = ctx.runfiles(files = [ctx.file.anchor, python] + ctx.files.code).merge(runtime.default_runfiles)
+    return [DefaultInfo(executable = script, runfiles = runfiles)]
+
+_rules_test = rule(
+    implementation = _rules_test_impl,
+    test = True,
+    attrs = {
+        "python": attr.label(mandatory = True, allow_files = True, doc = "the interpreter: an environment's " +
+                                                                         "`:python`, or an executable that runs one"),
+        "anchor": attr.label(mandatory = True, allow_single_file = True, doc = "the workspace's MODULE.bazel"),
+        "code": attr.label(mandatory = True, doc = "the code: the environment extension's `rules` repository's `:check`"),
+        "init": attr.label(mandatory = True, allow_single_file = True, doc = "the package's root file: the `rules` " +
+                                                                              "repository's `fsla_devtools/__init__.py`"),
+    },
+)
+
+def rules_test(name, **kwargs):
+    """THE RULES AND SPECIFICATIONS of a repository (`fsla_devtools.rules check`): every one in form, in its kind's folder,
+    its id its own, its guide held, and each glob of its own matching a tracked file. A check of the checkout's tracked
+    files -- what git lists -- so it runs there, outside the sandbox, never cached, on the interpreter it names (a workspace
+    with no environment of this module's: rules_python's `@rules_python//python/bin:python`), the code the environment
+    extension's `rules` repository's."""
+    _rules_test(name = name, tags = ["external", "local"], **kwargs)

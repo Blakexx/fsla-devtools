@@ -7,7 +7,7 @@ its store step (`device_session`), a tool's JSON over the files it reads (`instr
 (`diff_verdict`) and its gate (`diff_test`), the record of a build output that `bazel run` stores (`results_store`),
 and the workspace's stamp alone (`workspace_stamp`), for a program that stores what it measured itself. Every target
 that stores keys its samples by its own label, `@<workspace>//<package>:<name>` (`workspace`, the repository's module
-name). Docs: README.md#timing, README.md#bundles, README.md#the-diff, README.md#instruments.
+name). Docs: docs/specs/measurement/timing.md#timing, docs/specs/measurement/bundles.md#bundles, docs/specs/measurement/diff.md#the-diff, docs/specs/measurement/instruments.md#instruments.
 
     timing_bundle(name = "bundle", data = [...], layout = {...}, binds = ["fsla_cu13._C"], venv = VENV, python = ...)
     timing_entry(name = "entmax_solve_<cell>", bundle = ":bundle", executor = "measure.provider:timed",
