@@ -7,7 +7,7 @@
 {"pinned_at": "72328a78f116", "reviewed": true, "sha256": "499a05acd83d335d", "target": "README.md#gpu-boxes"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "ff64f8f612a17bea", "target": "README.md#gpu-routing"}
 {"pinned_at": "f46d801dd470", "reviewed": true, "sha256": "c0b065a0309ab7e5", "target": "README.md#instruments"}
-{"pinned_at": "18d2ee76433e", "reviewed": true, "sha256": "6d563ab8d8e91156", "target": "README.md#placement"}
+{"pinned_at": "c3a28ce3da5c", "reviewed": true, "sha256": "bfb43608748ccaad", "target": "README.md#placement"}
 {"pinned_at": "f3a464246c41", "reviewed": true, "sha256": "d1afde4e6e138555", "target": "README.md#remote"}
 {"pinned_at": "32326dcfdf59", "reviewed": true, "sha256": "de7c05b2bceb2e33", "target": "README.md#tests-and-the-gate"}
 {"pinned_at": "6038cdea3b40", "reviewed": true, "sha256": "a07a654fa53f6b67", "target": "README.md#the-bootstrap"}
