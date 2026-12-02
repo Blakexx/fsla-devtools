@@ -1396,6 +1396,47 @@ def healthy(port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+def drain(folder: Path, bound: float | None = None, poll: float = 2.0) -> int:
+    """THE DRAIN BEFORE A RESTART (T315; the desk worker's restart is this one: it stops with the router): the router
+    stops admitting new steps (the placer holds their `place`) and waits until the steps placed and not ended have
+    ended, at most `bound` seconds (`placement.DRAIN_SECS`, 10 minutes), each stage logged to stderr and
+    `FOLDER/drain.log`; then the caller restarts. Where no placer answers the drain (a router older than it, or no
+    placed route) there is nothing to wait on and it says so. Returns the steps still in flight when it gave up (0: drained).
+    The router is restarted either way: a bound is a cap, never a hold. Steps no placer places (BuildBuddy's default
+    route) are not counted."""
+    bound = placement.DRAIN_SECS if bound is None else bound
+
+    def say(text: str) -> None:
+        line = f"router: drain: {text}"
+        print(line, file=sys.stderr)
+        with contextlib.suppress(OSError), open(folder / "drain.log", "a") as log:
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {text}\n")
+
+    answer = placement.ask(folder, {"op": "drain", "on": True})
+    if "in_flight" not in answer:
+        say(f"no placer drains ({answer.get('refused', answer)}): restarting at once")
+        return 0
+    began = time.time()
+    left = answer["in_flight"]
+    if left:
+        say(f"no new step admitted; waiting for {left} in flight to end (at most {bound:.0f} s)")
+    said = began
+    while left and time.time() - began < bound:
+        time.sleep(poll)
+        answer = placement.ask(folder, {"op": "drain", "on": True})
+        if "in_flight" not in answer:
+            break
+        left = answer["in_flight"]
+        if time.time() - said >= 30:
+            said = time.time()
+            say(f"{left} still in flight after {said - began:.0f} s")
+    if left:
+        say(f"bound reached after {time.time() - began:.0f} s with {left} still in flight: restarting")
+    else:
+        say(f"drained after {time.time() - began:.0f} s: restarting")
+    return left
+
+
 def _stop(state: dict) -> None:
     """Stop a router by its supervisor (which stops NativeLink), then NativeLink itself if it outlived it."""
     for pid in (state.get("supervisor"), state.get("nativelink")):
@@ -1426,20 +1467,41 @@ def owner_checkout(router: dict) -> Path | None:
     return None if tree is None or tree == services.ROOT else tree
 
 
-def running_code(router: dict) -> str:
-    """What code a supervisor started here runs: the owner's commit (`host.router.devtools`; where it is named this process
-    is the owner's own, by `ensure`'s hand-on), else this checkout's HEAD commit (never its uncommitted edits: they would
-    restart the router at every edit; "" where it is no git checkout). Part of the restart digest, so moving the owner's
-    pin restarts the supervisor; with no owner named, front doors of different commits restart it in turn."""
-    from fsla_devtools.graph import bundle, front_door
+#: THE ROUTER'S OWN CODE (T315): the files of the checkout the router runs from that a restart is for -- the router and
+#: its worker, placer, platforms and box providers, the modules they import, and the pins they read. A change to any of
+#: them restarts the router (`running_code`); a landing of docs, tests, rules or kernels, or of the front door alone, does not
+ROUTER_CODE = (
+    "fsla_devtools/__init__.py", "fsla_devtools/config.py", "fsla_devtools/needs.py", "fsla_devtools/pinned.py",
+    "fsla_devtools/services.py", "fsla_devtools/agent", "fsla_devtools/locks",
+    *(f"fsla_devtools/graph/{name}" for name in (
+        "__init__.py", "router.py", "worker.py", "worker_program.py", "placement.py", "platforms.py", "cache_reach.py",
+        "boxes.py", "boxlog.py", "boxpoll.py", "box_modal.py", "box_modal_sdk.py", "box_nebius.py", "box_sandbox.py",
+        "box_seccomp_default.json", "build_limit.py", "container.py", "devices.py", "gpu.py", "warmup.py")),
+    "pins/nativelink_pin.json", "pins/devbox_base_pin.json", "pins/linux_sandbox_pin.json")
 
-    if router.get("devtools"):
-        return router["devtools"]
-    try:
-        state = bundle.state(front_door.CHECKOUT)
-    except bundle.Refused:
-        return ""
-    return state["commit"]
+
+def code_digest(root: Path, paths: tuple[str, ...] = ROUTER_CODE) -> str:
+    """The digest of the router's own code (`ROUTER_CODE`) under the checkout `root`: each file's path and bytes, a
+    folder's files (but a `__pycache__`) in path order; a path that is absent counts as absent."""
+    h = hashlib.sha256()
+    for name in paths:
+        base = root / name
+        files = sorted(p for p in base.rglob("*") if p.is_file() and "__pycache__" not in p.parts) \
+            if base.is_dir() else ([base] if base.is_file() else [])
+        for path in files:
+            h.update(f"{path.relative_to(root)}\0".encode())
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def running_code(router: dict) -> str:
+    """What code a supervisor started here runs: the digest of THE ROUTER'S OWN CODE (`ROUTER_CODE`) in the checkout
+    this process runs from -- the owner's, by `ensure`'s hand-on where `host.router.devtools` names one -- so a moved
+    owner pin that changes no router file leaves the running router alone, and one that changes a router file
+    restarts it (T315; it was the owner's whole commit). Part of the restart digest."""
+    from fsla_devtools.graph import front_door
+
+    return code_digest(front_door.CHECKOUT)
 
 
 def _stub():
@@ -1507,6 +1569,7 @@ def ensure(router: dict | None = None) -> None:
         if state:
             print(f"router: restarting NativeLink (pid {state.get('nativelink')}): its config or the code it runs changed",
                   file=sys.stderr)
+            drain(state_dir())
             _stop(state)
         _start(text, digest, router["port"], image)
 

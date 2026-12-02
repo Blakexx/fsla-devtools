@@ -1091,11 +1091,30 @@ class Owner(Machine):
         self.assertIn(f"PYTHONPATH={tree}".encode(), environ)
         self.assertIn(f"{router.OWNER_RUN}={OWNER}".encode(), environ)
 
-    def test_a_moved_owner_pin_restarts_the_supervisor_and_the_same_pin_does_not(self):
-        #: the digest covers the code the supervisor runs, so the next ensure after a pin move restarts it
+    def test_a_pin_move_that_changes_no_router_file_leaves_the_router_alone(self):
+        #: T315: the digest covers the router's own code, never the whole devtools commit
         moved = "fedcba9876543210fedcba9876543210fedcba98"
         self.owned()
-        self.owned(moved)
+        other = self.owned(moved)
+        #: files a landing changes that the router does not run: a doc, a test, the front door's retries
+        (other / "docs").mkdir()
+        (other / "docs" / "page.md").write_text("changed\n")
+        with open(other / "fsla_devtools" / "graph" / "front_door.py", "a") as f:
+            f.write("\n# a front door edit\n")
+        self.configure(devtools=OWNER)
+        self.start()
+        first = router._state()
+        self.configure(devtools=moved)
+        self.start()
+        self.assertEqual(router._state(), first)
+        self.assertFalse((router.state_dir() / "drain.log").exists())
+
+    def test_a_pin_move_that_changes_a_router_file_restarts_the_supervisor_after_its_drain(self):
+        moved = "fedcba9876543210fedcba9876543210fedcba98"
+        self.owned()
+        other = self.owned(moved)
+        with open(other / "fsla_devtools" / "graph" / "placement.py", "a") as f:
+            f.write("\n# the placer changed\n")
         self.configure(devtools=OWNER)
         self.start()
         first = router._state()
@@ -1103,14 +1122,58 @@ class Owner(Machine):
         self.assertEqual(router._state()["nativelink"], first["nativelink"])
         self.configure(devtools=moved)
         self.start()
+        #: the drain runs in the owner's process (a subprocess), so it is asserted by its log below
         second = router._state()
         self.assertNotEqual(second["nativelink"], first["nativelink"])
         self.assertNotEqual(second["digest"], first["digest"])
         self.assertFalse(router._alive(first["nativelink"]))
+        self.assertIn("no placer drains", (router.state_dir() / "drain.log").read_text())
         self.assertIn(f"PYTHONPATH={self.root / 'cache' / 'devtools' / moved}".encode(),
                       Path(f"/proc/{second['supervisor']}/environ").read_bytes().split(b"\0"))
         self.start()
         self.assertEqual(router._state()["nativelink"], second["nativelink"])
+
+    def test_the_router_s_code_digest_follows_its_own_files_alone(self):
+        tree = self.root / "tree"
+        for name in router.ROUTER_CODE:
+            path = tree / name
+            if "." in path.name:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+                (path / "m.py").write_text(name)
+        base = router.code_digest(tree)
+        (tree / "docs").mkdir()
+        (tree / "docs" / "x.md").write_text("doc")
+        (tree / "tests").mkdir()
+        (tree / "tests" / "test_x.py").write_text("t")
+        (tree / "fsla_devtools" / "graph" / "front_door.py").write_text("front door")
+        (tree / "fsla_devtools" / "graph" / "__pycache__").mkdir()
+        (tree / "fsla_devtools" / "graph" / "__pycache__" / "router.pyc").write_text("c")
+        self.assertEqual(router.code_digest(tree), base)
+        (tree / "fsla_devtools" / "graph" / "worker.py").write_text("changed")
+        self.assertNotEqual(router.code_digest(tree), base)
+        (tree / "fsla_devtools" / "graph" / "worker.py").write_text("fsla_devtools/graph/worker.py")
+        self.assertEqual(router.code_digest(tree), base)
+        (tree / "pins" / "devbox_base_pin.json").write_text("moved")
+        self.assertNotEqual(router.code_digest(tree), base)
+
+    def test_a_needed_restart_drains_before_it_stops(self):
+        #: in this process (no owner): the drain precedes the stop, and a restart is the same call the desk worker's is
+        self.configure()
+        self.start()
+        first = router._state()
+        order = []
+        real_stop = router._stop
+        doc = json.loads((self.root / "config" / "host.json").read_text())
+        doc["router"]["cache"][0]["size_gb"] = 3
+        (self.root / "config" / "host.json").write_text(json.dumps(doc))
+        with mock.patch.object(router, "drain", side_effect=lambda folder: order.append("drain")), \
+                mock.patch.object(router, "_stop", side_effect=lambda st: (order.append("stop"), real_stop(st))[1]):
+            self.start()
+        self.assertEqual(order, ["drain", "stop"])
+        self.assertNotEqual(router._state()["nativelink"], first["nativelink"])
 
     def test_a_start_in_the_owner_that_would_hand_it_on_again_refuses(self):
         self.owned()

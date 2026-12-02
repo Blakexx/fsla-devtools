@@ -29,8 +29,7 @@ under `host.tools_dir` by
   `host.router` (`router.nativelink_config`), one supervisor a machine (the router's file lock; its state under
   `host.build_cache`'s `router/`), the start waiting for NativeLink's health (`GET /status`) answered by the NativeLink
   it started -- the process listening on its port (`router.listener`, by its socket's inode), never another router
-  that holds the port, which fails the start naming its holder; a config that changed, or a moved owner pin (the code it runs: `host.router.devtools`'s commit, the checkout's HEAD commit,
-  never its uncommitted edits, where none is named), restarts it, and a start is
+  that holds the port, which fails the start naming its holder; a config that changed, or a change of the code it runs ([the restart](#the-restart): the router's own files, never a whole devtools commit), restarts it -- drained first -- and a start is
   refused, before anything runs, while a tier's directory or a key file is missing;
 - **points Bazel at it** (the machine rc): `--remote_cache=grpc://localhost:<port>`, and where it serves an executor
   (its desk's worker or an executor entry: `router.executor`) `--remote_executor` at the same endpoint with
@@ -39,8 +38,8 @@ under `host.tools_dir` by
   local result otherwise lands on this machine's tiers alone; the GPU platforms (`host.gpu_platforms`) are registered
   under its executor;
 - **keeps it up** (Blake, 2026-11-30: the router stays up): no idle stop -- a command's first need starts it, a config
-  that changed or a moved owner pin (`host.router.devtools`: the supervisor runs the new commit) restarts it at the
-  next command, and otherwise it runs until `bazel --router stop` or NativeLink's own exit,
+  that changed or router code that changed (a moved owner pin whose commit differs in a router file) restarts it,
+  drained, at the next command, and otherwise it runs until `bazel --router stop` or NativeLink's own exit,
   so no build waits on a start's metadata scan but the first. `bazel --router status|start|stop` reads (the machine
   check's rows), starts or stops it by hand.
 
@@ -66,6 +65,29 @@ from that commit's checkout under the build cache (`router.owner_checkout`: the 
 owner's: NativeLink's config is the machine config's alone. Moving the router to newer code is a machine config edit
 (an owner that predates the key refuses the config). Each front door still writes its own rc (the endpoint, the uploads,
 the fallback), from the same machine config. Unset, each front door runs its own (a test's or a scratch dev config).
+
+**<a id="the-restart"></a>The restart** (T315, 2026-12-02: ~12 restarts in a day, each landing of fsla-devtools moving the owner pin, failed the
+in-flight remote calls of every workspace -- T313's finding). The router restarts only where `ensure`'s digest changed, and the
+digest is the NativeLink release, the generated config, the desk worker's image and settings, and THE ROUTER'S OWN CODE
+(`router.running_code`: `router.code_digest` of `router.ROUTER_CODE` in the checkout the router runs from -- the router,
+worker, placer, platform and box-provider modules and what they import, and the pins they read, by content). A pin move
+whose commit changes none of those files -- a docs, test, rules, kernel or front-door-only landing -- leaves the running
+router alone; one that changes a router file restarts it. (An owner's checkout is a copy of the commit's files, so the
+digest is of their bytes, never the commit's name.)
+
+A needed restart is **drained** (`router.drain`, `placement.Placer.drain`): before the supervisor is stopped the router
+stops admitting new steps -- the placer holds each new step's `place` (its Execute stream stays open: a slow start to
+Bazel, no failure; a later attempt of a step in flight is never held) -- and waits until the steps it placed and not
+ended have ended, at most `placement.DRAIN_SECS` (10 minutes: past it the restart goes ahead, a cap and never a hold, and
+a placer left draining admits again by itself after the bound and a minute), logging each stage on stderr and
+in `drain.log` in the router's state directory (the count in flight, every 30 s, then `drained after N s` or `bound reached
+... with N still in flight`). The desk worker's restart is this one: its container and relays stop with the supervisor
+(`DeskWorkers.stop`), so a change of its image or settings is a router restart and is drained; a worker that crashed
+alone is started again by the supervisor's watch with no drain (nothing it ran survives). The front door that restarts
+holds the router's lock while it waits, so another front door's `ensure` waits behind it. Steps no placer places (BuildBuddy's
+default route, a cache-only router's) are not counted, and a router that predates the drain answers it as no op: the
+restart goes ahead at once and says so. `bazel --router stop` is by hand and drains nothing. Bazel's retries
+(`front_door.REMOTE_RETRIES`) still ride out the restart itself.
 
 **A commit built by its own pins** (a [bundle](../measurement/bundles.md#bundles)'s reference, `FSLA_GRAPH_OWN_PINS`) reads this machine config
 as it is (amendment 5: no view of it for an old pin), so a reference is a commit whose own pinned fsla-devtools reads
