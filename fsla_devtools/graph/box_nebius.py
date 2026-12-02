@@ -6,16 +6,18 @@ then, a detached watchdog at the cap.
 
 The box: `settings["platform"]` / `["preset"]` (default `gpu-h100-sxm` / `1gpu-16vcpu-200gb`), its boot disk a
 `network_ssd` of `disk_gib` from the image family `image` of the project's own, preemptible at the spot price under
-the pricing policy `policy` (its cap `max_dph` a GPU-hour; the book books every minute at it), stopped (never deleted)
+the pricing policy `policy` (its cap `max_dph` a GPU-hour), stopped (never deleted)
 when preempted, and never restarted after a guest power-off (`--recovery-policy FAIL`). Cloud-init gives root the
 settings' ssh key (its public half, `<ssh_key>.pub`).
 
 ITS PRICE (`price`) is Nebius's spot price of the platform (`billing v1alpha1 spot-price list`, the CLI as the
 profile; the highest of its regions'), capped at the policy's `max_dph` -- a preemptible VM pays the market price under
-its policy's cap -- plus the disk's `disk_dph`; else the cap itself, the estimate. Every running minute is still booked
-at the cap (`cost`). ITS BILLED TOTAL (`billed`) is a contract's billing export (`billing v1alpha1 one-time-export`,
-FOCUS 1.2 CSV: the BilledCost of the project's rows), where the settings name the contract (`billing_contract`); none
-without it. Its billing begins when the VM is RUNNING (`Box.billing_began`).
+its policy's cap -- plus the disk's `disk_dph`; else the cap itself, the estimate. THE BOOK COUNTS ACTUAL DOLLARS (Blake,
+2026-12-02): `cost` is the running minutes at that price (the spot price last read by `price`, else the cap) and every
+minute's disk, `capped` the same at the cap alone (what a session was once booked at).
+ITS BILLED TOTAL (`billed`) is a contract's billing export (`billing v1alpha1 one-time-export`, FOCUS 1.2 CSV: the
+BilledCost of the project's rows), where the settings name the contract (`billing_contract`); none without it. Its
+billing begins when the VM is RUNNING (`Box.billing_began`).
 """
 from __future__ import annotations
 
@@ -98,6 +100,10 @@ class Nebius:
 
     def __init__(self, settings: dict):
         self.s = settings
+        #: the spot price (capped) a running hour pays as last read by `price`, else None: the cap stands in
+        self.spot: float | None = None
+        #: the real price `price` last read (None until it reads one, and where it only estimates)
+        self.price_read: Price | None = None
 
     # -- the CLI ---------------------------------------------------------------------------------------------------
 
@@ -164,6 +170,13 @@ class Nebius:
     # -- the interface ---------------------------------------------------------------------------------------------
 
     def cost(self, running_minutes: float, minutes: float) -> float:
+        """ACTUAL DOLLARS: the running minutes at the spot price last read (`price`; the cap where none has been) and
+        every minute's disk. Never calls the provider (the placer asks under its lock)."""
+        rate = self.s["max_dph"] if self.spot is None else self.spot
+        return round((rate * running_minutes + self.s["disk_dph"] * minutes) / 60.0, 3)
+
+    def capped(self, running_minutes: float, minutes: float) -> float:
+        """The same minutes at the policy's cap: the figure the book once booked every session at."""
         return round((self.s["max_dph"] * running_minutes + self.s["disk_dph"] * minutes) / 60.0, 3)
 
     def price(self) -> Price:
@@ -176,8 +189,11 @@ class Nebius:
         if spot is None:
             why = f"exit {code}: {err.strip()[-200:]}" if code else f"no item of platform {self.s['platform']}"
             return Price(estimate, f"estimate: the policy's cap and the disk (Nebius's spot price: {why})")
-        return Price(round(min(spot, self.s["max_dph"]) + self.s["disk_dph"], 4),
-                     "Nebius's spot price (billing v1alpha1 spot-price list) under the policy's cap, and the disk")
+        self.spot = min(spot, self.s["max_dph"])
+        self.price_read = Price(round(self.spot + self.s["disk_dph"], 4),
+                                "Nebius's spot price (billing v1alpha1 spot-price list) under the policy's cap, and the "
+                                "disk", time.time())
+        return self.price_read
 
     def billed(self, since: str | None) -> Billed:
         """The project's billed total over the months from `since`'s to this one, by the contract's FOCUS export."""
@@ -207,8 +223,9 @@ class Nebius:
             with urllib.request.urlopen(url, timeout=300) as reply:
                 data = reply.read()
             dollars, as_of, items = focus_totals(export_csvs(data), self.s["project"])
-            return Billed(dollars, as_of, f"{source} of contract {contract}, {start}..{end}", items=items) \
-                if as_of else Billed(None, None, source, "the export holds no row of the project")
+            if as_of:
+                return Billed(dollars, as_of, f"{source} of contract {contract}, {start}..{end}", items=items)
+            return Billed(None, None, source, "the export holds no row of the project: " + export_shape(export_csvs(data)))
         return Billed(None, None, source, f"the export {export} was not ready in {EXPORT_SECS} s")
 
     def watchdog_script(self, box: Box) -> str:
@@ -391,6 +408,22 @@ def spot_price(items: list[dict], platform: str) -> float | None:
     return max(found) if found else None
 
 
+def export_shape(texts: list[str]) -> str:
+    """What an export holds, for the reader of a refusal: each CSV's columns, row count and its distinct SubAccountIds
+    and ResourceId heads (ids, never a credential)."""
+    import csv
+    import io
+
+    out = []
+    for text in texts:
+        rows = list(csv.DictReader(io.StringIO(text)))
+        subs = sorted({(r.get("SubAccountId") or "")[:48] for r in rows})[:5]
+        res = sorted({(r.get("ResourceId") or "")[:24] for r in rows})[:5]
+        out.append(f"{len(rows)} rows, columns {list(rows[0]) if rows else 'none'}, SubAccountIds {subs}, "
+                   f"ResourceIds {res}")
+    return "; ".join(out) or "no CSV"
+
+
 def find_url(record: object) -> str | None:
     """The first https URL anywhere in a CLI record (an export's download URL), or None."""
     if isinstance(record, str):
@@ -439,7 +472,8 @@ def focus_totals(texts: list[str], project: str) -> tuple[float, str | None, tup
 
 
 def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
-    """A FOCUS CSV's BilledCost summed over the rows naming `project` (its SubAccountId, or a ResourceId under it), the
+    """A FOCUS CSV's BilledCost summed over the rows naming `project` (its SubAccountId, x_ProjectId, or a ResourceId
+    under it), the
     latest ChargePeriodEnd among them (the book's date form), and each row as a part (its charge period and resource:
     `boxes.attribute`); (0, None, ()) where none names it."""
     import csv
@@ -447,7 +481,8 @@ def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
 
     total, last, items = 0.0, None, []
     for row in csv.DictReader(io.StringIO(text)):
-        if project not in (row.get("SubAccountId") or "") + " " + (row.get("ResourceId") or ""):
+        if project not in " ".join((row.get("SubAccountId") or "", row.get("x_ProjectId") or "",
+                                    row.get("ResourceId") or "")):
             continue
         try:
             cost = float(row.get("BilledCost") or 0)
@@ -456,12 +491,12 @@ def focus_total(text: str, project: str) -> tuple[float, str | None, tuple]:
         total += cost
         if row.get("ChargePeriodStart") and row.get("ChargePeriodEnd"):
             items.append({"start": row["ChargePeriodStart"], "end": row["ChargePeriodEnd"], "dollars": cost,
-                          "resource": row.get("ResourceId") or ""})
+                          "resource": " ".join(filter(None, (row.get("ResourceId"), row.get("ResourceName"))))})
         end = (row.get("ChargePeriodEnd") or "")[:16].replace(" ", "T")
         if end and (last is None or end > last):
             last = end
     return round(total, 4), (last + "Z" if last and not last.endswith("Z") else last), tuple(items)
 
 
-__all__ = ["Nebius", "SETTINGS", "as_json", "export_csvs", "export_reply", "find_url", "focus_total", "focus_totals",
-           "spot_price", "user_data"]
+__all__ = ["Nebius", "SETTINGS", "as_json", "export_csvs", "export_reply", "export_shape", "find_url", "focus_total",
+           "focus_totals", "spot_price", "user_data"]

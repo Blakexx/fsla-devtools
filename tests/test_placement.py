@@ -619,6 +619,10 @@ class Money(_Placement):
         #: the sandbox's rates, dollars an hour by their names: the GPU's 1.95, four cores at 0.1419, 32 GiB at 0.024
         self.assertAlmostEqual(found.dph, 1.95 + 4 * 0.1419 + 32 * 0.024, places=4)
         self.assertEqual(found.source, "Modal's rates (Workspace.billing.rates)")
+        #: the cost counts actual dollars at those rates once read; the settings' rates (`capped`) before and beside
+        self.assertAlmostEqual(provider.cost(60, 60), found.dph, places=4)
+        self.assertAlmostEqual(provider.capped(60, 60), 3.95 + 4 * 0.1419 + 32 * 0.024, places=4)
+        self.assertEqual(provider.price_read, found)
         self.assertEqual(self.modal(gpu="A100-80GB").rate_keys()["gpu"], "gpu_hour_cost_a100_80gb")
         self.assertIsNone(self.modal(gpu="none").rate_keys()["gpu"])
 

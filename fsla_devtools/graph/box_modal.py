@@ -37,8 +37,9 @@ THE IDLE END: with no action in flight and none started for the idle hold it is 
 `COLD_START_SECS` until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
 closes, so its platforms stop registering, and `bazel --gpu destroy` books it.
 
-THE MONEY: every running minute is booked at the settings' prices (`gpu_dph`, and `cpu_dph` a core, `mem_dph` a GiB,
-Modal's sandbox rates), against the spend book's ceiling, a start's own cap `run_usd` and the calendar month's
+THE MONEY: the book counts ACTUAL DOLLARS (Blake, 2026-12-02): every running minute at Modal's own rates (as `price`
+last read them; the settings' `gpu_dph`, `cpu_dph` a core, `mem_dph` a GiB where its rates do not answer), against the
+spend book's ceiling, a start's own cap `run_usd` and the calendar month's
 `month_usd`. ITS PRICE (`price`) is Modal's own rates (`Workspace.billing.rates()`: a sandbox's GPU-hour, core-hour and
 GiB-hour, each by its key, `rate_keys`), a key its rates lack the settings' rate, and the settings' estimate where its
 rates do not answer. ITS CREDITS (`credits_usd`, the plan's monthly credits) price a step at
@@ -374,6 +375,10 @@ class Modal:
 
     def __init__(self, settings: dict):
         self.s = settings
+        #: a running hour's dollars as Modal's rates last gave it (`price`), else None: the settings' rates stand in
+        self.rate: float | None = None
+        #: the real price `price` last read (None until it reads one, and where it only estimates)
+        self.price_read: Price | None = None
 
     # -- the calls -------------------------------------------------------------------------------------------------
 
@@ -403,8 +408,18 @@ class Modal:
     # -- the interface -----------------------------------------------------------------------------------------------
 
     def cost(self, running_minutes: float, minutes: float) -> float:
-        rate = self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
+        """ACTUAL DOLLARS: the running minutes at Modal's rates as last read (`price`), else the settings' rates. Never
+        calls the provider (the placer asks under its lock)."""
+        rate = self.capped_rate() if self.rate is None else self.rate
         return round(rate * running_minutes / 60.0, 4)
+
+    def capped_rate(self) -> float:
+        """The settings' own rates for the sandbox's shape, a running hour."""
+        return self.s["gpu_dph"] + self.s["cpu"] * self.s["cpu_dph"] + self.s["memory_gib"] * self.s["mem_dph"]
+
+    def capped(self, running_minutes: float, minutes: float) -> float:
+        """The same minutes at the settings' rates: the figure the book once booked every session at."""
+        return round(self.capped_rate() * running_minutes / 60.0, 4)
 
     def rate_keys(self) -> dict[str, str | None]:
         """The keys of Modal's rates this sandbox is priced by (`GPU_RATE`, `CPU_RATE`, `MEM_RATE`): its GPU's (none
@@ -437,7 +452,9 @@ class Modal:
         source = "Modal's rates (Workspace.billing.rates)"
         if absent:
             source += f"; absent from them: {', '.join(absent)}"
-        return Price(round(dph, 4), source)
+        self.rate = dph
+        self.price_read = Price(round(dph, 4), source, time.time())
+        return self.price_read
 
     def credits(self, month_used: float) -> float:
         """The month's credits left: `credits_usd` less the cycle's metered cost (Modal's summary, where it answers),

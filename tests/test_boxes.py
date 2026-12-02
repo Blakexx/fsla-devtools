@@ -11,6 +11,7 @@ machine config overrides and caps it; the minder records a start's cold start an
 downloads or reaches a host: the provider's CLI is a fake script."""
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 import os
@@ -118,10 +119,65 @@ class Book(_Box):
         self.assertEqual(boxes.Book(self.book).left(), 6.5)
         #: the book's line reads what is booked and what is spent of its ceiling from the book, and how the spent is made
         line = boxes.Book(self.book).summary()
-        self.assertIn("$2.50 booked; $3.50 spent of its $10.00 ceiling", line)
-        self.assertIn("billed $3.00 as of 2026-11-28T00:00Z + $0.50 booked since", line)
+        self.assertIn("$2.50 in its sessions; $3.50 spent of its $10.00 ceiling", line)
+        self.assertIn("billed $3.00 as of 2026-11-28T00:00Z + $0.50 of sessions since; 1 sessions still at cap prices", line)
         self.book.write_text(json.dumps({"ceiling": 10.0, "sessions": [{"date": "2026-11-27T00:00Z", "dollars": 2.0}]}))
-        self.assertIn("$2.00 booked; $2.00 spent of its $10.00 ceiling (nothing billed yet", boxes.Book(self.book).summary())
+        self.assertIn("$2.00 in its sessions; $2.00 spent of its $10.00 ceiling (nothing billed yet",
+                      boxes.Book(self.book).summary())
+
+    def test_the_bill_reprices_the_sessions_it_names_and_gives_the_month_in_actual_dollars(self):
+        """T366 (Blake, 2026-12-02: the budget is actual dollars): a session the bill's parts name counts its billed
+        dollars with its cap-price figure kept beside it, the month is the bill's month, the ceiling is checked against
+        the actual spend, and a session no part names stays at its cap prices (said)."""
+        sessions = [{"date": "2026-11-30T10:00Z", "vm": "vm-a", "minutes": 59.0, "dollars": 3.0},
+                    {"date": "2026-12-01T10:00Z", "vm": "vm-b", "minutes": 59.0, "dollars": 3.0},
+                    {"date": "2026-12-01T20:00Z", "vm": "vm-c", "minutes": 59.0, "dollars": 3.0}]
+        self.book.write_text(json.dumps({"ceiling": 10.0, "sessions": sessions}))
+        items = ({"start": "2026-11-30T09:00:00Z", "end": "2026-11-30T10:00:00Z", "dollars": 1.0, "resource": "vm-a"},
+                 {"start": "2026-12-01T09:00:00Z", "end": "2026-12-01T10:00:00Z", "dollars": 1.2, "resource": "vm-b"})
+        b = boxes.Book(self.book)
+        record = b.reconcile(boxes.Billed(2.2, "2026-12-01T12:00Z", "test", items=items))
+        self.assertEqual(record["repriced"], 2)
+        self.assertEqual(record["by_month"], {"2026-11": 1.0, "2026-12": 1.2})
+        data = b.read()["sessions"]
+        self.assertEqual([(s["dollars"], s.get("capped"), s.get("priced")) for s in data],
+                         [(1.0, 3.0, "billed"), (1.2, 3.0, "billed"), (3.0, None, None)])
+        #: spent is the bill plus the session since, at the cap prices (none priced), against a ceiling it no longer passes
+        self.assertEqual(b.spent(), 5.2)
+        self.assertEqual(b.month(dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)), 4.2)
+        self.assertEqual(b.month(dt.datetime(2026, 11, 15, tzinfo=dt.timezone.utc)), 1.0)
+        b.refuse(4.7)
+        with self.assertRaises(SystemExit):
+            b.refuse(4.9)
+        self.assertEqual(len(b.at_cap()), 1)
+        self.assertIn("1 sessions still at cap prices ($3.00)", b.summary())
+
+    def test_a_session_that_began_before_the_bill_s_date_is_in_the_bill_and_not_counted_again(self):
+        """A box's session is booked when it ends, after a bill's date it began before: its part of the bill is its price,
+        and spent counts it once, by the bill."""
+        self.book.write_text(json.dumps({"ceiling": 50.0, "sessions": [
+            {"date": "2026-12-02T18:25Z", "vm": "vm-l", "name": "box-l", "minutes": 727.0, "dollars": 16.0}]}))
+        items = ({"start": "2026-12-02T06:00:00Z", "end": "2026-12-02T18:00:00Z", "dollars": 6.0,
+                  "resource": "disk-9 box-l-boot"},)
+        b = boxes.Book(self.book)
+        b.reconcile(boxes.Billed(6.0, "2026-12-02T18:22Z", "test", items=items))
+        self.assertEqual((b.spent(), b.month(dt.datetime(2026, 12, 2, tzinfo=dt.timezone.utc))), (6.0, 6.0))
+        self.assertEqual(b.read()["sessions"][0]["capped"], 16.0)
+
+    def test_a_session_is_booked_at_its_real_price_with_its_cap_figure_beside_it(self):
+        class Priced:
+            price_read = boxes.Price(1.27, "the spot price")
+
+            def cost(self, running, minutes):
+                return round(1.27 * running / 60, 3)
+
+            def capped(self, running, minutes):
+                return round(2.52 * running / 60, 3)
+
+        self.assertEqual(gpu.session_price(Priced(), 60, 60),
+                         {"capped": 2.52, "price_dph": 1.27, "price_source": "the spot price", "priced": "price"})
+        Priced.price_read = None
+        self.assertEqual(gpu.session_price(Priced(), 60, 60), {"capped": 2.52})
 
     def test_a_missing_book_refuses(self):
         with self.assertRaises(SystemExit):
@@ -1564,8 +1620,21 @@ class NebiusCli(_Box):
         left = json.loads((self.dir / "state.json").read_text())["image"]
         self.assertEqual(sorted(left), sorted([made, "img-a", "img-x"]))
 
-    def test_the_cost_books_running_minutes_at_the_cap_and_every_minute_s_disk(self):
+    def test_the_cost_counts_running_minutes_at_the_spot_price_read_and_every_minute_s_disk(self):
+        #: no price read: the cap stands in; once `price` has read the spot price, the cost is actual dollars
         self.assertEqual(self.nebius.cost(60, 120), round((2.5 * 60 + 0.02 * 120) / 60, 3))
+        self.nebius.spot = 1.25
+        self.assertEqual(self.nebius.cost(60, 120), round((1.25 * 60 + 0.02 * 120) / 60, 3))
+        self.assertEqual(self.nebius.capped(60, 120), round((2.5 * 60 + 0.02 * 120) / 60, 3))
+
+    def test_the_price_read_is_the_spot_price_under_the_cap_and_prices_the_cost(self):
+        reply = {"items": [{"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "1.25"}},
+                           {"compute_instance": {"platform": "gpu-h100-sxm"}, "price": {"value": "3.10"}}]}
+        with mock.patch.object(self.nebius, "cli", return_value=(0, json.dumps(reply), "")):
+            found = self.nebius.price()
+        #: the highest of its regions' spot prices, capped at the policy's cap
+        self.assertEqual((found.dph, self.nebius.spot, self.nebius.price_read), (2.52, 2.5, found))
+        self.assertEqual(self.nebius.cost(60, 60), round(2.5 + 0.02, 3))
 
 
 if __name__ == "__main__":

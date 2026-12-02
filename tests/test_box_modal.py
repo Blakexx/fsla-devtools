@@ -542,7 +542,8 @@ class Lifecycle(_Modal):
         (folder / "ws.json").write_text(json.dumps({"workspace": "/ws", "locks": "x", "archives": [
             {"sha256": "cd" * 32, "urls": ["https://x/c.whl"], "kind": "zip", "name": "c"}]}))
         self.assertEqual(gpu.start(15), 0)
-        verbs = [v for v, _ in self.calls()]
+        #: (its rates read first: the book counts actual dollars)
+        verbs = [v for v, _ in self.calls() if v != "rates"]
         #: the Volume's markers read, its warm-up's sandbox run, then the GPU sandbox made: its mount holds the warm-up
         self.assertEqual(verbs[:3], ["warmed", "warm", "create"])
         warm = gpu.read_state("modal")["start"]["warm"]
@@ -567,7 +568,7 @@ class Lifecycle(_Modal):
         self.host([{"modal": self.settings(run_usd=0.5), "platforms": ["modal_h100", "modal_h100_exclusive"]}])
         with self.assertRaisesRegex(SystemExit, "a start's cap"):
             gpu.start(15)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual([v for v, _ in self.calls() if v != "rates"], [])
 
 
 class Sample(unittest.TestCase):

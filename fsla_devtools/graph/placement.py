@@ -589,7 +589,8 @@ class Prices:
         if settings.get("price_dph") is not None:
             return None
         cached = self.read().get(kind)
-        if cached and now - cached.get("at", 0) < PRICE_SECS:
+        #: a provider that counts actual dollars (`cost`) is read once by this process even where the cache is fresh
+        if cached and now - cached.get("at", 0) < PRICE_SECS and getattr(provider, "price_read", True) is not None:
             return cached
         found = provider.price()
         data = self.read()
@@ -1621,10 +1622,11 @@ class Placer:
         self.log_file.write(json.dumps({"t": round(self.now(), 1), "op": what, **record}, default=str) + "\n")
 
 
-def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None) -> str:
+def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None, force: bool = False) -> str:
     """THE RECONCILIATION of a provider's book (`Book.reconcile`), at most once a day: its billed total since the book's
     first session, where its API gives one, beside each session's booked and billed dollars where the provider's report
-    attributes them (`billed_sessions`). Says what it did."""
+    attributes them (`billed_sessions`), each session so attributed repriced at its billed dollars (T366: the book counts
+    actual dollars). `force` reads again within the day. Says what it did."""
     from fsla_devtools.graph import boxes
 
     book = boxes.book(kind, settings)
@@ -1634,7 +1636,7 @@ def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None
         return f"not reconciled: {missing}"
     last = (data.get("billed") or {}).get("checked")
     stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now or time.time()))
-    if last and last[:10] == stamp[:10]:
+    if last and last[:10] == stamp[:10] and not force:
         return f"reconciled today ({data['billed']['as_of']}: ${data['billed']['dollars']:.2f})"
     if not hasattr(provider, "billed"):
         return "not reconciled: its provider gives no billed total"
@@ -1647,7 +1649,9 @@ def reconcile(kind: str, settings: dict, provider: Any, now: float | None = None
         return f"not reconciled: {billed.source}: {billed.why}"
     record = book.reconcile(billed)
     return (f"reconciled: billed ${record['dollars']:.2f} as of {record['as_of']} ({record['source']}), "
-            f"booked ${record['booked_to_then']:.2f} to then")
+            f"counted ${record['booked_to_then']:.2f} to then; {record.get('repriced', 0)} of "
+            f"{record.get('sessions_in_bill', 0)} sessions repriced at their billed "
+            f"dollars, by month {record.get('by_month', 'unknown')}")
 
 
 # -- the server ------------------------------------------------------------------------------------------------------

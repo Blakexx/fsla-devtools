@@ -1009,6 +1009,21 @@ def environment_digest(where: Path | None = None) -> str | None:
     return digest.hexdigest()[:16]
 
 
+def priced_provider(kind: str, settings: dict) -> object:
+    """The provider with its real price read (`price`: Nebius's spot price, Modal's rates), so that `cost` counts actual
+    dollars (Blake, 2026-12-02); a price that is not read leaves `cost` at the provider's cap prices, said once."""
+    provider = boxes.provider(kind, settings)
+    if not hasattr(provider, "price"):
+        return provider
+    try:
+        found = provider.price()
+        if found.source.startswith("estimate"):
+            print(f"gpu: {kind}'s real price was not read ({found.source}): its cap prices stand in", file=sys.stderr)
+    except (OSError, SystemExit, ValueError, subprocess.SubprocessError) as unread:
+        print(f"gpu: {kind}'s real price was not read ({unread}): its cap prices stand in", file=sys.stderr)
+    return provider
+
+
 def hold_bound(provider: object, settings: dict, book: boxes.Book, box: dict, minutes: float,
                now: float | None = None) -> float:
     """The most a box may hold idle, seconds: what is left of its lifetime (its start's `minutes` from its making) and
@@ -1036,7 +1051,7 @@ def mind(kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
     kind, settings, _, _ = _served(kind)
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     book = boxes.book(kind, settings)
     first = read_state(kind)
     if not first:
@@ -1177,7 +1192,7 @@ def start(minutes: int | None, kind: str | None = None, for_secs: int | None = N
     #: THE STARTING COMMAND's id (`--command`, which the router's placer passes: `placement.COMMAND_HEADER`) and its
     #: process: in the box's name (`boxes.box_name`) and the router's box log (`boxlog`); none owns the box
     kind, settings, names, entry = _served(kind)
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     minutes = minutes or settings["minutes"]
     book = boxes.book(kind, settings)
     limits = provider.limits() if hasattr(provider, "limits") else {}
@@ -1371,7 +1386,7 @@ def stop(kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
     kind, settings, _, _ = _served(kind)
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     with host.file_lock(LOCK, label="gpu stop"):
         state = read_state(kind)
         box = _box(state)
@@ -1413,7 +1428,7 @@ def destroy(kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
     kind, settings, _, _ = _served(kind)
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     with host.file_lock(LOCK, label="gpu destroy"):
         state = read_state(kind)
         box = _box(state)
@@ -1433,6 +1448,19 @@ def destroy(kind: str | None = None) -> int:
     return 0
 
 
+def session_price(provider: object, running: float, minutes: float) -> dict:
+    """How a session's dollars were made, for its record in the book (ACTUAL DOLLARS): `capped`, the same minutes at the
+    cap prices the book once booked at; `price_dph`, the real price of a running hour it was counted at and its
+    `price_source`, and `priced` "price" -- or none of the last three where the provider's price was not read, the
+    session then at its cap prices, to be repriced by its provider's bill (`Book.reconcile`)."""
+    capped = provider.capped(running, minutes) if hasattr(provider, "capped") else None
+    out = {"capped": capped} if capped is not None else {}
+    found = getattr(provider, "price_read", None)
+    if found:
+        out.update({"price_dph": found.dph, "price_source": found.source, "priced": "price"})
+    return out
+
+
 def _book_session(kind: str, settings: dict, provider: object, state: dict, box: boxes.Box,
                   gone: bool) -> tuple[float, float, float, boxes.Book]:
     """A box's session booked (`destroy`, and a start that finds its recorded box ended itself): its minutes, running
@@ -1447,6 +1475,7 @@ def _book_session(kind: str, settings: dict, provider: object, state: dict, box:
     book.record({
         "vm": box.id, "name": box.name, "purpose": state.get("purpose", "bazel --gpu"), "minutes": round(minutes, 1),
         "running_minutes": round(running, 1), "dollars": dollars, "gone": gone, "phases": box.phases,
+        **session_price(provider, running, minutes),
         **({"image": state["image"]} if state.get("image") else {}),
         **({"end": state["end"]} if state.get("end") else {}),
         **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
@@ -1462,7 +1491,7 @@ def image(family: str, kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
     kind, settings, names, _ = _served(kind)
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     with host.file_lock(LOCK, label="gpu image"):
         state = read_state(kind)
         box = _box(state)
@@ -1531,7 +1560,7 @@ def status(kind: str | None = None) -> int:
         print(f"gpu: no {kind} box")
         return 0
     box = boxes.Box.from_json(state["box"])
-    provider = boxes.provider(kind, settings)
+    provider = priced_provider(kind, settings)
     seen = provider.status(box)
     print(f"gpu: {kind} box {box.id} ({box.name}): {seen.state} at {seen.address} (verified {seen.verified}); this "
           f"machine says {state['state']}; tunnel "
@@ -1544,6 +1573,12 @@ def status(kind: str | None = None) -> int:
         print(f"gpu: worker {' '.join(worker.stdout.split())}")
         _log_egress(kind, settings, state, provider)
     book = boxes.book(kind, settings)
+    if state.get("state") == "running":
+        #: the session still running counts its minutes at the real price (it is booked when it ends)
+        running = box.running_secs + (time.time() - box.running_since if box.running_since else 0.0)
+        found = getattr(provider, "price_read", None)
+        print(f"gpu: this session so far ${provider.cost(running / 60, (time.time() - box.created) / 60):.2f}, "
+              f"counted at " + (f"${found.dph:.2f} a running hour ({found.source})" if found else "the cap prices"))
     print(f"gpu: {book.summary()}, ${book.month():.2f} this month")
     return 0
 
@@ -1566,8 +1601,10 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("boxes", help="the boxes the router's log says are up now, with their state and idle time")
     p.add_argument("--json", action="store_true")
     sub.add_parser("price", help="the provider's price: its source of truth's, else its estimate, and the config's")
-    sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives one, "
-                   "and the placer's holds against its live steps")
+    p = sub.add_parser("reconcile", help="reconcile the provider's book against its billed total, where its API gives "
+                       "one (the sessions its bill names repriced at their billed dollars), and the placer's holds "
+                       "against its live steps")
+    p.add_argument("--force", action="store_true", help="read the bill again though it was read today")
     sub.add_parser("status", help="the box by its provider's two reads, the tunnel and the worker")
     sub.add_parser("stop", help="close the tunnel and stop the box, keeping its disk")
     sub.add_parser("destroy", help="end its session, close the tunnel, destroy the box and its disk (two reads) and "
@@ -1594,7 +1631,7 @@ def main(argv: list[str]) -> int:
                   + (f"; the machine config's price_dph ${settings['price_dph']:.4f} replaces it"
                      if settings.get("price_dph") is not None else ""))
         else:
-            print(f"gpu: {kind}'s book {placement.reconcile(kind, settings, provider)}")
+            print(f"gpu: {kind}'s book {placement.reconcile(kind, settings, provider, force=a.force)}")
             _reap_holds()
         return 0
     if a.action == "ssh":
