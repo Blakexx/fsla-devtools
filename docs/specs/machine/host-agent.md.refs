@@ -1,6 +1,6 @@
 {"python": "3.11"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "c0e75bb6a6cf1287", "target": "docs/guides/build-limit.md#the-builds-limit"}
-{"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "3c42c37818ac016a", "target": "docs/specs/machine/config-and-locks.md#the-dev-config-and-the-machines-locks"}
+{"pinned_at": "adf5ef6aa0a9", "reviewed": true, "sha256": "c3c4267f4cbe755b", "target": "docs/specs/machine/config-and-locks.md#the-dev-config-and-the-machines-locks"}
 {"pinned_at": "2914eef9b17d", "reviewed": true, "sha256": "d63b246f72e91189", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "68df9cd1a6e29c83", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "978f526f4d20c33d", "target": "docs/specs/router/worker.md#the-one-worker"}
