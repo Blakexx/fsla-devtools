@@ -2,9 +2,10 @@
 a fake lock table and a fake cgroup tree, never a live slice (the live one is `fsla_devtools.graph.limit_trial`).
 
 - ONE MACHINE MEMORY BUDGET (Blake, 2026-12-02): the machine's memory less the headroom (an eighth, at least 2 GiB,
-  where the machine names none) split into the desk's worker containers (the CPU worker a third of the budget, the
-  cards a quarter over them, where the desk names none; whole 256 MiB) and the builds, the rest -- so the parts'
-  ceilings sum under the machine's memory; a part below its floor is red and the builds' refused.
+  where the machine names none) split into the desk's one part (Blake, 2026-12-02: the desk runs one worker, one
+  memory part; a third of the budget where the desk names none, whole 256 MiB, every card in it) and the builds, the
+  rest -- so the parts' ceilings sum under the machine's memory; a part below its floor is red and the builds'
+  refused; a card worker's part of an older pin (`gpu_memory_gb`) is never read.
 - The builds' budget is their part: the machine's CPUs less the headroom, MemoryMax the builds' part, MemoryHigh a
   little below, MemorySwapMax the swap cap (a third of the swap where it names none, never past it); the slice's unit
   file and each server's `--local_resources` say it.
@@ -86,35 +87,36 @@ class Limit(unittest.TestCase):
 
 
 class Budget(Limit):
-    #: the fake machine's 24000 MB: the headroom an eighth (3000), the budget 21000, the default router's desk CPU worker
-    #: a third of it in whole 256 MiB (6912), no card, the builds the rest
-    def test_the_budget_is_split_into_the_desk_workers_and_the_builds(self):
+    #: the fake machine's 24000 MB: the headroom an eighth (3000), the budget 21000, the default router's desk worker a
+    #: third of it in whole 256 MiB (6912), the builds the rest
+    def test_the_budget_is_split_into_the_desk_s_one_part_and_the_builds(self):
         self.assertEqual((self.parts.machine_mb, self.parts.headroom_mb, self.parts.budget_mb), (24000, 3000, 21000))
-        self.assertEqual(self.parts.workers, {"cpu": 6912})
+        self.assertEqual(self.parts.workers, {"desk": 6912})
         self.assertEqual(self.parts.builds_mb, 21000 - 6912)
         self.assertEqual(self.parts.headroom_mb + sum(self.parts.workers.values()) + self.parts.builds_mb, 24000)
         self.assertEqual(self.parts.red(), [])
         self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=14088 - bl.MAX_ABOVE_MB, max_mb=14088,
                                            reserve_mb=24000 - 14088 + bl.MAX_ABOVE_MB, swap_mb=2048))
 
-    def test_a_stated_headroom_and_stated_workers_are_their_parts(self):
+    def test_a_stated_headroom_and_a_stated_desk_part_are_their_parts_and_the_cards_take_none(self):
         self.mode("machine", memory_headroom_gb=2)
         parts = bl.split(meminfo=self.meminfo)
-        self.assertEqual((parts.headroom_mb, parts.workers), (2048, {"cpu": (24000 - 2048) // 3 // 256 * 256}))
+        self.assertEqual((parts.headroom_mb, parts.workers), (2048, {"desk": (24000 - 2048) // 3 // 256 * 256}))
         self.assertIn("host.memory_headroom_gb", parts.text())
-        desk = {"desk": {"platforms": ["host"], "memory_gb": 4, "gpu_memory_gb": 6}}
+        #: two cards and an older pin's card part: the one worker's part is the desk's alone, every card in it
+        desk = {"desk": {"platforms": ["host"], "memory_gb": 8, "gpu_memory_gb": 6, "gpu_cpus": 4}}
         card = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-a", "driver": "610.88", "compute_cap": "8.6",
                 "memory_mib": 12288}
-        self.mode("machine", devices=[card, {**card, "uuid": "GPU-b"}])
+        self.mode("machine", memory_headroom_gb=2, devices=[card, {**card, "uuid": "GPU-b"}])
         parts = bl.split(desk, meminfo=self.meminfo)
-        self.assertEqual(parts.workers, {"cpu": 4096, "gpu0": 6144, "gpu1": 6144})
-        self.assertEqual(parts.builds_mb, 21000 - 4096 - 2 * 6144)
-        self.assertIn("desk gpu1 worker 6144M (host.router.desk.gpu_memory_gb)", parts.text())
-        #: the cards' default: a quarter of the budget over them
-        parts = bl.split({"desk": {"platforms": ["host"]}}, meminfo=self.meminfo)
-        self.assertEqual((parts.workers["gpu0"], parts.workers["gpu1"]), (2560, 2560))
+        self.assertEqual(parts.workers, {"desk": 8192})
+        self.assertEqual(parts.builds_mb, 24000 - 2048 - 8192)
+        self.assertIn("the desk's worker 8192M (host.router.desk.memory_gb)", parts.text())
+        self.assertNotIn("gpu", parts.text())
+        self.assertEqual(bl.split({"desk": {"platforms": ["host"]}}, meminfo=self.meminfo).workers,
+                         {"desk": (24000 - 2048) // 3 // 256 * 256})
         #: a desk that runs no steps has no workers: the builds take the whole budget
-        self.assertEqual(bl.split({"desk": {"platforms": []}}, meminfo=self.meminfo).builds_mb, 21000)
+        self.assertEqual(bl.split({"desk": {"platforms": []}}, meminfo=self.meminfo).builds_mb, 24000 - 2048)
 
     def test_a_split_leaving_a_part_below_its_floor_is_red_and_the_builds_refused(self):
         greedy = bl.split({"desk": {"platforms": ["host"], "memory_gb": 18}}, meminfo=self.meminfo)
@@ -123,7 +125,7 @@ class Budget(Limit):
         with self.assertRaisesRegex(SystemExit, "leaves the builds .* below 4096 MB"):
             bl.budget(cpus=16, meminfo=self.meminfo, parts=greedy)
         tiny = bl.split({"desk": {"platforms": ["host"], "memory_gb": 0.5}}, meminfo=self.meminfo)
-        self.assertEqual(tiny.red(), ["the desk's cpu worker's part 512 MB is below 1024 MB"])
+        self.assertEqual(tiny.red(), ["the desk's worker's part 512 MB is below 1024 MB"])
         rows = bl.checks(parts=greedy)
         self.assertEqual(len(rows), 1)
         self.assertFalse(rows[0][0])

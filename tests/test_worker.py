@@ -54,9 +54,9 @@ class Action(unittest.TestCase):
         self.action.mkdir(parents=True)
 
     def run_action(self, command: list[str], sandbox: list[str], gpu: str | None = None, memory_mb: int | None = None,
-                   **env) -> subprocess.CompletedProcess:
+                   cards: list[dict] | None = None, **env) -> subprocess.CompletedProcess:
         (self.etc / "action.env").write_text(worker.action_env(str(self.work), sandbox, "/agent", gpu, 2,
-                                                               memory_mb=memory_mb, slots=3))
+                                                               memory_mb=memory_mb, slots=3, cards=cards))
         clean = {"PATH": os.environ["PATH"], **env}
         return subprocess.run([str(self.layer / "bin" / "fsla-action"), *command], cwd=self.action, env=clean,
                               capture_output=True, text=True, timeout=60)
@@ -150,6 +150,39 @@ class Action(unittest.TestCase):
         done = self.run_action(["bash", "-c", 'env | grep -c "^FSLA_MEMORY\\|^FSLA_SLOTS" > out || true'], [], None, 2048,
                                FSLA_MEMORY="1GB")
         self.assertEqual((done.returncode, (self.action / "out").read_text().strip()), (0, "0"), done.stderr)
+
+    def test_the_desk_s_one_worker_offers_a_gpu_step_the_cards_that_serve_it_and_a_cpu_step_none(self):
+        """Blake, 2026-12-02: the desk runs one worker, every card offered: a GPU step holds the GPU lock of a card that
+        serves its architecture and the card it names -- one card, pinned to it; several, the agent's choice of the
+        first free -- a step no card serves is refused at once, and a CPU step holds no card and sees none."""
+        from fsla_devtools.agent import server
+
+        cards = [{"uuid": "GPU-a", "arch": "sm_86", "card": "rtx_3080_ti"},
+                 {"uuid": "GPU-b", "arch": "sm_86", "card": "rtx_3080_ti"},
+                 {"uuid": "GPU-h", "arch": "sm_90a", "card": "h100_80gb_hbm3"}]
+
+        def last() -> str:
+            return (self.layer / "held.log").read_text().splitlines()[-1]
+
+        see = ["bash", "-c", 'echo "[${CUDA_VISIBLE_DEVICES-unset}]" > out']
+        done = self.run_action(see, [], None, 4096, cards, FSLA_GPU_ARCH="sm_90a", FSLA_GPU_EXCLUSIVE="granted")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--gpu exclusive --card GPU-h --memory ", last())
+        self.assertEqual((self.action / "out").read_text(), "[GPU-h]\n")
+        #: two cards of its kind: both offered, the agent's grant pins it
+        self.run_action(["true"], [], None, 4096, cards, FSLA_GPU_ARCH="sm_86")
+        self.assertIn("--gpu shared --card GPU-a --card GPU-b --memory ", last())
+        done = self.run_action(["touch", "ran"], [], None, 4096, cards, FSLA_GPU_ARCH="sm_86",
+                               FSLA_GPU_CARD="h100_80gb_hbm3")
+        self.assertEqual(done.returncode, server.REFUSED, done.stderr)
+        self.assertIn("no card of this worker", done.stderr)
+        self.assertFalse((self.action / "ran").exists())
+        #: a CPU step and a GPU test's XML spawn: no card held, none seen
+        done = self.run_action(see, [], None, 4096, cards)
+        self.assertEqual((done.returncode, (self.action / "out").read_text()), (0, "[]\n"), done.stderr)
+        self.assertNotIn("--gpu", last())
+        self.run_action([str(self.action / "tools/test/generate-xml.sh")], [], None, 4096, cards, FSLA_GPU_ARCH="sm_86")
+        self.assertNotIn("--gpu", last())
 
     def test_a_gpu_need_on_a_worker_with_no_gpu_is_refused_at_once_as_a_routing_bug(self):
         from fsla_devtools.agent import server
@@ -418,6 +451,7 @@ class SecondLayer(unittest.TestCase):
         self.end("exclusive", "cpu1", "cpu2")
         self.until({"shared2"}, "the shared step did not run once the exclusive one ended")
         self.end("shared2")
+        self.until(set(), "the shared step did not end")
 
     def test_a_step_that_does_not_fit_the_worker_s_memory_waits_and_one_past_its_part_is_refused(self):
         """Blake, 2026-12-02: the worker enforces each action's declared memory need against its part of the machine's
@@ -436,6 +470,90 @@ class SecondLayer(unittest.TestCase):
         self.assertIn("more than this worker's (the cpu worker) whole part of the machine's memory budget, 1000 MB",
                       refused.stderr.read())
         self.end("more")
+        self.until(set(), "the waiting step did not end")
+
+
+
+class OneWorker(SecondLayer):
+    """Blake, 2026-12-02: THE DESK RUNS ONE WORKER -- all its cores, one memory part, every card offered; GPU actions
+    serialize per card by the GPU lock and CPU actions share by the per-action memory accounting. Its entrypoint with
+    the real host agent of two cards: CPU and GPU actions side by side on the one worker, each GPU action on a card that
+    frees for it, every action's memory held against the one part."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "two").mkdir()
+        self.agent = fake_agent.Agent(self, self.root / "two", slots=2, card=None,
+                                      uuids=(fake_agent.CARD_A, fake_agent.CARD_B))
+        self.cards = [{"uuid": u, "arch": "sm_86", "card": "rtx_3080_ti"} for u in (fake_agent.CARD_A, fake_agent.CARD_B)]
+
+    def desk(self, name: str, **needs) -> subprocess.Popen:
+        """An action of the desk's one worker (a 2000 MB part, 2 CPU slots and each card's 2: a share 333 MB)."""
+        etc = self.etc / "desk"
+        script = self.root / "fsla-action-desk"
+        if not script.exists():
+            etc.mkdir()
+            (etc / "action.env").write_text(worker.action_env(str(self.work), [], str(self.agent.dir), None, 2,
+                                                              door=False, memory_mb=2000, slots=6, cards=self.cards,
+                                                              name="the desk's worker"))
+            entry = self.layer / "bin" / "fsla-action"
+            script.write_text(entry.read_text().replace(str(self.etc) + "/action.env", str(etc) + "/action.env"))
+            script.chmod(0o755)
+        here = self.work / name / "work"
+        here.mkdir(parents=True)
+        env = {"PATH": os.environ["PATH"], **{f"FSLA_{k.upper()}": v for k, v in needs.items()}}
+        proc = subprocess.Popen([str(script), sys.executable, "-c", STEP, str(self.marks), name], cwd=here, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait(), proc.stdout.close(),
+                                 proc.stderr.close()))
+        self.procs.append(proc)
+        return proc
+
+    def test_gpu_actions_take_a_free_card_each_and_wait_for_one_while_cpu_actions_run_beside_them(self):
+        for name in ("x1", "x2"):
+            self.desk(name, gpu_arch="sm_86", gpu_exclusive="granted")
+        self.desk("cpu1")
+        self.until({"x1", "x2", "cpu1"}, "two exclusive GPU actions did not take a card each beside a CPU action")
+        holders = self.agent_status()["cards"]
+        self.assertEqual({c: held["gpu"]["exclusive"] for c, held in holders.items()},
+                         {fake_agent.CARD_A: True, fake_agent.CARD_B: True})
+        self.desk("x3", gpu_arch="sm_86", gpu_exclusive="granted")
+        self.desk("cpu2")
+        self.until({"x1", "x2", "cpu1", "cpu2"}, "a CPU action waited on the cards")
+        self.stays({"x1", "x2", "cpu1", "cpu2"}, "a third exclusive action ran beside two on two cards")
+        self.end("x2")
+        self.until({"x1", "x3", "cpu1", "cpu2"}, "the waiting GPU action did not take the card freed")
+        self.end("x1", "x3", "cpu1", "cpu2")
+        self.until(set(), "the actions did not end")
+        for proc in self.procs:
+            self.assertEqual(proc.wait(timeout=10), 0, proc.stderr.read())
+
+    def test_cpu_and_gpu_actions_share_the_one_memory_part(self):
+        self.desk("sanitizer", gpu_arch="sm_86", memory="1500MB")
+        self.until({"sanitizer"}, "the GPU action that fits did not run")
+        self.desk("small")
+        self.until({"sanitizer", "small"}, "a CPU action's share did not fit beside it")
+        self.desk("big", memory="600MB")
+        self.stays({"sanitizer", "small"}, "a CPU action ran past the one part beside a GPU action")
+        self.end("sanitizer")
+        self.until({"small", "big"}, "the CPU action did not run once the GPU action's memory was free")
+        self.end("small", "big")
+        self.until(set(), "the actions did not end")
+
+    def agent_status(self) -> dict:
+        from fsla_devtools import agent
+        from fsla_devtools.agent import server
+
+        conn = agent.connect(self.agent.dir / server.SOCKET)
+        try:
+            return conn.call("status")
+        finally:
+            conn.close()
+
+    #: SecondLayer's own cases run against its own workers; this class's are the one worker's alone
+    test_cpu_actions_run_at_once_and_a_quiet_step_runs_alone = None
+    test_an_exclusive_step_has_its_card_alone_while_cpu_actions_run_beside_it = None
+    test_a_step_that_does_not_fit_the_worker_s_memory_waits_and_one_past_its_part_is_refused = None
 
 
 if __name__ == "__main__":

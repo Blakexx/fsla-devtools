@@ -791,7 +791,7 @@ SM86 = {"name": "sm86", "arch": "sm_86", "backend": "executor", "grants": ["gpu_
 
 
 class _Desk(_Placement):
-    """A router whose desk runs steps on its card (`router.desk_gpus`), beside a Nebius box."""
+    """A router whose desk runs steps on its one worker and its card (`router.desk_gpus`), beside a Nebius box."""
 
     def configure_desk(self, devices: list[dict] | None = None, **host):
         executors = [
@@ -819,8 +819,7 @@ class _Desk(_Placement):
             timeout: float = 60.0) -> dict:
         props = {"gpu_arch": arch, "gpu_image": router.box_image(), "gpu_slots": "1",
                  **dict.fromkeys(grants, "granted")}
-        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0", "NEBIUS_0",
-                                                                                          "DESK"],
+        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK", "NEBIUS_0"],
                                    "timeout_s": timeout, "properties": props, "command_digest": f"step-{operation}",
                                    "attempt": 0, "tried": []})
 
@@ -833,26 +832,30 @@ class _Desk(_Placement):
 
 
 class DeskCards(_Desk):
-    """Blake, 2026-11-29: under the router the desk is one more provider -- a local worker per listed GPU, offering that
-    card's architecture and capabilities, placed by cost like any provider (no money, warm); the busy desk priced by its
-    queue's wait."""
+    """Blake, 2026-11-29: under the router the desk is one more provider, offering each listed card's architecture and
+    capabilities, placed by cost like any provider (no money, warm); the busy desk priced by its queue's wait; and
+    2026-12-02: the desk runs ONE worker -- all its cores, one memory part, every card offered -- GPU steps serialized
+    per card by the GPU lock, CPU steps sharing by the per-action memory accounting."""
 
     def test_a_step_its_card_serves_goes_to_the_desk_at_no_money_over_a_warm_box(self):
         self.configure_desk()
         self.warm("nebius")
-        self.assertEqual(self.gpu(), {"scheduler": "DESK_GPU_0"})
-        card = self.option("DESK_GPU_0")
-        self.assertEqual((card["money"], card["start_wait"], card["queue_wait"]), (0.0, 0.0, 0.0))
-        self.assertIn("RTX 3080 Ti", card["price_source"])
-        #: the desk executor runs no GPU work
+        self.assertEqual(self.gpu(), {"scheduler": "DESK"})
+        desk = self.option("DESK")
+        self.assertEqual((desk["money"], desk["start_wait"], desk["queue_wait"], desk["card"]), (0.0, 0.0, 0.0, 0))
+        self.assertIn("RTX 3080 Ti", desk["price_source"])
+        self.assertEqual(self.placer.reserved["g-1"].card, 0)
+        #: a desk without a card runs no GPU work
+        self.configure_desk(devices=[])
+        self.gpu("g-2")
         self.assertIn("it has no GPU", self.option("DESK")["why"])
 
     def test_no_step_is_placed_where_one_of_its_needs_cannot_be_served(self):
         """THE ROUTER IS THE FIRST LAYER (Blake, 2026-11-29: "ideally the router should guarantee this doesn't happen,
         but it's good to have multiple layers of trust"; the worker refuses the rest): for every need set, the
-        executors the route sends it to and the placer takes are only those that offer every need -- a desk card its
-        architecture and grants, a box a platform granting them (its clock lock only where its host agent offers
-        it), never the desk's CPU worker nor BuildBuddy GPU work."""
+        executors the route sends it to and the placer takes are only those that offer every need -- the desk a card
+        of its architecture and grants, a box a platform granting them (its clock lock only where its host agent
+        offers it), never BuildBuddy GPU work."""
         import itertools
 
         from fsla_devtools import needs
@@ -878,9 +881,10 @@ class DeskCards(_Desk):
                     if not option.ok:
                         continue
                     entry = self.placer.entries[scheduler]
-                    if entry["kind"] == placement.DESK_GPU:
-                        offers = [entry["card"]["arch"], *entry["card"]["grants"]]
-                    elif entry["kind"] in (placement.DESK, placement.BUILDBUDDY):
+                    if entry["kind"] == placement.DESK:
+                        card = entry["cards"][option.card]
+                        offers = [card["arch"], *card["grants"]]
+                    elif entry["kind"] == placement.BUILDBUDDY:
                         offers = []
                     else:
                         offers = [w for p in entry["platforms"] if p["properties"].items() <= props.items()
@@ -895,75 +899,123 @@ class DeskCards(_Desk):
         self.warm("nebius")
         self.assertEqual(self.gpu(arch="sm_90a", grants=()), {"scheduler": "NEBIUS_0"})
         self.assertIn("its card (NVIDIA GeForce RTX 3080 Ti) is sm_86, the step needs sm_90a",
-                      self.option("DESK_GPU_0")["why"])
+                      self.option("DESK")["why"])
         #: a grant the card lacks (no agent here offers the clock lock) is refused too; a quiet host the card serves
         #: (the machine's agent offers its quiet lock), the whole desk drained for it
         refused = self.gpu(operation="g-2", grants=("gpu_exclusive", "gpu_clock_lock"))["refused"]
-        self.assertIn("desk_gpu: its card offers no gpu_clock_lock (it grants gpu_exclusive, host_quiet)", refused)
+        self.assertIn("desk: its card offers no gpu_clock_lock (it grants gpu_exclusive, host_quiet)", refused)
         self.placer.reserved["cpu"] = placement.Reserved("cpu", "DESK", "desk", 0.0, self.now + 4000, 0, slots=0,
                                                          begin=self.now - 60, end=self.now + 300, cpu=1)
         self.gpu(operation="g-3", grants=("gpu_exclusive", "host_quiet"))
-        card = self.option("DESK_GPU_0")
-        self.assertTrue(card["ok"], card["why"])
-        self.assertAlmostEqual(card["queue_wait"], 300.0)
+        desk = self.option("DESK")
+        self.assertTrue(desk["ok"], desk["why"])
+        self.assertAlmostEqual(desk["queue_wait"], 300.0)
+        #: while it runs it holds the desk whole: a CPU step waits for it
+        held = self.placer.reserved["g-3"]
+        self.assertTrue(held.quiet)
+        cpu = self.placer.step({"properties": {"OSFamily": "Linux"}, "timeout_s": 60, "command_digest": "c"})
+        self.assertGreaterEqual(self.placer._assess("DESK", cpu).queue_wait, held.end - self.now - 1e-6)
         self.placer.reserved.pop("g-3", None)
         del self.placer.reserved["cpu"]
         #: and with nothing else to take it, the refusal names the card's reason
-        refused = self.placer.handle({"op": "place", "operation": "g-4", "candidates": ["DESK_GPU_0"],
+        refused = self.placer.handle({"op": "place", "operation": "g-4", "candidates": ["DESK"],
                                       "timeout_s": 60, "properties": {"gpu_arch": "sm_90a"}, "attempt": 0})
-        self.assertIn("desk_gpu: its card (NVIDIA GeForce RTX 3080 Ti) is sm_86", refused["refused"])
+        self.assertIn("desk: its card (NVIDIA GeForce RTX 3080 Ti) is sm_86", refused["refused"])
 
     def test_two_exclusive_steps_queue_on_the_one_card_and_the_second_is_priced_by_its_wait(self):
         self.configure_desk()
-        self.placer.handle({"op": "done", "operation": "x", "scheduler": "DESK_GPU_0", "outcome": "result",
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "DESK", "outcome": "result",
                             "command_digest": "step-g-1", "duration_s": 300.0})
-        self.placer.handle({"op": "done", "operation": "y", "scheduler": "DESK_GPU_0", "outcome": "result",
+        self.placer.handle({"op": "done", "operation": "y", "scheduler": "DESK", "outcome": "result",
                             "command_digest": "step-g-2", "duration_s": 300.0})
-        self.assertEqual(self.gpu("g-1"), {"scheduler": "DESK_GPU_0"})
+        self.assertEqual(self.gpu("g-1"), {"scheduler": "DESK"})
         #: an exclusive step asks every slot of the card (the GPU lock's shared holders): the second waits the first's
         #: expected run, priced at the time value, and still costs less than a cold box's start
-        self.assertEqual(self.gpu("g-2"), {"scheduler": "DESK_GPU_0"})
-        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 300.0)
+        self.assertEqual(self.gpu("g-2"), {"scheduler": "DESK"})
+        self.assertAlmostEqual(self.option("DESK")["queue_wait"], 300.0)
         #: a shared step asks one slot, free only once both have run: 600 s of waiting, so a cold box takes it
         self.assertEqual(self.gpu("s-1", grants=()), {"scheduler": "NEBIUS_0"})
-        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 600.0)
+        self.assertAlmostEqual(self.option("DESK")["queue_wait"], 600.0)
 
-    def test_a_card_s_worker_counts_a_large_need_and_refuses_one_past_its_part(self):
-        """The sanitizer's large need (fsla's `//tests:sanitizer`) on the card's worker of 6 GiB and two slots: it holds
-        4 GiB of it, so a second step stating 3 GiB waits for it on the card; one stating 8 GiB is no candidate there."""
+    def test_cpu_steps_beside_a_gpu_step_wait_for_its_slots_never_and_share_its_memory(self):
+        """THE ONE WORKER (Blake, 2026-12-02): a GPU step holds its card's slots alone, so CPU steps take the CPU slots
+        beside it at once; its memory is the one part's, so a CPU step that does not fit beside it waits."""
+        self.configure_desk()
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "step-g-1", "duration_s": 300.0})
+        self.assertEqual(self.gpu("g-1"), {"scheduler": "DESK"})
+        cpu = self.placer.step({"properties": {"OSFamily": "Linux"}, "timeout_s": 60, "command_digest": "c"})
+        option = self.placer._assess("DESK", cpu)
+        self.assertEqual((option.ok, option.queue_wait, option.card), (True, 0.0, -1))
+        #: the GPU step held a slot's share of the one part: the part over the worker's actions at once (2 CPU slots
+        #: and the card's 2)
+        entry = self.placer.entries["DESK"]
+        self.assertEqual(entry["inflight"], 4)
+        self.assertEqual(self.placer.reserved["g-1"].memory, entry["capacities"]["memory"] // 4)
+        whole = entry["capacities"]["memory"] * placement.MEMORY_UNIT_MB
+        big = self.placer.step({"properties": {"OSFamily": "Linux", "EstimatedMemory": f"{whole - 256}MB"},
+                                "timeout_s": 60, "command_digest": "big"})
+        self.assertAlmostEqual(self.placer._assess("DESK", big).queue_wait, 300.0)
+
+    def test_a_step_queues_on_the_serving_card_that_frees_first(self):
+        """Two cards of one kind in the one worker: an exclusive step on card 0 leaves card 1 free, so the next is
+        queued on card 1 at once; a step naming the card (`gpu_card`) only on a card of that model."""
+        twin = {**CARD, "uuid": "GPU-twin"}
+        self.configure_desk(devices=[CARD, twin])
+        self.assertEqual([c["uuid"] for c in self.placer.entries["DESK"]["cards"]], [CARD["uuid"], "GPU-twin"])
+        self.placer.handle({"op": "done", "operation": "x", "scheduler": "DESK", "outcome": "result",
+                            "command_digest": "step-g-1", "duration_s": 300.0})
+        self.gpu("g-1")
+        self.assertEqual((self.option("DESK")["card"], self.placer.reserved["g-1"].card), (0, 0))
+        self.gpu("g-2")
+        self.assertEqual((self.option("DESK")["card"], self.option("DESK")["queue_wait"]), (1, 0.0))
+        #: the third waits for the card that frees first: card 1's step, its expected run its 60 s timeout
+        self.gpu("g-3")
+        self.assertEqual(self.option("DESK")["card"], 1)
+        self.assertAlmostEqual(self.option("DESK")["queue_wait"], 60.0)
+        named = self.placer.step({"properties": {"gpu_arch": "sm_86", "gpu_card": "h100_sxm"}, "timeout_s": 60,
+                                  "command_digest": "n"})
+        self.assertIn("no card of it serves the step: card 0: the step names the card h100_sxm",
+                      self.placer._assess("DESK", named).why)
+
+    def test_the_one_worker_counts_a_large_need_and_refuses_one_past_its_part(self):
+        """The sanitizer's large need (fsla's `//tests:sanitizer`) on the desk's one worker of 6 GiB: it holds 4 GiB
+        of it, so a second step stating 3 GiB waits for it on the card; one stating 8 GiB is no candidate there."""
         self.configure_desk()
         router_ = json.loads((self.root / "host.json").read_text())
-        router_["router"]["desk"]["gpu_memory_gb"] = 6
+        router_["router"]["desk"]["memory_gb"] = 6
         (self.root / "host.json").write_text(json.dumps(router_))
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
                                            starter=self.start)
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
-        self.assertEqual(self.placer.entries["DESK_GPU_0"]["capacities"]["memory"], 24)
+        self.assertEqual(self.placer.entries["DESK"]["capacities"]["memory"], 24)
 
         def step(operation, memory):
             props = {"gpu_arch": "sm_86", "gpu_image": router.box_image(), "gpu_slots": "1",
                      "EstimatedMemory": memory}
-            return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK_GPU_0"],
+            return self.placer.handle({"op": "place", "operation": operation, "candidates": ["DESK"],
                                        "timeout_s": 600, "properties": props, "command_digest": f"step-{operation}",
                                        "attempt": 0, "tried": []})
 
-        self.assertEqual(step("sanitizer", "4GB"), {"scheduler": "DESK_GPU_0"})
+        self.assertEqual(step("sanitizer", "4GB"), {"scheduler": "DESK"})
         self.assertEqual(self.placer.reserved["sanitizer"].memory, 16)
-        self.assertEqual(step("beside", "3GB"), {"scheduler": "DESK_GPU_0"})
-        self.assertAlmostEqual(self.option("DESK_GPU_0")["queue_wait"], 600.0)
+        self.assertEqual(step("beside", "3GB"), {"scheduler": "DESK"})
+        self.assertAlmostEqual(self.option("DESK")["queue_wait"], 600.0)
         refused = step("past", "8GB")
         self.assertIn("needs 8192 MB of memory (EstimatedMemory), more than this worker's whole part of the machine's "
                       "memory budget, 6144 MB", refused["refused"])
 
     def test_the_desk_s_cards_need_no_device_of_one_kind(self):
-        #: a machine may list GPUs of different kinds: each card a worker of its own
+        #: a machine may list GPUs of different kinds: every card the one worker's
         other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
         self.configure_desk(devices=[CARD, other])
         cards = router.desk_gpus(router.settings(), offered=[])
-        self.assertEqual([(c["scheduler"], c["arch"], c["card"]) for c in cards],
-                         [("DESK_GPU_0", "sm_86", "rtx_3080_ti"), ("DESK_GPU_1", "sm_90a", "h100_80gb_hbm3")])
+        self.assertEqual([(c["index"], c["arch"], c["card"]) for c in cards],
+                         [(0, "sm_86", "rtx_3080_ti"), (1, "sm_90a", "h100_80gb_hbm3")])
+        self.gpu(arch="sm_90a", grants=())
+        self.assertEqual(self.option("DESK")["card"], 1)
 
 
 class MarginalMoney(_Placement):
@@ -1061,8 +1113,8 @@ class CpuWork(_Placement):
         self.assertEqual(cpu, {"match": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"},
                                "place": ["DESK", "BUILDBUDDY", "NEBIUS_0"]})
         [gpu] = [r for r in router.routes(router.settings()) if "gpu_arch" in r["match"]]
-        #: the desk is every GPU route's candidate for CPU work alone (a test's XML spawn)
-        self.assertEqual(gpu["place"], ["NEBIUS_0", "DESK"])
+        #: the desk is every GPU route's first candidate: its cards' GPU work, and CPU work (a test's XML spawn)
+        self.assertEqual(gpu["place"], ["DESK", "NEBIUS_0"])
 
     def test_an_idle_desk_takes_cpu_work_at_zero_and_a_full_one_hands_it_to_buildbuddy(self):
         self.configure_cpu()

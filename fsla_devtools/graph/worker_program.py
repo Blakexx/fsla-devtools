@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """THE WORKER'S LAUNCHER (`fsla-worker`, the worker layer's, fsla_devtools.graph.worker; the standard library alone):
 the one program a worker runs on every provider (Blake, 2026-11-29: every worker its own process on the machine that
-executes, one program, one worker protocol) -- the desk's CPU worker and each card's, a box's and Modal's.
+executes, one program, one worker protocol) -- the desk's one worker, a box's and Modal's.
 
     fsla-worker run --nativelink BIN CONFIG [RELAYS]   # in the worker's container: its relays, then NativeLink's worker
     fsla-worker host RELAYS                            # beside the container: the relays' other ends

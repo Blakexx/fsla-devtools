@@ -37,7 +37,7 @@ refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix
 
 <a id="the-local-sandbox"></a>**This machine's own platform's actions run in Bazel's linux-sandbox here, which mounts
 the host agent's directory and, for a device test, the device and nothing else of the host** -- under the router's
-desk workers (the default) the one such action is the results store's step, which writes this machine's store; a
+desk's worker (the default) the one such action is the results store's step, which writes this machine's store; a
 device test there only where the desk runs no step (`fsla_devtools.graph.platforms.sandbox_lines`,
 written into the workspace rc; the driver where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
 front door refuses one no entry names): the host agent's directory (`host.agent_dir`, `/var/tmp/fsla-agent`) at itself

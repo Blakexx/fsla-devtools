@@ -148,7 +148,7 @@ REMOTE_STRATEGY = "--spawn_strategy=remote,local"
 
 def remote() -> list[str]:
     """The machine rc's remote lines: build without the bytes always; the router's endpoint as the cache
-    (`fsla_devtools.graph.router`); the executor, its jobs and its platform where it serves one (its desk's workers or
+    (`fsla_devtools.graph.router`); the executor, its jobs and its platform where it serves one (its desk's worker or
     its executors: `router.executor`, its platform `router.host_properties`). No key: the router holds them."""
     lines = [f"common {flag}" for flag in REMOTE_ALWAYS] + router.rc_lines()
     executor = router.executor()

@@ -1,10 +1,11 @@
 """THE ONE WORKER (Blake, 2026-11-29: one shape on every provider; every worker its own process on the machine that
 executes, one program, one worker protocol): ONE IMAGE -- the pinned action environment (devbox_base, by its digest)
-and a thin layer in its own folder (`LAYER`) -- and ONE LONG-LIVED CONTAINER a worker of it: the desk's CPU worker and
-one a card (fsla_devtools.graph.router), a box's (fsla_devtools.graph.gpu), Modal's sandbox (fsla_devtools.graph.box_modal,
-whose sandbox is the container). Each action runs inside it, under Bazel's linux-sandbox where its provider's entry
-asks (`SANDBOX`). An action's key names the action environment's digest alone (its `container-image` property, the
-pinned devbox_base): the layer is the worker's, never the action's.
+and a thin layer in its own folder (`LAYER`) -- and ONE LONG-LIVED CONTAINER a worker of it: the desk's one worker
+(fsla_devtools.graph.router; Blake, 2026-12-02: all its cores, one memory part, every card offered), a box's
+(fsla_devtools.graph.gpu), Modal's sandbox (fsla_devtools.graph.box_modal, whose sandbox is the container). Each
+action runs inside it, under Bazel's linux-sandbox where its provider's entry asks (`SANDBOX`). An action's key names
+the action environment's digest alone (its `container-image` property, the pinned devbox_base): the layer is the
+worker's, never the action's.
 
 THE LAYER (`layer_files`, `LAYER` in the image):
 - `bin/nativelink`, the pinned NativeLink (its worker), and `bin/fsla-worker`, its launcher and the relays to the router
@@ -24,13 +25,18 @@ THE WORKER ENFORCES EACH ACTION'S DECLARED NEEDS, IN ONE PLACE (Blake, 2026-11-2
 entrypoint reads the needs in the action's own exec properties (`NEEDS_ENV`, handed by NativeLink as its environment)
 and takes exactly those locks of the machine's host agent, on its own machine, for the whole action (`fsla-host-agent
 hold`): the quiet lock, shared by every action and exclusive under `host_quiet`; on a GPU worker its card's GPU lock,
-exclusive where the action asks the card to itself (`gpu_exclusive`, or every slot), shared else; and the SM clock
+exclusive where the action asks the card to itself (`gpu_exclusive`, or every slot), shared else -- on the desk's one
+worker, which holds every card (`action_env`'s `cards`), A GPU ACTION'S CARD is one that serves its needs (its
+`gpu_arch`, the `gpu_card` it names), the first of them whose lock grants it (the agent's `gpu_lock` of several
+cards), and it runs pinned to that card (CUDA_VISIBLE_DEVICES), so GPU actions serialize per card by the lock, while
+an action needing no GPU holds no card and sees none; and the SM clock
 lock under `gpu_clock_lock`, at the card's default level or the one `gpu_clock_mhz` states -- and before them all, on a
 desk worker, ITS MEMORY (Blake, 2026-12-02): the action's `EstimatedMemory` (fsla_devtools.needs.MEMORY), else its
 slot's share, held against the worker's part of the machine's memory budget (its container's limit,
-fsla_devtools.graph.build_limit.split), so an action that does not fit beside the others waits for them. A lock another
-holds WAITS, the wait naming its holder (the worker and the action); a need this worker can never grant -- a GPU on a
-CPU worker, a clock lock its agent does not offer, more memory than the worker's whole part -- is REFUSED at once with
+fsla_devtools.graph.build_limit.split), so an action that does not fit beside the others waits for them: the desk's CPU
+and GPU actions share its one part. A lock another holds WAITS, the wait naming its holder (the worker and the action);
+a need this worker can never grant -- a GPU on a worker of none, an architecture or card no card of it is, a clock
+lock its agent does not offer, more memory than the worker's whole part -- is REFUSED at once with
 its reason (exit `fsla_devtools.agent.server.REFUSED`),
 which the router's placer logs as a routing bug (fsla_devtools.graph.placement), so a routing mistake is a refused
 action, never a quietly wrong result. The router uses needs only to place work cheaply; the slots and the memory are
@@ -70,7 +76,7 @@ IMAGE_FILES = ("/etc/passwd", "/etc/group")
 NEEDS_ENV = {"FSLA_GPU_ARCH": {"property": "gpu_arch"}, "FSLA_GPU_EXCLUSIVE": {"property": "gpu_exclusive"},
              "FSLA_GPU_SLOTS": {"property": "gpu_slots"}, "FSLA_GPU_CLOCK_LOCK": {"property": "gpu_clock_lock"},
              "FSLA_GPU_CLOCK_MHZ": {"property": "gpu_clock_mhz"}, "FSLA_HOST_QUIET": {"property": "host_quiet"},
-             "FSLA_MEMORY": {"property": "EstimatedMemory"}}
+             "FSLA_MEMORY": {"property": "EstimatedMemory"}, "FSLA_GPU_CARD": {"property": "gpu_card"}}
 #: the worker's container's own ports: its own store (fsla_devtools.graph.cache_reach's live copy) and its health
 OWN_PORT = 50082
 HEALTH_PORT = 50081
@@ -121,23 +127,47 @@ fi
 # a GPU test's XML spawn carries its platform's properties and needs no GPU (the placer sends it to CPU work), nor its
 # test's memory: a slot's share
 if [[ "${1:-}" == */@XML@ ]]; then gpu_need=""; FSLA_MEMORY=""; fi
-if [ -n "$gpu_need" ] && [ -z "${FSLA_GPU:-}" ]; then
+# THE GPU THE ACTION HOLDS: on the desk's one worker (its cards, FSLA_CARDS: uuid:arch:model each) the cards serving
+# its needs, a GPU action's alone -- an action needing none sees no card -- else the worker's own (FSLA_GPU)
+gpu=""
+if [ -n "${FSLA_CARDS:-}" ]; then
+  if [ -n "$gpu_need" ]; then
+    for c in $FSLA_CARDS; do
+      IFS=: read -r c_uuid c_arch c_model <<<"$c"
+      if [ -n "${FSLA_GPU_ARCH:-}" ] && [ "$c_arch" != "$FSLA_GPU_ARCH" ]; then continue; fi
+      if [ -n "${FSLA_GPU_CARD:-}" ] && [ "$c_model" != "$FSLA_GPU_CARD" ]; then continue; fi
+      gpu="${gpu:+$gpu }$c_uuid"
+    done
+    if [ -z "$gpu" ]; then
+      echo "fsla-host-agent: ROUTING BUG -- the step was refused before it ran: it needs a GPU" \
+        "(gpu_arch ${FSLA_GPU_ARCH:-any}, card ${FSLA_GPU_CARD:-any}), and no card of this worker" \
+        "(${FSLA_WORKER_NAME:-worker}: $FSLA_CARDS) is one" >&2
+      exit @REFUSED@
+    fi
+  else
+    export CUDA_VISIBLE_DEVICES=""
+  fi
+else
+  gpu="${FSLA_GPU:-}"
+fi
+if [ -n "$gpu_need" ] && [ -z "$gpu" ]; then
   echo "fsla-host-agent: ROUTING BUG -- the step was refused before it ran: it needs a GPU" \
     "(gpu_arch ${FSLA_GPU_ARCH:-none}), and this worker (${FSLA_WORKER_NAME:-worker}) has none" >&2
   exit @REFUSED@
 fi
-if [ -n "${FSLA_GPU:-}" ]; then
+if [ -n "$gpu" ]; then
   gpu_mode=shared
   if [ "${FSLA_GPU_EXCLUSIVE:-}" = granted ] || [ "${FSLA_GPU_SLOTS:-0}" -ge "${FSLA_GPU_CAPACITY:-1}" ] 2>/dev/null; then
     gpu_mode=exclusive
   fi
   lock+=(--gpu "$gpu_mode")
-  # a card by its uuid (a desk card's worker), the machine's one card (a box's: the agent names it, @MACHINE_CARD@), or
-  # every card
-  case "$FSLA_GPU" in
+  # a card by its uuid -- of several, the first whose lock grants it, the agent's choice, which the step is pinned to --
+  # the machine's one card (a box's: the agent names it, @MACHINE_CARD@), or every card
+  case "$gpu" in
     all) ;;
     @MACHINE_CARD@) lock+=(--card @MACHINE_CARD@) ;;
-    *) lock+=(--card "$FSLA_GPU"); export CUDA_VISIBLE_DEVICES="$FSLA_GPU" ;;
+    *" "*) for c in $gpu; do lock+=(--card "$c"); done ;;
+    *) lock+=(--card "$gpu"); export CUDA_VISIBLE_DEVICES="$gpu" ;;
   esac
 fi
 # THE ACTION'S MEMORY (its `EstimatedMemory`, else its slot's share of the worker's part of the machine's memory
@@ -161,7 +191,7 @@ case " ${FSLA_SANDBOX:-} " in
     for d in @IMAGE_DIRS@; do
       if [ -e "$d" ]; then sandbox+=(-M "$d" -m "$d"); fi
     done
-    if [ -n "${FSLA_GPU:-}" ]; then
+    if [ -n "$gpu" ]; then
       for d in /dev/nvidia* /dev/dxg; do
         if [ -e "$d" ]; then sandbox+=(-M "$d" -m "$d"); fi
       done
@@ -183,7 +213,7 @@ esac
 if [[ " ${FSLA_SANDBOX:-} " == *" network "* ]]; then sandbox+=(-N); fi
 if [ ${#sandbox[@]} -gt 0 ]; then sandbox+=(--); fi
 unset FSLA_STEP_TIMEOUT_S FSLA_HOST_QUIET FSLA_GPU_EXCLUSIVE FSLA_GPU_SLOTS FSLA_GPU_CAPACITY FSLA_MARKS \
-  FSLA_GPU_ARCH FSLA_GPU_CLOCK_LOCK FSLA_GPU_CLOCK_MHZ FSLA_MEMORY FSLA_MEMORY_MB FSLA_SLOTS
+  FSLA_GPU_ARCH FSLA_GPU_CLOCK_LOCK FSLA_GPU_CLOCK_MHZ FSLA_MEMORY FSLA_MEMORY_MB FSLA_SLOTS FSLA_CARDS FSLA_GPU_CARD
 """ + boxes.step_run('@LAYER@/bin/fsla-group "${sandbox[@]}" "$@"', '"${lock[@]}" ')).replace(
         "@ETC@", ETC).replace("@LAYER@", LAYER).replace("@AGENT@", f"{LAYER}/bin/fsla-host-agent").replace(
         "@IMAGE_DIRS@", " ".join((*IMAGE_DIRS, *IMAGE_FILES))).replace("@SOCKET@", _socket()).replace(
@@ -313,17 +343,20 @@ AGENT_DOOR = "/run/fsla-agent-door"
 
 def action_env(work: str, sandbox: list[str], agent_dir: str, gpu: str | None = None, capacity: int = 1,
                marks: bool = False, door: bool = True, name: str = "worker", memory_mb: int | None = None,
-               slots: int = 1) -> str:
+               slots: int = 1, cards: list[dict] | None = None) -> str:
     """A worker's settings as its entrypoint reads them (`ETC`/action.env): its work directory, its provider's sandbox
     features, the host agent's directory, the GPU it holds (a card's uuid; the machine's one card, as its agent names it,
-    `fsla_devtools.agent.server.MACHINE_CARD`: a box's; "all"; or none) and its slots, whether its
-    actions mark a box's idle clock, its name (what a waiter for one of its actions' locks is told) and, a desk worker,
-    its part of the machine's memory budget (`memory_mb`, its container's limit) and its actions at once (`slots`): the
-    memory its actions hold (none: no memory is held)."""
+    `fsla_devtools.agent.server.MACHINE_CARD`: a box's; "all"; or none) and each card's slots (`capacity`, the GPU
+    lock's shared holders), whether its actions mark a box's idle clock, its name (what a waiter for one of its actions'
+    locks is told), the desk's one worker's `cards` (fsla_devtools.graph.router.desk_gpus' entries: each `uuid:arch:card`,
+    `FSLA_CARDS`, of which a GPU action holds one that serves it) and, a desk worker, its part of the machine's memory
+    budget (`memory_mb`, its container's limit) and its actions at once (`slots`, a share's divisor): the memory its
+    actions hold (none: no memory is held)."""
+    listed = " ".join(f"{c['uuid']}:{c['arch'] or 'none'}:{c['card']}" for c in cards or [])
     values = {"FSLA_WORK": work, "FSLA_SANDBOX": " ".join(sandbox), "FSLA_AGENT_DIR": agent_dir, "FSLA_WORKER_NAME": name,
               "FSLA_GPU": gpu or "", "FSLA_GPU_CAPACITY": str(capacity), "FSLA_MARKS": "1" if marks else "",
               "FSLA_AGENT_DOOR": AGENT_DOOR if door else "", "FSLA_MEMORY_MB": str(memory_mb or ""),
-              "FSLA_SLOTS": str(slots)}
+              "FSLA_SLOTS": str(slots), "FSLA_CARDS": listed}
     return "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items())
 
 

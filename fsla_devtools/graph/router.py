@@ -35,12 +35,13 @@ scheduler is the fork's `platform_router`, which sends each action, by its platf
 - THE CPU ROUTE (Blake, 2026-11-29: every executor is a provider offering the platforms it runs), where more than one
   executor runs Bazel's host platform (`placed`: the desk executor, `desk_runs`; BuildBuddy; each provider naming
   "host"): its properties (`host.remote_exec_properties`) placed among them;
-- THE DESK'S CARDS (Blake, 2026-11-29: under the router the desk is one more provider), where the desk runs steps: each
-  card of `host.devices` a simple scheduler and a worker of its own (`desk_gpus`, `desk_workers`), every GPU route's
-  candidate first, its steps in its long-lived container of the one image with that card alone, each under the host
-  agent's GPU lock of its card (fsla_devtools.graph.worker); each card kind's need sets no `host.gpu_platforms` entry
-  declares are platforms too
-  (`desk_platforms`);
+- THE DESK'S ONE WORKER (Blake, 2026-12-02: the desk runs one worker -- all its cores, one memory part, every card
+  offered; amends 2026-11-29's worker a card), where the desk runs steps: one simple scheduler (`DESK_SCHEDULER`) and one
+  worker in one long-lived container of the one image (`desk_workers`) holding every card of `host.devices`
+  (`desk_gpus`), every GPU route's candidate first and the CPU route's; a GPU step holds the host agent's GPU lock of
+  a card that serves it and runs pinned to that card (fsla_devtools.graph.worker), so GPU steps serialize per card by
+  the lock and CPU steps share the worker by their memory needs; each card kind's need sets no `host.gpu_platforms`
+  entry declares are platforms too (`desk_platforms`);
 - the BuildBuddy entry's grpc scheduler, the default: every action no route takes -- Bazel's host platform where
   BuildBuddy alone runs it, and a GPU platform the entry serves as a BuildBuddy pool; with no BuildBuddy entry the
   router refuses such an action, naming its properties;
@@ -389,9 +390,11 @@ def invalid(value: Any) -> str | None:
 
 
 #: THE DESK AS AN EXECUTOR (Blake, 2026-11-29: every executor is a provider; the desk runs CPU at 0): `host.router.desk`
-#: beside its reach may name the platforms it runs (`DESK_PLATFORMS`: Bazel's host platform), its slots (actions at once)
-#: and its working store's size; the router then runs NativeLink's worker in its own process (`desk_worker`), each action
-#: in the pinned devbox_base under docker as a box runs it, and places CPU work on it like on any executor
+#: beside its reach may name the platforms it runs (`DESK_PLATFORMS`: Bazel's host platform), its slots (CPU actions at
+#: once), its working store's size, its sandbox and its one worker's cores and memory part (`cpus`, `memory_gb`); the
+#: router then runs its one worker (`desk_workers`), each action in the pinned devbox_base under docker as a box runs
+#: it, and places CPU and GPU work on it like on any executor. `gpu_cpus` and `gpu_memory_gb`, a worker a card's before
+#: the one worker (2026-12-02), are an older pin's (fsla_devtools.graph.build_limit.OLD_DESK_KEYS): taken, never read
 DESK_KEYS = ("reads", "writes", "platforms", "slots", "work_gb", "sandbox", "cpus", "memory_gb", "gpu_cpus",
              "gpu_memory_gb")
 DESK_PLATFORMS = (HOST_PLATFORM,)
@@ -423,15 +426,10 @@ def desk_runs(router: dict) -> bool:
     return bool(router["desk"].get("platforms"))
 
 
-#: THE DESK'S GPUS UNDER THE ROUTER (Blake, 2026-11-29: under the router the desk is one more provider -- a local worker
-#: per listed GPU, pinned by CUDA_VISIBLE_DEVICES, offering that card's architecture and capabilities, placed by cost
-#: like any provider; a machine may list GPUs of different kinds): each card of `host.devices` a scheduler of its own
-#: (`DESK_GPU_SCHEDULER` and its index) and a worker of its own (`desk_workers`), its worker API at the router's
-#: port plus this plus its index
-DESK_GPU_PORT_OFFSET = 40
-DESK_GPU_SCHEDULER = "DESK_GPU"
-#: a desk card's kind among the placed executors (`placed`)
-DESK_GPU_KIND = "desk_gpu"
+#: THE DESK'S CARDS UNDER THE ROUTER (Blake, 2026-11-29: under the router the desk is one more provider, offering each
+#: listed card's architecture and capabilities, placed by cost like any provider; a machine may list GPUs of different
+#: kinds; and 2026-12-02: the desk runs one worker, every card offered, GPU actions serialized per card by the GPU lock):
+#: every card of `host.devices` is the desk's one worker's (`desk_workers`), a GPU step pinned to one card that serves it
 
 
 def card_name(device: dict) -> str:
@@ -442,14 +440,14 @@ def card_name(device: dict) -> str:
 
 
 def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
-    """The desk's GPU workers (`DESK_GPU_PORT_OFFSET`), where the desk runs steps: one a card of `host.devices`, in its
-    order -- `index`, `scheduler`, `worker_port`, `device` (the config's), `uuid` (its CUDA_VISIBLE_DEVICES and docker's
-    `--gpus device=`), `arch` (`platforms.ARCHS` of its compute capability; None for one the vocabulary lacks: it
-    serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default `gpu_exclusive`, then the
-    locks this machine's host agent offers -- `gpu_clock_lock` where it offers its clock lock and `host_quiet` where it
-    offers its quiet lock: `offered` stands in for its offer; Blake, 2026-11-29: locks are per machine, offered per
-    provider through its platforms, and every worker takes each its action needs) and `slots` (the GPU lock's shared
-    holders, `host.gpu_shared_slots`: an exclusive step asks every one)."""
+    """The desk's cards, where the desk runs steps: one a card of `host.devices`, in its order, every one its one
+    worker's (`desk_workers`) -- `index`, `device` (the config's), `uuid` (a step's CUDA_VISIBLE_DEVICES, the GPU
+    lock's card and one of docker's `--gpus device=`), `arch` (`platforms.ARCHS` of its compute capability; None for one
+    the vocabulary lacks: it serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default
+    `gpu_exclusive`, then the locks this machine's host agent offers -- `gpu_clock_lock` where it offers its clock
+    lock and `host_quiet` where it offers its quiet lock: `offered` stands in for its offer; Blake, 2026-11-29: locks
+    are per machine, offered per provider through its platforms, and every worker takes each its action needs) and
+    `slots` (the GPU lock's shared holders, `host.gpu_shared_slots`: an exclusive step asks every one)."""
     from fsla_devtools.graph import devices
 
     found = devices.configured()
@@ -466,8 +464,7 @@ def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
     if "quiet_lock" in offered and platforms.QUIET not in grants:
         grants.append(platforms.QUIET)
     slots = int(config.machine("host.gpu_shared_slots"))
-    return [{"index": i, "scheduler": f"{DESK_GPU_SCHEDULER}_{i}", "worker_port": router["port"] + DESK_GPU_PORT_OFFSET + i,
-             "device": d, "uuid": d["uuid"], "arch": platforms.ARCHS.get(d["compute_cap"]), "card": card_name(d),
+    return [{"index": i, "device": d, "uuid": d["uuid"], "arch": platforms.ARCHS.get(d["compute_cap"]), "card": card_name(d),
              "grants": grants, "slots": slots} for i, d in enumerate(found)]
 
 
@@ -537,18 +534,18 @@ def gpu_platforms_of(router: dict | None) -> list[dict]:
     return (desk_platforms(router) if router else []) + declared
 
 
-def desk_served(router: dict) -> dict[str, list[str]]:
-    """Each GPU platform (`gpu_platforms_of`) a desk card serves (`card_serves`), to those cards' schedulers -- but a
-    BuildBuddy pool's, which is its pool's alone."""
+def desk_served(router: dict) -> dict[str, list[dict]]:
+    """Each GPU platform (`gpu_platforms_of`) a desk card serves (`card_serves`), to those cards (`desk_gpus`' entries)
+    -- but a BuildBuddy pool's, which is its pool's alone."""
     cards = desk_gpus(router)
     if not cards:
         return {}
     pools = {p for e in router["executors"] if kind_of(e) == "buildbuddy" for p in e["platforms"]}
-    out: dict[str, list[str]] = {}
+    out: dict[str, list[dict]] = {}
     for p in gpu_platforms_of(router):
         if p["name"] in pools:
             continue
-        serving = [c["scheduler"] for c in cards if card_serves(c, p) is None]
+        serving = [c for c in cards if card_serves(c, p) is None]
         if serving:
             out[p["name"]] = serving
     return out
@@ -569,7 +566,7 @@ def expanded(value: dict) -> dict:
     desk = {"reads": list(given["reads"]), "writes": list(given["writes"]),
             **({"platforms": list(given["platforms"]), "slots": given.get("slots", DESK_SLOTS),
                 "work_gb": given.get("work_gb", DESK_WORK_GB), "sandbox": list(given.get("sandbox", DESK_SANDBOX)),
-                **{k: given[k] for k in ("cpus", "memory_gb", "gpu_cpus", "gpu_memory_gb") if k in given}}
+                **{k: given[k] for k in ("cpus", "memory_gb") if k in given}}
                if given.get("platforms") else {})}
     return {"cache": cache, "desk": desk, "executors": executors, "port": value.get("port", DEFAULT_PORT),
             "copy_mb_s": dict(value.get("copy_mb_s", {})), **({"devtools": value["devtools"]}
@@ -619,7 +616,7 @@ def buildbuddy(router: dict) -> dict | None:
 
 def executor() -> str | None:
     """The executor Bazel hands its actions to: the router's endpoint where it names an executor or the desk runs steps
-    (the local-only default: the desk's workers), else None (a cache-only router)."""
+    (the local-only default: the desk's worker), else None (a cache-only router)."""
     router = settings()
     return endpoint(router) if router["executors"] or desk_runs(router) else None
 
@@ -774,12 +771,12 @@ DESK_SCHEDULER = "DESK"
 
 def placed(router: dict) -> list[dict]:
     """EVERY EXECUTOR THE ROUTER PLACES ON (Blake, 2026-11-29: every executor is a provider offering the platforms it
-    runs), in the routes' tie order -- the desk where it runs steps and each of its cards (`desk_gpus`: kind
-    `DESK_GPU_KIND`, its `card`), BuildBuddy where it runs Bazel's host platform, then each provider (`providers`'
+    runs), in the routes' tie order -- the desk where it runs steps (its one worker, 2026-12-02: its `cards`,
+    `desk_gpus`, beside its CPU slots), BuildBuddy where it runs Bazel's host platform, then each provider (`providers`'
     entries): `kind` ("desk", "buildbuddy" or the provider's), `scheduler`, `cpu` (whether it runs Bazel's host
-    platform's actions, CPU work) and `settings`; a provider's every `providers` field; a desk worker's `memory_mb`
-    (its part of the machine's memory budget, fsla_devtools.graph.build_limit.split: what the placer counts each step's
-    memory need against)."""
+    platform's actions, CPU work) and `settings`; a provider's every `providers` field; the desk's `memory_mb` (its one
+    part of the machine's memory budget, fsla_devtools.graph.build_limit.split: what the placer counts each step's
+    memory need against, CPU and GPU steps alike)."""
     out: list[dict] = []
     if desk_runs(router):
         from fsla_devtools.graph import build_limit
@@ -787,9 +784,7 @@ def placed(router: dict) -> list[dict]:
         host_image_refused("the desk")
         parts = build_limit.split(router).workers
         out.append({"kind": "desk", "scheduler": DESK_SCHEDULER, "cpu": True, "settings": router["desk"],
-                    "platforms": [], "memory_mb": parts["cpu"]})
-        out += [{"kind": DESK_GPU_KIND, "scheduler": c["scheduler"], "cpu": False, "settings": router["desk"],
-                 "platforms": [], "card": c, "memory_mb": parts[f"gpu{c['index']}"]} for c in desk_gpus(router)]
+                    "platforms": [], "cards": desk_gpus(router), "memory_mb": parts[build_limit.DESK]})
     for e in router["executors"]:
         if kind_of(e) == "buildbuddy" and HOST_PLATFORM in e["platforms"]:
             out.append({"kind": "buildbuddy", "scheduler": BUILDBUDDY_SCHEDULER, "cpu": True, "settings": e["buildbuddy"],
@@ -813,20 +808,19 @@ def routes(router: dict) -> list[dict]:
             found[p["name"]] = _match(p["properties"])
     #: A NEED SET THE DESK'S CARDS ALONE SERVE (no provider names it): its route matches its properties as a provider's
     #: would (the box image its actions run in, under docker on the desk as on a box)
-    cards = desk_gpus(router)
     for name in desk_served(router):
         if name not in served:
             platform = next(p for p in gpu_platforms_of(router) if p["name"] == name)
             served[name] = []
             found[name] = _match({**platform.get("exec_properties", {}),
                                   **routing_properties({**platform, "image": box_image()})})
-    #: EVERY DESK CARD IS EVERY GPU ROUTE'S CANDIDATE, the placer refusing one that lacks a need and naming why
-    #: (`card_serves`); and A TEST'S XML SPAWN (T108's finding) runs on its test's platform and needs no GPU: the desk,
-    #: where it runs steps, is every GPU route's candidate too, for CPU work alone (fsla_devtools.graph.placement)
-    gpus = [c["scheduler"] for c in cards]
+    #: THE DESK, where it runs steps, IS EVERY GPU ROUTE'S FIRST CANDIDATE: its one worker holds every card, the
+    #: placer refusing a step no card of it serves and naming why (`card_serves`) -- and A TEST'S XML SPAWN (T108's
+    #: finding) runs on its test's platform and needs no GPU: CPU work the desk takes on any GPU route
+    #: (fsla_devtools.graph.placement)
     desk = [DESK_SCHEDULER] if desk_runs(router) else []
     for name, schedulers in served.items():
-        route = {"match": found[name], "place": [*gpus, *schedulers, *desk]}
+        route = {"match": found[name], "place": [*desk, *schedulers]}
         if route not in out:
             out.append(route)
     #: THE CPU ROUTE: Bazel's host platform's actions placed among every executor running them, where more than one does
@@ -968,7 +962,7 @@ def nativelink_config(router: dict) -> dict:
     own[:0] = [w["store"] for w in desks]
     stores.append({"name": cache_reach.SOURCE, **cache_reach.source(router, own)})
     desk = t["entries"][cache_reach.DESK]
-    #: Bazel's CAS reads the desk's tiers and the boxes' own disks; the desk's workers' own disks are live copies the
+    #: Bazel's CAS reads the desk's tiers and the boxes' own disks; the desk's worker's own disk is a live copy the
     #: presence rule reads (its source) and never what Bazel is told is present, so a blob a worker's disk alone holds
     #: is one Bazel uploads again or the router copies from that disk (`desks`)
     stores.append({"name": "CAS", **cache_reach.router_chain(router, cache_reach.DESK,
@@ -997,10 +991,6 @@ def nativelink_config(router: dict) -> dict:
                       **({cache_reach.DESK: DESK_SCHEDULER} if desk_runs(router) else {}),
                       **{box["kind"]: box["scheduler"] for box in boxes}}
         reach = cache_reach.presence(router, schedulers)
-        #: a desk card reads what the desk reads: its worker's store is the desk executor's
-        for card in desk_gpus(router):
-            if DESK_SCHEDULER in reach["children"]:
-                reach["children"][card["scheduler"]] = reach["children"][DESK_SCHEDULER]
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
             "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
             "child_timeout_s": CHILD_TIMEOUT_SECS, "reach": reach,
@@ -1033,11 +1023,11 @@ def nativelink_config(router: dict) -> dict:
 
 
 def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dict]) -> None:
-    """THE DESK'S WORKERS in the router's config (`desk_runs`, `desk_workers`): each its scheduler (every property an
-    action may carry ignored: the placer sends the CPU worker CPU work alone, a host platform's action or a GPU test's
-    XML spawn, and a card the steps its card serves, `card_serves`) and its server on 127.0.0.1 -- the worker API, the
-    desk's CAS (its reach's chain), the router's AC -- which its worker, NativeLink in a container of its own
-    (fsla_devtools.graph.worker), dials through its relays."""
+    """THE DESK'S ONE WORKER in the router's config (`desk_runs`, `desk_workers`): its scheduler (every property an
+    action may carry ignored: the placer sends it CPU work -- a host platform's action, a GPU test's XML spawn -- and the
+    GPU steps a card of it serves, `card_serves`) and its server on 127.0.0.1 -- the worker API, the desk's CAS (its
+    reach's chain), the router's AC -- which its worker, NativeLink in its container (fsla_devtools.graph.worker), dials
+    through its relays."""
     keys = set(host_properties()) | {TIMEOUT, CLOCK_MHZ, QUIET, MEMORY}
     for box in boxes:
         for p in box["platforms"]:
@@ -1069,16 +1059,18 @@ QUIET = platforms.QUIET
 #: `--user`: the image's own user is part of the action's environment, and the image's digest, in every action's key
 #: (`container-image`), carries it. Nothing hands an action's files back: the worker that wrote them removes them.
 
-#: THE DESK'S WORKERS (Blake, 2026-11-29: the desk's workers out of the router's process): the CPU worker and one a card,
-#: each NativeLink's worker in a long-lived container of the one image (fsla_devtools.graph.worker) with its own resource
-#: limit, supervised by the router's supervisor (`serve`), which restarts a worker that ended and no other. Each serves
-#: its own disk to the router at the router's port plus this plus its index (`OWN_DESK_<NAME>`, a live copy)
+#: THE DESK'S ONE WORKER (Blake, 2026-11-29: the desk's workers out of the router's process; 2026-12-02: the desk runs
+#: one worker -- all its cores, one memory part, every card offered): NativeLink's worker in one long-lived container of
+#: the one image (fsla_devtools.graph.worker), supervised by the router's supervisor (`serve`), which restarts it where
+#: it ended. It serves its own disk to the router at the router's port plus this (`OWN_DESK`, a live copy)
 DESK_OWN_OFFSET = 60
-#: the most cards a desk lists whose ports the router keeps room for
+#: the most cards a desk lists (the router once kept a port a card; its port range keeps the room)
 MAX_CARDS = 16
-#: a desk card worker's cores, unless the desk names them (each worker's memory is its part of the machine's memory
-#: budget: fsla_devtools.graph.build_limit.split)
-DESK_GPU_CPUS = 4
+#: the desk's one worker's name (its container `fsla-worker-<port>-desk`, its part of the machine's memory budget:
+#: fsla_devtools.graph.build_limit.DESK), and the names of the workers before it (a CPU worker, one a card), whose
+#: containers its supervisor removes where an older router left them
+DESK_WORKER = "desk"
+OLD_DESK_WORKERS = ("cpu", *(f"gpu{i}" for i in range(MAX_CARDS)))
 #: THE DESK'S SANDBOX (amendment 6): linux-sandbox's mount namespace and its own network namespace, unless it names its own
 DESK_SANDBOX = ["filesystem", "network"]
 #: where a worker's container sees its state (its disk, work and relays' sockets)
@@ -1086,27 +1078,28 @@ WORKER_STATE = "/var/lib/fsla-worker"
 
 
 def desk_workers(router: dict) -> list[dict]:
-    """THE DESK'S WORKERS where the desk runs steps: the CPU worker (`DESK_SCHEDULER`) and one a card (`desk_gpus`), each
-    `name`, `scheduler`, `worker_port` (its server's), `own_port` (its own disk as the router reaches it), `gpu` (a card's
-    uuid, or None), `slots` (its actions at once; a card's its GPU lock's shared holders, accounting only), `cpus`,
-    `memory_mb` and `memory_gb` (its container's limit: its part of the machine's memory budget,
-    fsla_devtools.graph.build_limit.split), `sandbox` (the desk's features) and `container` (its container's name)."""
+    """THE DESK'S ONE WORKER where the desk runs steps (Blake, 2026-12-02: all its cores, one memory part, every card
+    offered; none where it runs no steps): `name`, `scheduler` (`DESK_SCHEDULER`), `worker_port` (its server's),
+    `own_port` (its own disk as the router reaches it), `cards` (`desk_gpus`: every card, each a step's to hold by its
+    GPU lock), `gpu` (its cards' uuids, comma-joined, docker's `--gpus device=`; None without one), `slots` (its CPU
+    actions at once, the desk's), `gpu_slots` (each card's GPU-lock shared holders, summed), `inflight` (its actions at
+    once, NativeLink's: the CPU slots and every card's), `cpus` (the desk's, else every core of the machine), `memory_mb`
+    and `memory_gb` (its container's limit: its one part of the machine's memory budget,
+    fsla_devtools.graph.build_limit.split), `sandbox` (the desk's features), `container` and `store`."""
     if not desk_runs(router):
         return []
     from fsla_devtools.graph import build_limit
 
     desk, port = router["desk"], router["port"]
-    parts = build_limit.split(router).workers
-    out = [{"name": "cpu", "scheduler": DESK_SCHEDULER, "worker_port": port + DESK_PORT_OFFSET, "gpu": None,
-            "slots": desk["slots"], "cpus": desk.get("cpus") or desk["slots"]}]
-    for c in desk_gpus(router):
-        out.append({"name": f"gpu{c['index']}", "scheduler": c["scheduler"], "worker_port": c["worker_port"],
-                    "gpu": c["uuid"], "slots": c["slots"], "cpus": desk.get("gpu_cpus") or DESK_GPU_CPUS, "card": c})
-    for i, w in enumerate(out):
-        w.update(memory_mb=parts[w["name"]], memory_gb=parts[w["name"]] / 1024)
-        w.update(own_port=port + DESK_OWN_OFFSET + i, sandbox=list(desk.get("sandbox", DESK_SANDBOX)),
-                 container=f"fsla-worker-{port}-{w['name']}", store=f"OWN_DESK_{w['name'].upper()}")
-    return out
+    part = build_limit.split(router).workers[build_limit.DESK]
+    cards = desk_gpus(router)
+    gpu_slots = sum(c["slots"] for c in cards)
+    return [{"name": DESK_WORKER, "scheduler": DESK_SCHEDULER, "worker_port": port + DESK_PORT_OFFSET,
+             "own_port": port + DESK_OWN_OFFSET, "cards": cards, "gpu": ",".join(c["uuid"] for c in cards) or None,
+             "slots": desk["slots"], "gpu_slots": gpu_slots, "inflight": desk["slots"] + gpu_slots,
+             "cpus": desk.get("cpus") or os.cpu_count() or desk["slots"], "memory_mb": part, "memory_gb": part / 1024,
+             "sandbox": list(desk.get("sandbox", DESK_SANDBOX)), "container": f"fsla-worker-{port}-{DESK_WORKER}",
+             "store": "OWN_DESK"}]
 
 
 def desk_worker_config(router: dict, w: dict) -> dict:
@@ -1136,7 +1129,7 @@ def desk_worker_config(router: dict, w: dict) -> dict:
             "work_directory": f"{WORKER_STATE}/work",
             "entrypoint": f"{worker.LAYER}/bin/fsla-action",
             "max_action_timeout_s": DESK_MAX_STEP_SECS,
-            "max_inflight_tasks": w["slots"],
+            "max_inflight_tasks": w["inflight"],
             "additional_environment": {**box_kinds.STEP_ENV, **worker.NEEDS_ENV},
             "platform_properties": {},
         }}],
@@ -1145,6 +1138,11 @@ def desk_worker_config(router: dict, w: dict) -> dict:
                                   "bytestream": [{"instance_name": "", "cas_store": "WORKER_DISK"}],
                                   "capabilities": [{"instance_name": ""}]}}],
     }
+
+
+def card_text(card: dict) -> str:
+    """A desk card as the machine check names it: its model, its index and its GPU lock's shared holders."""
+    return f"{card['card']} #{card['index']} ({card['slots']} GPU slots)"
 
 
 def worker_folder(w: dict) -> Path:
@@ -1164,7 +1162,7 @@ def worker_spec(router: dict, w: dict, image: str):
         mounts=[(str(folder / "state"), WORKER_STATE, False), (str(folder / "etc"), worker.ETC, True),
                 (agent_dir, agent_dir, True)],
         gpu=w["gpu"], cpus=w["cpus"], memory_gb=w["memory_gb"], seccomp=str(desk_dir() / "seccomp.json"),
-        ipc_host=bool(w["gpu"]))
+        ipc_host=bool(w["cards"]))
 
 
 def write_desk(router: dict) -> None:
@@ -1182,9 +1180,10 @@ def write_desk(router: dict) -> None:
             (root / sub).mkdir(parents=True, exist_ok=True)
         files = {
             "etc/worker.json": json.dumps(desk_worker_config(router, w), indent=1, sort_keys=True) + "\n",
-            "etc/action.env": worker.action_env(f"{WORKER_STATE}/work", w["sandbox"], agent_dir, w["gpu"],
-                                                w["slots"] if w["gpu"] else 1, name=f"the desk's {w['name']} worker",
-                                                memory_mb=w["memory_mb"], slots=w["slots"]),
+            "etc/action.env": worker.action_env(f"{WORKER_STATE}/work", w["sandbox"], agent_dir, None,
+                                                max([c["slots"] for c in w["cards"]], default=1),
+                                                name="the desk's worker", memory_mb=w["memory_mb"],
+                                                slots=w["inflight"], cards=w["cards"]),
             "etc/relays.json": worker.relays(f"{WORKER_STATE}/sock", [w["worker_port"]], {worker.OWN_PORT: w["own_port"]},
                                              agent_dir),
             "host-relays.json": worker.relays(str(root / "state" / "sock"), [w["worker_port"]],
@@ -1281,9 +1280,9 @@ def checks() -> list[tuple[bool, str, str]]:
     rows = [(True, f"build path \"router\": NativeLink at {endpoint(router)}", "")]
     rows += _problems(router)
     workers = desk_workers(router)
-    rows.append((True, "the desk's workers: " + ("; ".join(
-        f"{w['name']} ({w['container']}, sandbox {w['sandbox'] or 'none'}, {w['cpus']} cores, {w['memory_gb']} GiB)"
-        for w in workers) or "none"), ""))
+    rows.append((True, "the desk's worker: " + ("; ".join(
+        f"{w['container']} (sandbox {w['sandbox'] or 'none'}, {w['cpus']} cores, {w['memory_mb']} MB, {w['slots']} CPU "
+        f"slots, cards: {', '.join(card_text(c) for c in w['cards']) or 'none'})" for w in workers) or "none"), ""))
     if not router["executors"]:
         rows.append((True, "executors: none but the desk's" if workers else "executors: none (a cache-only router)",
                      ""))
@@ -1496,7 +1495,7 @@ def ensure(router: dict | None = None) -> None:
         image = worker.ensure_image()
         write_desk(router)
     text = json.dumps(nativelink_config(router), indent=2, sort_keys=True) + "\n"
-    #: the desk's workers' image and settings, and the code the supervisor runs, are the router's too: a change restarts it
+    #: the desk's worker's image and settings, and the code the supervisor runs, are the router's too: a change restarts it
     desk = "".join(sorted(str(p) + p.read_text() for p in desk_dir().glob("workers/*/etc/*") if p.is_file())) \
         if image else ""
     code = running_code(router)
@@ -1569,8 +1568,8 @@ WATCH_SECS = 3
 
 
 class DeskWorkers:
-    """THE DESK'S WORKERS UNDER THE SUPERVISOR (Blake, 2026-11-29: each worker supervised by the router's supervisor,
-    each with its own resource limit; a worker crash restarts that worker only): each worker's relays on this machine
+    """THE DESK'S WORKER UNDER THE SUPERVISOR (Blake, 2026-11-29: supervised by the router's supervisor with its own
+    resource limit, a crash restarting it alone; 2026-12-02: the desk runs one worker): each worker's relays on this machine
     (fsla_devtools.graph.worker_program `host`, a process of its own) and its container (fsla_devtools.graph.container),
     started once NativeLink is healthy, looked at every `WATCH_SECS` and started again alone where either ended, and
     stopped with the router. The host agent's connection the supervisor holds keeps the agent the actions lock through
@@ -1587,7 +1586,7 @@ class DeskWorkers:
         self.agent = None
 
     def _say(self, text: str) -> None:
-        self.log(f"desk workers: {text}")
+        self.log(f"desk worker: {text}")
 
     def _relay(self, w: dict) -> None:
         from fsla_devtools.graph import worker_program
@@ -1610,6 +1609,10 @@ class DeskWorkers:
             self.agent = agent.ensure()
         except (SystemExit, Exception) as why:  # the actions refuse without it; the workers still start
             self._say(f"no host agent ({why})")
+        #: THE WORKERS BEFORE THE ONE WORKER (a CPU worker, one a card): their containers removed where an older router
+        #: left them, so no step runs outside the one worker's limits
+        for name in OLD_DESK_WORKERS[:1 + len(desk_gpus(self.router))]:
+            self.runtime.remove(f"fsla-worker-{self.router['port']}-{name}")
         for w in self.workers:
             self._relay(w)
             self._container(w)
@@ -1648,7 +1651,7 @@ class DeskWorkers:
 def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
     """THE SUPERVISOR (`python -m fsla_devtools.graph.router serve CONFIG DIGEST PORT [IMAGE]`, started by `ensure`):
     NativeLink on its config through a pipe, its output scrubbed into the log, the state written once it is healthy,
-    then the desk's workers in the worker image `IMAGE` (`DeskWorkers`); it stops NativeLink and the workers on SIGTERM,
+    then the desk's worker in the worker image `IMAGE` (`DeskWorkers`); it stops NativeLink and the workers on SIGTERM,
     and exits when NativeLink does -- never for idleness (THE ROUTER STAYS UP)."""
     folder = unfilled.parent
     (folder / "refused").unlink(missing_ok=True)
@@ -1726,7 +1729,7 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
         try:
             workers.start()
         except SystemExit as why:
-            (folder / "refused").write_text(f"the desk's workers did not start: {why}\n")
+            (folder / "refused").write_text(f"the desk's worker did not start: {why}\n")
             stop()
             return 1
     state = {"supervisor": os.getpid(), "nativelink": proc.pid, "port": port, "digest": digest, "ready": True,

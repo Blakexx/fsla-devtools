@@ -125,7 +125,8 @@ class Protocol(AgentCase):
         self.agent()
         conn = self.connect()
         self.assertEqual((conn.hello["protocol"], conn.hello["root"], conn.offers()),
-                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "file_lock", "memory_lock", "lock_clock"]))
+                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "file_lock", "memory_lock", "gpu_lock_any",
+                                                    "lock_clock"]))
         self.assertEqual(conn.hello["clock"]["default_mhz"], 1500)
         reply = conn.request("shell", command="id")
         self.assertFalse(reply["ok"])
@@ -133,7 +134,8 @@ class Protocol(AgentCase):
 
     def test_an_agent_with_no_clock_backend_offers_the_gpu_quiet_file_and_memory_locks_alone(self):
         self.agent(clock="none")
-        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock", "file_lock", "memory_lock"])
+        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock", "file_lock", "memory_lock",
+                                                   "gpu_lock_any"])
 
     def test_the_stub_backend_is_never_sudos_and_under_sudo_the_agent_serves_its_own_directory_alone(self):
         with self.assertRaisesRegex(SystemExit, "never sudo's"):
@@ -402,6 +404,30 @@ class PerCard(AgentCase):
         self.assertEqual(self.line(shared, TIMEOUT_S), "ACQUIRED\n")
         self.release(later)
         self.release(shared)
+
+    def test_a_step_offered_several_cards_holds_the_first_free_and_is_pinned_to_it(self):
+        """THE DESK'S ONE WORKER (Blake, 2026-12-02: every card offered, GPU actions serialized per card by the GPU
+        lock): a step naming several cards holds the first whose lock grants it and sees that card alone; with every one
+        held it waits, and takes the first freed."""
+        self.two()
+        pinned = ("import os, sys\nprint('ON ' + os.environ.get('CUDA_VISIBLE_DEVICES', ''), flush=True)\n"
+                  "sys.stdin.readline()\n")
+        first = self.hold("--gpu", "exclusive", "--card", A, "--card", B, run=pinned)
+        self.assertEqual(self.line(first, TIMEOUT_S), f"ON {A}\n")
+        second = self.hold("--gpu", "exclusive", "--card", A, "--card", B, run=pinned)
+        self.assertEqual(self.line(second, TIMEOUT_S), f"ON {B}\n", "a step waited on a held card with another free")
+        third = self.hold("--gpu", "exclusive", "--card", A, "--card", B, run=pinned)
+        self.assertIsNone(self.line(third, 1.0), "a third exclusive step ran beside two on two cards")
+        self.release(second)
+        self.assertEqual(self.line(third, TIMEOUT_S), f"ON {B}\n")
+        self.release(first)
+        self.release(third)
+        #: the protocol's own form names the card granted; a card it does not know is refused
+        conn = self.connect()
+        self.assertIn("gpu_lock_any", conn.hello["offers"])
+        self.assertEqual(conn.call("gpu_lock", mode="shared", cards=[B, A])["card"], B)
+        with self.assertRaisesRegex(SystemExit, "no card 'GPU-x'"):
+            conn.call("gpu_lock", mode="shared", cards=["GPU-x"])
 
     def test_a_waiting_exclusive_holds_back_new_shared_holders_on_its_card_alone(self):
         self.two()

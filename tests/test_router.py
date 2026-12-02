@@ -131,12 +131,12 @@ class Schema(Machine):
         self.assertEqual(router.settings()["port"], router.DEFAULT_PORT)
         self.assertEqual(router.mode(), "router")
 
-    def test_the_default_path_is_the_local_only_router_of_the_desk_s_workers(self):
+    def test_the_default_path_is_the_local_only_router_of_the_desk_s_one_worker(self):
         self.assertEqual(router.mode(), "router")
         routing = router.settings()
         self.assertEqual((routing["executors"], routing["desk"]["platforms"]), ([], ["host"]))
         self.assertEqual(router.executor(), "grpc://localhost:50051")
-        self.assertEqual([w["name"] for w in router.desk_workers(routing)], ["cpu"])
+        self.assertEqual([w["name"] for w in router.desk_workers(routing)], ["desk"])
 
     def test_malformed_routers_are_refused_naming_why(self):
         bb = {"buildbuddy": {"key_file": str(self.key)}}
@@ -598,7 +598,7 @@ class Check(Machine):
     def test_the_default_path_is_the_local_only_router_s_rows(self):
         rows = [what for ok, what, _ in self.rows()]
         self.assertEqual(rows[0], "build path \"router\": NativeLink at grpc://localhost:50051")
-        self.assertIn("the desk's workers: cpu (fsla-worker-50051-cpu, sandbox ['filesystem', 'network']", rows[2])
+        self.assertIn("the desk's worker: fsla-worker-50051-desk (sandbox ['filesystem', 'network']", rows[2])
         self.assertIn("executors: none but the desk's", rows)
 
 
@@ -639,7 +639,7 @@ class Samples(unittest.TestCase):
         self.assertEqual([next(iter(e)) for e in settings["executors"]], ["buildbuddy", "nebius"])
         self.assertFalse(settings["cache"][0]["path"].startswith("~"))
         gpu, cpu = cfg["schedulers"][0]["platform_router"]["routes"]
-        self.assertEqual((gpu["place"], gpu["match"]["gpu_arch"]), (["NEBIUS_0", "DESK"], "sm_90a"))
+        self.assertEqual((gpu["place"], gpu["match"]["gpu_arch"]), (["DESK", "NEBIUS_0"], "sm_90a"))
         self.assertEqual((cpu["place"], cpu["match"]["OSFamily"]), (["DESK", "BUILDBUDDY", "NEBIUS_0"], "Linux"))
         self.assertNotIn("workers", cfg)
         self.assertEqual(slots, 8)
@@ -803,13 +803,14 @@ class Executors(Machine):
                                           "container-image": image or f"docker://{router.box_image()}"})
         return router.nativelink_config(router.settings())
 
-    def test_the_desk_runs_cpu_work_on_a_worker_of_its_own_in_a_container(self):
-        #: Blake, 2026-11-29: the desk's workers out of the router's process, each the one worker program
+    def test_the_desk_runs_cpu_work_on_its_one_worker_in_a_container(self):
+        #: Blake, 2026-11-29: the desk's workers out of the router's process, each the one worker program; 2026-12-02:
+        #: the desk runs one worker, all its cores
         cfg = self.config_for(self.everyone())
         self.assertNotIn("workers", cfg)
         [w] = router.desk_workers(router.settings())
-        self.assertEqual((w["name"], w["scheduler"], w["slots"], w["gpu"], w["sandbox"]),
-                         ("cpu", "DESK", 3, None, ["filesystem", "network"]))
+        self.assertEqual((w["name"], w["scheduler"], w["slots"], w["gpu"], w["sandbox"], w["cpus"]),
+                         ("desk", "DESK", 3, None, ["filesystem", "network"], os.cpu_count()))
         local = router.desk_worker_config(router.settings(), w)["workers"][0]["local"]
         self.assertEqual(local["worker_api_endpoint"]["uri"], f"grpc://127.0.0.1:{router.DEFAULT_PORT + 9}")
         self.assertEqual((local["cas_fast_slow_store"], local["max_inflight_tasks"]), ("WORKER_CAS", 3))
@@ -829,7 +830,8 @@ class Executors(Machine):
         #: its container: hardened, its own limit, the router reached through its relays alone
         spec = router.worker_spec(router.settings(), w, "fsla-worker:abc")
         argv = " ".join(__import__("fsla_devtools.graph.container", fromlist=["x"]).Docker("docker").run_argv(spec))
-        for part in ("--read-only", "--network none", "--cpus=3", "--init", f"seccomp={router.desk_dir()}/seccomp.json"):
+        for part in ("--read-only", "--network none", f"--cpus={os.cpu_count()}", "--init",
+                     f"seccomp={router.desk_dir()}/seccomp.json"):
             self.assertIn(part, argv)
         self.assertNotIn("--user", argv)
 
@@ -870,14 +872,14 @@ class Executors(Machine):
         self.assertEqual(own["backend"]["grpc"]["endpoints"],
                          [{"address": f"grpc://127.0.0.1:{router.DEFAULT_PORT + 30}"}])
         self.assertTrue(own["start_down"])
-        desk = stores["OWN_DESK_CPU"]["health"]
+        desk = stores["OWN_DESK"]["health"]
         self.assertEqual(desk["backend"]["grpc"]["endpoints"],
                          [{"address": f"grpc://127.0.0.1:{router.DEFAULT_PORT + router.DESK_OWN_OFFSET}"}])
         text = json.dumps(stores["CAS"])
         self.assertLess(text.index("TIER_BUILDBUDDY"), text.index("OWN_NEBIUS"))
         #: a desk worker's disk is the presence rule's source alone, never what Bazel is told is present
-        self.assertNotIn("OWN_DESK_CPU", text)
-        self.assertIn("OWN_DESK_CPU", json.dumps(stores["REACH_SOURCE"]))
+        self.assertNotIn("OWN_DESK", text)
+        self.assertIn("OWN_DESK", json.dumps(stores["REACH_SOURCE"]))
         self.assertIn("OWN_NEBIUS", json.dumps(stores["REACH_SOURCE"]))
         #: read-only: nothing is written into a box through the router
         self.assertNotIn('"update"', json.dumps(stores["CAS"]).split("OWN_NEBIUS")[1])
@@ -886,64 +888,67 @@ class Executors(Machine):
                       " ".join(gpu.tunnel_argv(
                           {"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], None, entry["own_port"])))
 
-    def test_the_desk_s_worker_files_name_its_sandbox_its_relays_and_its_card(self):
+    def test_the_desk_s_worker_files_name_its_sandbox_its_relays_and_its_cards(self):
         self.desked([CARD])
         router.write_desk(router.settings())
-        workers = {w["name"]: w for w in router.desk_workers(router.settings())}
-        cpu = router.worker_folder(workers["cpu"])
-        env = (cpu / "etc" / "action.env").read_text()
+        [w] = router.desk_workers(router.settings())
+        folder = router.worker_folder(w)
+        env = (folder / "etc" / "action.env").read_text()
         self.assertIn("FSLA_SANDBOX='filesystem network'\n", env)
+        #: no card of its own: its cards, each a GPU step's to hold (uuid:arch:model), of 2 GPU-lock slots each
         self.assertIn("FSLA_GPU=''\n", env)
-        relays = json.loads((cpu / "etc" / "relays.json").read_text())
+        self.assertIn(f"FSLA_CARDS={CARD['uuid']}:sm_86:rtx_3080_ti\n", env)
+        self.assertIn("FSLA_GPU_CAPACITY=2\n", env)
+        relays = json.loads((folder / "etc" / "relays.json").read_text())
         agent = config.machine("host.agent_dir")
         self.assertEqual(relays, {"sock": router.WORKER_STATE + "/sock", "dial": [router.DEFAULT_PORT + 9],
                                   "expose": {"50082": router.DEFAULT_PORT + router.DESK_OWN_OFFSET},
                                   "agent": {"listen": "/run/fsla-agent-door/agent.sock",
                                             "target": f"{agent}/agent.sock"}})
         self.assertIn("FSLA_AGENT_DOOR=/run/fsla-agent-door\n", env)
-        host = json.loads((cpu / "host-relays.json").read_text())
-        self.assertEqual(host["sock"], str(cpu / "state" / "sock"))
-        gpu0 = (router.worker_folder(workers["gpu0"]) / "etc" / "action.env").read_text()
-        self.assertIn(f"FSLA_GPU={CARD['uuid']}\n", gpu0)
-        self.assertIn("FSLA_GPU_CAPACITY=2\n", gpu0)
-        spec = router.worker_spec(router.settings(), workers["gpu0"], "img")
-        self.assertEqual((spec.gpu, spec.ipc_host, spec.cpus), (CARD["uuid"], True, router.DESK_GPU_CPUS))
+        host = json.loads((folder / "host-relays.json").read_text())
+        self.assertEqual(host["sock"], str(folder / "state" / "sock"))
+        spec = router.worker_spec(router.settings(), w, "img")
+        self.assertEqual((spec.gpu, spec.ipc_host, spec.cpus), (CARD["uuid"], True, os.cpu_count()))
         #: a desk's own sandbox features
         self.host(remote="router", router={**self.everyone(), "desk": {**self.everyone()["desk"], "sandbox": []}})
         self.assertEqual(router.desk_workers(router.settings())[0]["sandbox"], [])
         self.assertIn("sandbox is a list of the features",
                       router.invalid({**self.everyone(), "desk": {**self.everyone()["desk"], "sandbox": ["pid"]}}))
 
-    def test_each_desk_worker_s_memory_is_its_part_of_the_machine_s_memory_budget(self):
-        """Blake, 2026-12-02: one machine memory budget split across the build slice and the desk's worker containers:
-        each worker's container limit is its part (`build_limit.split`), its entrypoint holds each action's memory need
-        against it (`FSLA_MEMORY_MB`, the need `EstimatedMemory` handed as `FSLA_MEMORY`), and the placer counts the
-        same part (`placed`'s `memory_mb`)."""
-        desk = {**self.everyone()["desk"], "memory_gb": 4, "gpu_memory_gb": 6}
+    def test_the_desk_s_one_worker_s_memory_is_its_one_part_of_the_machine_s_memory_budget(self):
+        """Blake, 2026-12-02: one machine memory budget split across the build slice and the desk's worker container,
+        and the desk runs one worker, one memory part: its container's limit is the part (`build_limit.split`), its
+        entrypoint holds each action's memory need against it (`FSLA_MEMORY_MB`, the need `EstimatedMemory` handed as
+        `FSLA_MEMORY`, a slot's share the part over its actions at once), and the placer counts the same part
+        (`placed`'s `memory_mb`); an older pin's card part (`gpu_memory_gb`) is taken and never read."""
+        desk = {**self.everyone()["desk"], "memory_gb": 8, "gpu_memory_gb": 6, "gpu_cpus": 4, "cpus": 12}
         self.host(gpu_platforms=[H100, POOL], remote="router", router={**self.everyone(), "desk": desk},
                   devices=[CARD], remote_exec_properties={"OSFamily": "Linux",
                                                           "container-image": f"docker://{router.box_image()}"})
         settings = router.settings()
-        workers = {w["name"]: w for w in router.desk_workers(settings)}
-        self.assertEqual({n: (w["memory_mb"], w["memory_gb"]) for n, w in workers.items()},
-                         {"cpu": (4096, 4.0), "gpu0": (6144, 6.0)})
+        [w] = router.desk_workers(settings)
+        self.assertEqual((w["memory_mb"], w["memory_gb"], w["cpus"], w["slots"], w["inflight"]), (8192, 8.0, 12, 3, 5))
         self.assertEqual({e["scheduler"]: e["memory_mb"] for e in router.placed(settings) if "memory_mb" in e},
-                         {"DESK": 4096, "DESK_GPU_0": 6144})
+                         {"DESK": 8192})
         argv = " ".join(__import__("fsla_devtools.graph.container", fromlist=["x"]).Docker("docker").run_argv(
-            router.worker_spec(settings, workers["gpu0"], "img")))
-        self.assertIn("--memory=6144m", argv)
+            router.worker_spec(settings, w, "img")))
+        self.assertIn("--memory=8192m", argv)
+        self.assertIn("--cpus=12", argv)
+        self.assertIn(f'--gpus "device={CARD["uuid"]}"', argv)
         router.write_desk(settings)
-        env = (router.worker_folder(workers["cpu"]) / "etc" / "action.env").read_text()
-        self.assertIn("FSLA_MEMORY_MB=4096\n", env)
-        self.assertIn(f"FSLA_SLOTS={workers['cpu']['slots']}\n", env)
-        local = router.desk_worker_config(settings, workers["gpu0"])["workers"][0]["local"]
+        env = (router.worker_folder(w) / "etc" / "action.env").read_text()
+        self.assertIn("FSLA_MEMORY_MB=8192\n", env)
+        self.assertIn("FSLA_SLOTS=5\n", env)
+        local = router.desk_worker_config(settings, w)["workers"][0]["local"]
         self.assertEqual(local["additional_environment"]["FSLA_MEMORY"], {"property": "EstimatedMemory"})
-        #: the default: the CPU worker a third of the budget, the cards a quarter, whole 256 MiB
+        self.assertEqual(local["max_inflight_tasks"], 5)
+        #: the default: a third of the budget, whole 256 MiB
         self.host(gpu_platforms=[H100, POOL], remote="router", router=self.everyone(), devices=[CARD],
                   remote_exec_properties={"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"})
         parts = __import__("fsla_devtools.graph.build_limit", fromlist=["x"]).split(router.settings())
-        workers = {w["name"]: w for w in router.desk_workers(router.settings())}
-        self.assertEqual({n: w["memory_mb"] for n, w in workers.items()}, parts.workers)
+        [w] = router.desk_workers(router.settings())
+        self.assertEqual({w["name"]: w["memory_mb"]}, parts.workers)
         self.assertTrue(all(mb % 256 == 0 and mb > 0 for mb in parts.workers.values()))
 
     def desked(self, devices: list[dict], gpu_platforms: list[dict] | None = None) -> dict:
@@ -952,26 +957,31 @@ class Executors(Machine):
                   remote_exec_properties={"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"})
         return router.nativelink_config(router.settings())
 
-    def test_each_desk_card_is_a_worker_pinned_to_it_and_a_candidate_of_every_gpu_route(self):
-        #: Blake, 2026-11-29: under the router the desk is one more provider, a local worker per listed GPU
+    def test_every_desk_card_is_the_one_worker_s_and_the_desk_every_gpu_route_s_first_candidate(self):
+        #: Blake, 2026-11-29: under the router the desk is one more provider offering each card; 2026-12-02: the desk
+        #: runs one worker, every card offered
         other = {**CARD, "name": "NVIDIA H100 80GB HBM3", "uuid": "GPU-1", "compute_cap": "9.0"}
         cfg = self.desked([CARD, other])
-        workers = {w["name"]: w for w in router.desk_workers(router.settings())}
-        self.assertEqual(sorted(workers), ["cpu", "gpu0", "gpu1"])
-        self.assertEqual((workers["gpu0"]["worker_port"], workers["gpu1"]["worker_port"]),
-                         (router.DEFAULT_PORT + 40, router.DEFAULT_PORT + 41))
-        self.assertEqual((workers["gpu0"]["gpu"], workers["gpu1"]["gpu"]), (CARD["uuid"], "GPU-1"))
-        gpu0 = router.desk_worker_config(router.settings(), workers["gpu0"])["workers"][0]["local"]
-        self.assertEqual(gpu0["max_inflight_tasks"], 2)
-        self.assertEqual(gpu0["additional_environment"]["FSLA_GPU_EXCLUSIVE"], {"property": "gpu_exclusive"})
+        [w] = router.desk_workers(router.settings())
+        self.assertEqual((w["name"], w["worker_port"], w["gpu"]), ("desk", router.DEFAULT_PORT + 9, f"{CARD['uuid']},GPU-1"))
+        self.assertEqual([(c["index"], c["arch"], c["card"]) for c in w["cards"]],
+                         [(0, "sm_86", "rtx_3080_ti"), (1, "sm_90a", "h100_80gb_hbm3")])
+        local = router.desk_worker_config(router.settings(), w)["workers"][0]["local"]
+        #: its CPU slots and each card's GPU-lock slots at once
+        self.assertEqual(local["max_inflight_tasks"], 3 + 2 + 2)
+        self.assertEqual(local["additional_environment"]["FSLA_GPU_EXCLUSIVE"], {"property": "gpu_exclusive"})
+        self.assertEqual(local["additional_environment"]["FSLA_GPU_CARD"], {"property": "gpu_card"})
+        argv = " ".join(__import__("fsla_devtools.graph.container", fromlist=["x"]).Docker("docker").run_argv(
+            router.worker_spec(router.settings(), w, "img")))
+        self.assertIn(f'--gpus "device={CARD["uuid"]},GPU-1"', argv)
         schedulers = {s["name"]: s for s in cfg["schedulers"]}
-        self.assertEqual(set(schedulers["DESK_GPU_0"]["simple"]["supported_platform_properties"].values()), {"ignore"})
+        self.assertFalse([n for n in schedulers if n.startswith("DESK_GPU")])
+        self.assertFalse([x for x in cfg["servers"] if x["name"].startswith("worker_api_desk_gpu")])
         routes = schedulers["ROUTER"]["platform_router"]["routes"]
         gpu_routes = [r for r in routes if "gpu_arch" in r["match"]]
         self.assertTrue(gpu_routes)
         for r in gpu_routes:
-            self.assertEqual(r["place"][:2], ["DESK_GPU_0", "DESK_GPU_1"])
-            self.assertEqual(r["place"][-1], "DESK")
+            self.assertEqual(r["place"][0], "DESK")
         #: the need sets the cards serve that no declared platform holds are routed too (the desk's alone)
         names = [p["name"] for p in router.gpu_platforms_of(router.settings())]
         #: the desk's first: a test whose needs a card serves resolves onto the card, never a box to be started
@@ -984,11 +994,11 @@ class Executors(Machine):
                            "host_quiet": "granted"},
                           {"gpu_arch": "sm_86", "gpu_exclusive": "granted", "gpu_image": router.box_image()},
                           {"gpu_arch": "sm_86", "gpu_image": router.box_image()}])
-        #: the BuildBuddy pool stays its pool's: no desk card takes its steps
+        #: the BuildBuddy pool stays its pool's: the desk takes none of its steps
         self.assertFalse([r for r in routes if r["match"].get("Pool") == "bb-a100"])
-        #: each card reads what the desk reads (the presence rule)
-        reach = schedulers["ROUTER"]["platform_router"]["reach"]["children"]
-        self.assertEqual(reach["DESK_GPU_1"], reach["DESK"])
+        #: the checks name the one worker and its cards
+        self.assertIn("cards: rtx_3080_ti #0 (2 GPU slots), h100_80gb_hbm3 #1 (2 GPU slots)",
+                      next(what for _, what, _ in router.checks() if what.startswith("the desk's worker:")))
 
     def test_a_card_serves_a_need_set_of_its_architecture_grants_and_card_alone(self):
         self.desked([CARD])

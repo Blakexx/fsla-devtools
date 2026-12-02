@@ -15,7 +15,7 @@ environment (`pins/devbox_base_pin.json`, by its digest) and a thin layer in its
 pinned NativeLink, the pinned Bazel's linux-sandbox (`pins/linux_sandbox_pin.json`, the release binary's own member by
 its digest), the host agent's file, the worker's launcher (`fsla-worker`, `fsla_devtools.graph.worker_program`) and
 every action's entrypoint (`fsla-action`, with `fsla-group` and `fsla-deadline`) -- and ONE LONG-LIVED CONTAINER A
-WORKER: the desk's CPU worker and one a card ([the desk's workers](router.md#the-desk-executor)), a box's
+WORKER: the desk's one worker, all its cores, one memory part and every card ([the desk's worker](router.md#the-desk-worker)), a box's
 ([GPU boxes](gpu-boxes.md#gpu-boxes): a systemd unit runs its container), Modal's sandbox (the sandbox is the container; the layer
 written in at setup, its releases in the sandbox's image). An action's key names the action environment's digest alone
 (its `container-image` property): the layer is the worker's, never the action's. The image is built where it is not
@@ -31,8 +31,10 @@ profile that lets linux-sandbox make its namespaces (`fsla_devtools.graph.box_sa
 image's own user. EVERY ACTION (`worker.ACTION`) gets a fresh HOME and TMPDIR inside its own directory, runs in a process
 group of its own, killed whole at its end, under its step's timeout and a box's end, holding EVERY LOCK ITS DECLARED
 NEEDS NAME ([the machine's locks](../machine/config-and-locks.md#the-dev-config-and-the-machines-locks): the quiet lock, shared or under `host_quiet`
-exclusive; on a GPU worker its card's GPU lock; the clock lock under `gpu_clock_lock`; first of all, on a desk worker,
-its memory need -- its `EstimatedMemory`, else its slot's share -- of the worker's part of the machine's memory budget
+exclusive; on a GPU worker its card's GPU lock -- on the desk's worker, which holds every card, a GPU action's card
+is one that serves its needs, the first whose lock grants it, and it runs pinned to that card while an action needing
+no GPU holds and sees none; the clock lock under `gpu_clock_lock`; first of all, on a desk worker,
+its memory need -- its `EstimatedMemory`, else its slot's share -- of the worker's one part of the machine's memory budget
 (its container's limit, [the build's limit](../../guides/build-limit.md#the-builds-limit)), held from the host agent
 (`memory_lock`) so a step that does not fit beside the others waits for them; a need it can never grant -- more memory
 than the worker's whole part among them -- refused at once, a routing bug) -- on the desk, a box and Modal alike, the agent's directory mounted at its own path -- inside

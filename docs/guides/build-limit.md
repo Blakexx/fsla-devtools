@@ -5,14 +5,16 @@ detected.
 
 **ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`:
 the router and its supervisor, the host agent, the shells and agents driving the builds and the kernel; null an eighth
-of the memory, at least 2 GiB) is split into the desk's worker containers and the builds
-(`fsla_devtools.graph.build_limit.split`): the CPU worker's `host.router.desk.memory_gb` (null a third of the budget),
-each card's `gpu_memory_gb` (null a quarter of the budget over the cards), whole 256 MiB, and the builds the rest. Every
-part is a ceiling the kernel holds (a container's `--memory`, the slice's MemoryMax), so the parts sum under the
-machine's memory and none can take another's: on 2026-12-02 the slice's 18.6 GiB and the containers' 11.7 + 16 GiB
-summed to ~46 GiB of a 23.5 GiB machine. Inside a worker's part each action holds its MEMORY NEED -- its
+of the memory, at least 2 GiB) is split into THE DESK'S ONE PART and the builds
+(`fsla_devtools.graph.build_limit.split`; Blake, 2026-12-02: the desk runs one worker, all its cores, one memory part,
+every card offered): `host.router.desk.memory_gb` (null a third of the budget, whole 256 MiB), the desk's worker's
+container, CPU and GPU actions alike, and the builds the rest; `gpu_memory_gb`, a card worker's part before the one
+worker, is an older pin's and never read. Every part is a ceiling the kernel holds (the container's `--memory`, the
+slice's MemoryMax), so the parts sum under the machine's memory and none can take another's: on 2026-12-02 the slice's
+18.6 GiB and the containers' 11.7 + 16 GiB summed to ~46 GiB of a 23.5 GiB machine. Inside the desk's part each action
+holds its MEMORY NEED -- its
 `EstimatedMemory` exec property (a test's `memory_gb`: `pytest_tier`, `device_lane`, `device_routing`), else its slot's
-share of the part -- which the router's placer counts as it counts slots and the worker's entrypoint holds from the
+share of the part (the part over its CPU slots and every card's GPU-lock slots) -- which the router's placer counts as it counts slots and the worker's entrypoint holds from the
 host agent first (`memory_lock`): one that does not fit beside the others waits, one past the whole part is refused.
 
 The builds' budget is sized from their part: the machine's CPUs less two, MemoryMax the builds' part and MemoryHigh a
@@ -41,7 +43,7 @@ MemoryHigh they are throttled, and only a build is killed, past MemoryMax with i
   -- so its memory is the builds' budget's. It is the route for a cargo build of the NativeLink fork, which builds outside
   Bazel: fsla's action hook (`graph_only`) names it when it refuses a bare `cargo build` or `cargo test`.
 
-  **The router is protected**: its supervisor -- NativeLink, the placer and the desk workers' relays with it -- starts
+  **The router is protected**: its supervisor -- NativeLink, the placer and the desk worker's relays with it -- starts
   in a scope of `fsla-router.slice`, which with its scope and `fsla.slice` above holds the router's MemoryLow
   (`ROUTER_LOW_MB`, 1 GiB: NativeLink's resident set and its scan's dentries and inodes, measured), so a reclaim takes
   the builds' memory first and a start (after a moved pin or a crash) reads its files' metadata from memory. Measured on a spare

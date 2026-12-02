@@ -39,7 +39,7 @@ and takes exactly those locks of its own machine's agent for the whole action ([
 | a GPU platform's step (`gpu_arch`) | its card's GPU lock, shared by up to `host.gpu_shared_slots` |
 | `gpu_exclusive` (or every slot) | its card's GPU lock, exclusive |
 | `gpu_clock_lock` [, `gpu_clock_mhz`] | the card's SM clock, at its default level (`clock.levels`) or the stated one |
-| every action on a desk worker [, `EstimatedMemory`] | first, its memory need (else its slot's share) of the worker's part of the machine's memory budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)): waits while it does not fit beside the others, refused past the whole part |
+| every action on the desk's worker [, `EstimatedMemory`] | first, its memory need (else its slot's share) of the worker's one part of the machine's memory budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)): waits while it does not fit beside the others, refused past the whole part |
 
 LOCKS ARE PER MACHINE, OFFERED PER PROVIDER (Blake, 2026-11-29): each provider's platforms grant only the locks its
 machines offer -- the desk's cards and a Nebius box the GPU lock, the quiet lock and the clock lock where their agent
@@ -47,8 +47,8 @@ can lock the clock; a Modal sandbox the GPU and quiet locks, no clock; BuildBudd
 only where its needs are offered ([placement](../router/placement.md#placement): the one capability match, `fsla_devtools.needs.unmet`). So
 nothing locks a machine an action does not run on: the front door takes no lock of its own for a build. A lock another
 holds WAITS, the wait naming its holder (the worker and the action, as `hold --holder` names them); a need the worker's
-machine can never grant (a GPU on a CPU worker, a clock lock its agent does not offer, a card it does not have, more
-memory than the worker's whole part) is
+machine can never grant (a GPU on a worker of none, an architecture or card no card of its worker is, a clock lock its
+agent does not offer, a card it does not have, more memory than the worker's whole part) is
 REFUSED at once with its reason (exit `fsla_devtools.agent.server.REFUSED`), and the router's placer logs it as a
 ROUTING BUG (the action, the executor, the need it lacks) -- the router the first layer, the worker the second, so a
 routing mistake is a refused action, never a quietly wrong result. The clock it ran at is what an action records
@@ -58,8 +58,9 @@ routing mistake is a refused action, never a quietly wrong result. The clock it 
 Every lock is a request to the host agent ([below](host-agent.md#the-host-agent)), held by the holder's own connection, so a holder
 that dies releases it with its connection. The GPU lock is ONE A CARD, keyed by the card's uuid (nvidia-smi's `GPU-...`;
 T138, the agent's protocol 2): exclusive for a measurement, shared by correctness runs on the card, a pending exclusive
-request holding back new shared ones on its card alone, so a step on one card of a desk waits on no other card's. A
-desk card's worker names its card; a box's names the machine's one card as its agent knows it (`hold --card machine`:
+request holding back new shared ones on its card alone, so a step on one card of a desk waits on no other card's. The
+desk's one worker names the cards that serve a GPU step, of which the agent grants the first free (Blake, 2026-12-02:
+GPU actions serialize per card by the GPU lock), the step then pinned to it; a box's names the machine's one card as its agent knows it (`hold --card machine`:
 a Modal sandbox's, a one-card box's), every card where it has several. A holder naming no card -- an older client --
 holds every card's lock at once, the whole machine's. The quiet lock counts nothing: shared by every action, any number
 at once, exclusive by a quiet host's, an exclusive request holding back new shared holders while it waits. The order is
