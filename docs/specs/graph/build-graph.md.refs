@@ -3,7 +3,7 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "bazel/status.sh"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "be3217dbed03757d", "target": "docs/guides/bootstrap.md#the-bootstrap"}
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "c0e75bb6a6cf1287", "target": "docs/guides/build-limit.md#the-builds-limit"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "1d2b538781e0640b", "target": "docs/specs/docs/doc-references.md#the-doc-references"}
+{"pinned_at": "737b241116a5", "reviewed": true, "sha256": "631a92a0e874d64e", "target": "docs/specs/docs/doc-references.md#the-doc-references"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "a4e4a2c00f987abc", "target": "docs/specs/graph/build-graph.md#the-hermetic-check"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "8a613762582779c2", "target": "docs/specs/graph/build-graph.md#the-stub"}
 {"pinned_at": "73a4e190506d", "reviewed": true, "sha256": "8414fcb2b920f45a", "target": "docs/specs/graph/remote.md#remote"}
