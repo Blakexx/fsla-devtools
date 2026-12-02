@@ -452,7 +452,9 @@ class Book:
     refused before anything is rented."""
 
     def __init__(self, path: str | Path):
-        self.path = Path(path)
+        #: absolute, so no later git call or write follows the process's directory (a relative `book` once committed
+        #: into whichever worktree the command ran in)
+        self.path = Path(path).expanduser().absolute()
 
     def read(self) -> dict:
         if not self.path.is_file():
@@ -589,18 +591,27 @@ class Book:
         return hold(cold, default, settings.get("idle_secs"), settings.get("idle_max_secs", 600), bound)
 
     def publish(self, message: str) -> str:
-        """The book committed in the git checkout that holds it (as the result records are) and pushed where that
-        commit is the branch's only one ahead of its upstream; quietly nothing where the book is in no checkout. Says
-        what it did."""
+        """The book committed in the git checkout that holds it, found from the book's own path (never the process's
+        directory or a GIT_* variable: a booking made by a command running in another repository's worktree commits
+        nowhere else), that file alone, and pushed where that commit is the branch's only one ahead of its upstream.
+        Refuses, committing nothing, where the book is in no checkout or is not inside the checkout git names for it;
+        says what it did."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_SSH", "GIT_SSH_COMMAND")}
+        here = self.path.resolve().parent
+
         def git(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["git", "-C", str(self.path.parent), *args], capture_output=True, text=True,
-                                  timeout=300)
+            return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, timeout=300, env=env)
 
         try:
-            if git("rev-parse", "--show-toplevel").returncode:
+            top = git("rev-parse", "--show-toplevel")
+            if top.returncode:
                 return "not in a git checkout"
-            git("add", "--", self.path.name)
-            done = git("commit", "-q", "-m", message, "--", self.path.name)
+            root = Path(top.stdout.strip()).resolve()
+            if not self.path.resolve().is_relative_to(root):
+                return f"not committed: the book is not inside the checkout {root}"
+            name = self.path.resolve().name
+            git("add", "--", name)
+            done = git("commit", "-q", "-m", message, "--", name)
             if done.returncode:
                 return f"not committed: {(done.stderr or done.stdout).strip()[-300:]}"
             ahead = git("rev-list", "--count", "@{upstream}..HEAD")
