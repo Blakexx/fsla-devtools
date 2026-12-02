@@ -15,7 +15,7 @@ The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x8
 v1.9.0-fsla.7, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
 answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
 listens and Bazel's fallback runs them here), its placed routes ([placement](placement.md#placement): each action's candidates'
-reach surveyed for the placer; a step Bazel cancels told to the placer as ended, `cancelled`, so its reservation goes),
+reach surveyed for the placer; a step Bazel cancels told to the placer as ended, `cancelled`, so its reservation goes; a done or cancelled report the placer refuses to hear is retried in the background, 100 ms doubling to 2 s for 30 s, so a full placer backlog no longer loses it),
 the grpc scheduler's own `header_files` (BuildBuddy's key, read by NativeLink; a client's never forwarded), the
 worker's keepalive naming the steps still fetching their inputs (a step's `Action.timeout` counts from its command's
 start, so a cold box's fetch is no timeout) and its `reach` ([the presence rule](#the-presence-rule)), and the `health` (a tier may
