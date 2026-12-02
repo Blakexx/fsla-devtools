@@ -6,3 +6,4 @@
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "76cfdaf1e0340949", "target": "docs/specs/router/router.md#the-restart"}
 {"pinned_at": "81bc496acdda", "reviewed": true, "sha256": "37eac4df70ecf853", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/placement.py"}
+{"pinned_at": "1c13e526dffd", "reviewed": true, "sha256": "", "target": "tests/test_placement.py"}
