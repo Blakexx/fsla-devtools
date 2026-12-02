@@ -11,6 +11,8 @@ its own config; nothing in devtools does. Each call prints one JSON object on st
 - `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
   the app's listing of running sandboxes names it -- two independent reads;
 - `terminate {id}` -> `{terminated}`;
+- `apps {}` -> `{apps}`: the workspace's deployed apps, each `{app_id, name}`;
+- `stop_app {name}` -> `{stopped}`: the app by its name stopped, its sandboxes with it;
 - `warmed {volume, path}` -> `{marks}`: the warm-up's markers in the Volume's folder `path`, each an archive's sha256
   (none where the folder is not there);
 - `warm {app, name, image, cpu, memory_mib, timeout_s, volume, mount, program_file}` -> `{id, returncode, out, err,
@@ -126,6 +128,19 @@ def listing(a: dict) -> dict:
     return {"boxes": [{"id": s.object_id} for s in modal.Sandbox.list(app_id=app.app_id)]}
 
 
+def apps(a: dict) -> dict:
+    from modal.experimental import list_deployed_apps
+
+    return {"apps": [{"app_id": i.app_id, "name": i.name} for i in list_deployed_apps()]}
+
+
+def stop_app(a: dict) -> dict:
+    import modal
+
+    modal.App.lookup(a["name"], create_if_missing=False).stop()
+    return {"stopped": a["name"]}
+
+
 def terminate(a: dict) -> dict:
     import modal
 
@@ -208,7 +223,8 @@ def summary(a: dict) -> dict:
 def main(argv: list[str]) -> int:
     verb, arg = argv[0], json.loads(argv[1])
     out = {"create": create, "status": status, "terminate": terminate, "rates": rates, "billing": billing,
-           "summary": summary, "listing": listing, "warmed": warmed, "warm": warm}[verb](arg)
+           "summary": summary, "listing": listing, "apps": apps, "stop_app": stop_app,
+           "warmed": warmed, "warm": warm}[verb](arg)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 

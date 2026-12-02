@@ -117,6 +117,16 @@ class BoxPoll:
                 print(f"router: the {kind} listing was not read: {error}", file=sys.stderr, flush=True)
                 listed[kind] = None
 
+        #: each provider keeps its own provider-side resources to what it needs (Modal's older apps stopped); the router
+        #: knows only boxes, so it asks and reads no names
+        for kind in listed:
+            tidy = getattr(self.provider(kind)[1], "reconcile", None)
+            if tidy:
+                try:
+                    tidy()
+                except (SystemExit, Exception) as error:  # noqa: BLE001 -- never fails the poll
+                    print(f"router: the {kind} reconcile failed: {error}", file=sys.stderr, flush=True)
+
         def confirm(kind: str, box: str, name: str) -> bool:
             seen = self.provider(kind)[1].status(boxes.Box(kind=kind, id=box, name=name))
             return seen.state == "GONE" and seen.verified

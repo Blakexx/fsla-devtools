@@ -51,7 +51,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -338,6 +340,12 @@ def image_spec() -> dict:
                               "member_sha256": ls["member_sha256"], "to": f"{worker.LAYER}/bin/linux-sandbox"}}
 
 
+def stale_app(name: str, current: str) -> bool:
+    """A deployed app this provider made earlier: not `current`, and named by its own forms -- `<current>-...`, or the
+    task-named `fsla-t<N>` of before the router dropped task names. Any other app in the workspace is not ours."""
+    return name != current and (name.startswith(current + "-") or re.fullmatch(r"fsla-t\d+", name) is not None)
+
+
 class Modal:
     kind = "modal"
     stops = False
@@ -542,6 +550,26 @@ class Modal:
         code, reply, _ = self.call("listing", {"app": self.s["app"]}, timeout=120)
         return [{"id": b["id"], "name": "", "state": "RUNNING"} for b in reply["boxes"]] \
             if code == 0 and "boxes" in reply else None
+
+    def reconcile(self) -> list[str]:
+        """THE PROVIDER'S OWN RESOURCES (Blake, 2026-12-02, docs/specs/router/router.md#provider-resources): only this
+        provider's current app (`settings["app"]`) stays deployed; each older app of its own making (`stale_app`) is
+        stopped, its sandboxes with it, and said like an orphan box. The router calls it each poll and knows no app.
+        Returns the names stopped; a call that did not answer stops nothing."""
+        code, reply, _ = self.call("apps", {}, timeout=120)
+        if code != 0 or "apps" not in reply:
+            return []
+        stopped = []
+        for found in reply["apps"]:
+            name = found["name"]
+            if not stale_app(name, self.s["app"]):
+                continue
+            code, _, err = self.call("stop_app", {"name": name}, timeout=120)
+            if code == 0:
+                stopped.append(name)
+                print(f"router: stopped orphan Modal app {name} (the current is {self.s['app']})", file=sys.stderr,
+                      flush=True)
+        return stopped
 
     def stop(self, box: Box) -> Status:
         raise SystemExit("a Modal sandbox is not stopped: it is billed by the second and ends (bazel --gpu destroy)")
