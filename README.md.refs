@@ -8,8 +8,8 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "a4e4a2c00f987abc", "target": "docs/specs/graph/build-graph.md#the-hermetic-check"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "e971d1239bf879a6", "target": "docs/specs/graph/build-graph.md#the-starlark-layout"}
 {"pinned_at": "1ce6247cec80", "reviewed": true, "sha256": "5839130b5dbb2767", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
-{"pinned_at": "132cc9034427", "reviewed": true, "sha256": "e95ce258992c5a63", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
-{"pinned_at": "132cc9034427", "reviewed": true, "sha256": "fbad1969c8cb96a1", "target": "docs/specs/router/gpu-boxes.md#the-warm-up"}
+{"pinned_at": "5436312fea10", "reviewed": true, "sha256": "6548613373b0788d", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
+{"pinned_at": "5436312fea10", "reviewed": true, "sha256": "8fa5335612183faa", "target": "docs/specs/router/gpu-boxes.md#the-warm-up"}
 {"pinned_at": "1c13e526dffd", "reviewed": true, "sha256": "4e7257ee00ad58d2", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "9dc8a42a080a8ad9", "target": "docs/specs/router/router.md#the-reach-table"}
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "76cfdaf1e0340949", "target": "docs/specs/router/router.md#the-restart"}
