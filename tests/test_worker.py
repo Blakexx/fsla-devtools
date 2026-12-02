@@ -2,7 +2,9 @@
 directory with a fresh HOME and TMPDIR, in a process group killed whole at its end, its exit code the action's, under the
 host agent's locks its declared needs name -- the quiet lock shared, exclusive under host_quiet; a GPU worker's card
 lock exclusive where the action asks the card to itself, shared else; the clock lock at the card's default or a stated
-level -- a need the worker can never grant refused at once (a routing bug), and inside linux-sandbox with exactly its
+level; first, on a desk worker, its memory need (`EstimatedMemory`, else its slot's share) of the worker's part of
+the machine's memory budget, one that does not fit waiting and one past the whole part refused -- a need the worker
+can never grant refused at once (a routing bug), and inside linux-sandbox with exactly its
 provider's features; the worker's relays carry a connection through a socket
 folder both ways; the layer's identity is its pins' and its files'. Run here with a fake agent and no linux-sandbox."""
 from __future__ import annotations
@@ -51,8 +53,10 @@ class Action(unittest.TestCase):
         self.action = self.work / "op-1" / "work"
         self.action.mkdir(parents=True)
 
-    def run_action(self, command: list[str], sandbox: list[str], gpu: str | None = None, **env) -> subprocess.CompletedProcess:
-        (self.etc / "action.env").write_text(worker.action_env(str(self.work), sandbox, "/agent", gpu, 2))
+    def run_action(self, command: list[str], sandbox: list[str], gpu: str | None = None, memory_mb: int | None = None,
+                   **env) -> subprocess.CompletedProcess:
+        (self.etc / "action.env").write_text(worker.action_env(str(self.work), sandbox, "/agent", gpu, 2,
+                                                               memory_mb=memory_mb, slots=3))
         clean = {"PATH": os.environ["PATH"], **env}
         return subprocess.run([str(self.layer / "bin" / "fsla-action"), *command], cwd=self.action, env=clean,
                               capture_output=True, text=True, timeout=60)
@@ -124,6 +128,27 @@ class Action(unittest.TestCase):
         count = 'env | grep -c "^FSLA_GPU_CLOCK\\|^FSLA_HOST_QUIET\\|^FSLA_GPU_ARCH" > out || true'
         done = self.run_action(["bash", "-c", count], [], card, FSLA_GPU_CLOCK_LOCK="granted", FSLA_HOST_QUIET="granted",
                                FSLA_GPU_ARCH="sm_86")
+        self.assertEqual((done.returncode, (self.action / "out").read_text().strip()), (0, "0"), done.stderr)
+
+    def test_a_desk_worker_s_step_holds_its_memory_need_first_and_its_xml_spawn_a_slot_s_share(self):
+        def last() -> str:
+            return (self.layer / "held.log").read_text().splitlines()[-1]
+
+        self.run_action(["true"], [], None, 2048, FSLA_MEMORY="3400MB")
+        self.assertIn("--memory 3400MB --memory-budget 2048 --memory-slots 3 --memory-pool worker --quiet shared --",
+                      last())
+        #: a step stating none: the agent holds its slot's share
+        self.run_action(["true"], [], None, 2048)
+        self.assertIn("--memory  --memory-budget 2048 --memory-slots 3", last())
+        #: a test's XML spawn carries its test's properties and needs no more than a slot's share
+        self.run_action([str(self.action / "tools/test/generate-xml.sh")], [], None, 2048, FSLA_MEMORY="12GB")
+        self.assertIn("--memory  --memory-budget 2048", last())
+        #: a worker with no part named (a box's) holds no memory
+        self.run_action(["true"], [], None, None, FSLA_MEMORY="3400MB")
+        self.assertNotIn("--memory", last())
+        #: the step sees none of it
+        done = self.run_action(["bash", "-c", 'env | grep -c "^FSLA_MEMORY\\|^FSLA_SLOTS" > out || true'], [], None, 2048,
+                               FSLA_MEMORY="1GB")
         self.assertEqual((done.returncode, (self.action / "out").read_text().strip()), (0, "0"), done.stderr)
 
     def test_a_gpu_need_on_a_worker_with_no_gpu_is_refused_at_once_as_a_routing_bug(self):
@@ -315,7 +340,7 @@ class SecondLayer(unittest.TestCase):
         self.marks.mkdir()
         self.procs: list[subprocess.Popen] = []
 
-    def start(self, name: str, gpu: str | None = None, **needs) -> subprocess.Popen:
+    def start(self, name: str, gpu: str | None = None, memory_mb: int | None = None, **needs) -> subprocess.Popen:
         #: a worker of its own each: the CPU worker, the card's
         etc = self.etc / (gpu or "cpu")
         entry = self.layer / "bin" / "fsla-action"
@@ -323,7 +348,8 @@ class SecondLayer(unittest.TestCase):
         if not script.exists():
             etc.mkdir()
             (etc / "action.env").write_text(worker.action_env(str(self.work), [], str(self.agent.dir), gpu, 2,
-                                                              door=False))
+                                                              door=False, memory_mb=memory_mb, slots=2,
+                                                              name=f"the {gpu or 'cpu'} worker"))
             script.write_text(entry.read_text().replace(str(self.etc) + "/action.env", str(etc) + "/action.env"))
             script.chmod(0o755)
         here = self.work / name / "work"
@@ -392,6 +418,24 @@ class SecondLayer(unittest.TestCase):
         self.end("exclusive", "cpu1", "cpu2")
         self.until({"shared2"}, "the shared step did not run once the exclusive one ended")
         self.end("shared2")
+
+    def test_a_step_that_does_not_fit_the_worker_s_memory_waits_and_one_past_its_part_is_refused(self):
+        """Blake, 2026-12-02: the worker enforces each action's declared memory need against its part of the machine's
+        memory budget -- the second layer, whatever the router placed: of a 1000 MB part, an 800 MB step and a 400 MB
+        one run one after the other, and a 2 GB one is refused before it runs."""
+        self.start("big", memory_mb=1000, memory="800MB")
+        self.until({"big"}, "the step that fits did not run")
+        self.start("more", memory="400MB")
+        self.stays({"big"}, "a step ran past the worker's memory")
+        self.end("big")
+        self.until({"more"}, "the waiting step did not run once the memory was free")
+        refused = self.start("huge", memory="2GB")
+        from fsla_devtools.agent import server
+
+        self.assertEqual(refused.wait(timeout=10), server.REFUSED)
+        self.assertIn("more than this worker's (the cpu worker) whole part of the machine's memory budget, 1000 MB",
+                      refused.stderr.read())
+        self.end("more")
 
 
 if __name__ == "__main__":

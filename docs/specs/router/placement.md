@@ -22,7 +22,10 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 
 1. **the filter**: the executors that run its kind of work (CPU work: Bazel's host platform's actions and a test's XML
    spawn; a GPU step its needs: every entry listing its platform) and its needs (a quiet host, `host_quiet`, only a
-   box's); a box **fits its expected run** (below) -- the step, after its start and its queue, ends 90 s
+   box's); a desk worker **has room for its memory** (Blake, 2026-12-02: actions declare a memory need that the router
+   places on and the worker enforces): the step's `EstimatedMemory` -- a test's XML spawn, and a step stating none,
+   the worker's slot's share -- at most the worker's whole part of the machine's memory budget ([the build's
+   limit](../../guides/build-limit.md#the-builds-limit)), which its entrypoint would refuse; a box **fits its expected run** (below) -- the step, after its start and its queue, ends 90 s
    (`boxes.END_MARGIN_SECS`) before the box's end: a warm box's absolute end (its start plus its `minutes`, the
    watchdog's cap; the idle hold is the lease, the cap the absolute maximum), a fresh one's `minutes`; a warm box ending
    too soon is replaced by a fresh one while no step is placed on it (destroyed first: a stopped box resumes with its
@@ -40,7 +43,8 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
 2. **the cost** of each (Blake: "we are always billing for my time rate, and then sometimes billing the providers rate,
    and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that
-   executor (until the slots the step asks free, its GPU slots or a CPU slot, by the expected ends of the steps placed
+   executor (until the slots the step asks free, its GPU slots or a CPU slot, and on a desk worker its memory, counted
+   like slots in 256 MiB units of the worker's part, by the expected ends of the steps placed
    there; 0 where they are free; a step placed and not ended past its expected end still holds its slots, queued
    again for its run behind the others), the start's wait (0 on a warm worker, else the median of its cold starts' waits),
    **the data movement** (the bytes its reads lack, which the presence rule copies first, at `cache_reach.copy_rate`)

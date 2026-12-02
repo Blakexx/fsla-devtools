@@ -35,16 +35,29 @@ TIMEOUT = "action_timeout_s"
 #: card's default level
 CLOCK_MHZ = "gpu_clock_mhz"
 
+#: A STEP'S MEMORY NEED (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
+#: enforces): BuildBuddy's own exec property, `<n>MB` (fsla_devtools.needs.MEMORY), which the router's placer counts
+#: against a desk worker's part of the machine's memory budget and the worker's entrypoint holds; a step stating none
+#: holds its worker's slot's share
+MEMORY = "EstimatedMemory"
+
+def memory_property(name, memory_gb):
+    """The value of a step's `MEMORY` from its `memory_gb` (GiB, a number above 0): whole MB; refused otherwise."""
+    if type(memory_gb) not in ("int", "float") or memory_gb <= 0:
+        fail("%s: `memory_gb` is the step's memory need, GiB above 0, got %r" % (name, memory_gb))
+    return "%dMB" % int(memory_gb * 1024)
+
 #: A DEVICE ACTION'S HOME: a build action is given none (a test has its own, its `TEST_TMPDIR`), and a program on the
 #: device that reads the machine config expands `~` in its defaults; so every device action gets this one, inside the
 #: action's private /tmp (the hermetic sandbox's, an executor's container's), the same on every machine
 DEVICE_HOME = "/tmp/fsla-home"
 
-def device_routing(name, needs, timeout_s, clock_mhz = None):
+def device_routing(name, needs, timeout_s, clock_mhz = None, memory_gb = None):
     """A device target's routing attributes: its needs as the `device` group's constraints, its compatibility (a
     machine that serves none of its need set refuses it), its stated timeout, seconds, as the group's exec property
-    `TIMEOUT`, and, under `gpu_clock_lock`, its stated clock level (`clock_mhz`, `CLOCK_MHZ`; none: the card's
-    default). A word that is no need is refused, and a level without the clock lock."""
+    `TIMEOUT`, under `gpu_clock_lock` its stated clock level (`clock_mhz`, `CLOCK_MHZ`; none: the card's
+    default), and its memory need (`memory_gb`, `MEMORY`; none: its worker's slot's share). A word that is no need is
+    refused, and a level without the clock lock."""
     if not needs:
         fail("%s: a device action declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
     if type(timeout_s) != "int" or timeout_s < 1:
@@ -56,6 +69,8 @@ def device_routing(name, needs, timeout_s, clock_mhz = None):
         if type(clock_mhz) != "int" or clock_mhz < 100 or clock_mhz > 5000:
             fail("%s: `clock_mhz` is a whole MHz in [100, 5000], got %r" % (name, clock_mhz))
         properties["%s.%s" % (DEVICE, CLOCK_MHZ)] = str(clock_mhz)
+    if memory_gb != None:
+        properties["%s.%s" % (DEVICE, MEMORY)] = memory_property(name, memory_gb)
     return {
         "exec_group_compatible_with": {DEVICE: needs_constraints(name, needs)},
         "target_compatible_with": needs_compatibility(needs),

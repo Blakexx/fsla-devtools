@@ -370,9 +370,9 @@ class NativeLinkConfig(Machine):
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["supported_platform_properties"], {
             "Pool": "exact", "gpu_arch": "exact", "gpu_clock_lock": "exact", "gpu_counters": "exact",
             "gpu_exclusive": "exact", "gpu_image": "exact", "gpu_slots": "minimum",
-            #: a device action's stated timeout and clock level: taken with the action, matching no worker (NativeLink's
-            #: `ignore`)
-            "action_timeout_s": "ignore", "gpu_clock_mhz": "ignore"})
+            #: a device action's stated timeout, clock level and memory need: taken with the action, matching no worker
+            #: (NativeLink's `ignore`)
+            "action_timeout_s": "ignore", "gpu_clock_mhz": "ignore", "EstimatedMemory": "ignore"})
         #: the provider's scheduler retries as little as NativeLink lets it (its 0 reads as its default): the router
         #: places an attempt without a result again
         self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},
@@ -913,6 +913,38 @@ class Executors(Machine):
         self.assertEqual(router.desk_workers(router.settings())[0]["sandbox"], [])
         self.assertIn("sandbox is a list of the features",
                       router.invalid({**self.everyone(), "desk": {**self.everyone()["desk"], "sandbox": ["pid"]}}))
+
+    def test_each_desk_worker_s_memory_is_its_part_of_the_machine_s_memory_budget(self):
+        """Blake, 2026-12-02: one machine memory budget split across the build slice and the desk's worker containers:
+        each worker's container limit is its part (`build_limit.split`), its entrypoint holds each action's memory need
+        against it (`FSLA_MEMORY_MB`, the need `EstimatedMemory` handed as `FSLA_MEMORY`), and the placer counts the
+        same part (`placed`'s `memory_mb`)."""
+        desk = {**self.everyone()["desk"], "memory_gb": 4, "gpu_memory_gb": 6}
+        self.host(gpu_platforms=[H100, POOL], remote="router", router={**self.everyone(), "desk": desk},
+                  devices=[CARD], remote_exec_properties={"OSFamily": "Linux",
+                                                          "container-image": f"docker://{router.box_image()}"})
+        settings = router.settings()
+        workers = {w["name"]: w for w in router.desk_workers(settings)}
+        self.assertEqual({n: (w["memory_mb"], w["memory_gb"]) for n, w in workers.items()},
+                         {"cpu": (4096, 4.0), "gpu0": (6144, 6.0)})
+        self.assertEqual({e["scheduler"]: e["memory_mb"] for e in router.placed(settings) if "memory_mb" in e},
+                         {"DESK": 4096, "DESK_GPU_0": 6144})
+        argv = " ".join(__import__("fsla_devtools.graph.container", fromlist=["x"]).Docker("docker").run_argv(
+            router.worker_spec(settings, workers["gpu0"], "img")))
+        self.assertIn("--memory=6144m", argv)
+        router.write_desk(settings)
+        env = (router.worker_folder(workers["cpu"]) / "etc" / "action.env").read_text()
+        self.assertIn("FSLA_MEMORY_MB=4096\n", env)
+        self.assertIn(f"FSLA_SLOTS={workers['cpu']['slots']}\n", env)
+        local = router.desk_worker_config(settings, workers["gpu0"])["workers"][0]["local"]
+        self.assertEqual(local["additional_environment"]["FSLA_MEMORY"], {"property": "EstimatedMemory"})
+        #: the default: the CPU worker a third of the budget, the cards a quarter, whole 256 MiB
+        self.host(gpu_platforms=[H100, POOL], remote="router", router=self.everyone(), devices=[CARD],
+                  remote_exec_properties={"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"})
+        parts = __import__("fsla_devtools.graph.build_limit", fromlist=["x"]).split(router.settings())
+        workers = {w["name"]: w for w in router.desk_workers(router.settings())}
+        self.assertEqual({n: w["memory_mb"] for n, w in workers.items()}, parts.workers)
+        self.assertTrue(all(mb % 256 == 0 and mb > 0 for mb in parts.workers.values()))
 
     def desked(self, devices: list[dict], gpu_platforms: list[dict] | None = None) -> dict:
         self.host(gpu_platforms=[H100, POOL] if gpu_platforms is None else gpu_platforms, remote="router",

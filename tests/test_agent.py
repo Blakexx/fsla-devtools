@@ -125,15 +125,15 @@ class Protocol(AgentCase):
         self.agent()
         conn = self.connect()
         self.assertEqual((conn.hello["protocol"], conn.hello["root"], conn.offers()),
-                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "file_lock", "lock_clock"]))
+                         (server.PROTOCOL, ROOT, ["gpu_lock", "quiet_lock", "file_lock", "memory_lock", "lock_clock"]))
         self.assertEqual(conn.hello["clock"]["default_mhz"], 1500)
         reply = conn.request("shell", command="id")
         self.assertFalse(reply["ok"])
         self.assertIn("no operation 'shell'", reply["error"])
 
-    def test_an_agent_with_no_clock_backend_offers_the_gpu_quiet_and_file_locks_alone(self):
+    def test_an_agent_with_no_clock_backend_offers_the_gpu_quiet_file_and_memory_locks_alone(self):
         self.agent(clock="none")
-        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock", "file_lock"])
+        self.assertEqual(self.connect().offers(), ["gpu_lock", "quiet_lock", "file_lock", "memory_lock"])
 
     def test_the_stub_backend_is_never_sudos_and_under_sudo_the_agent_serves_its_own_directory_alone(self):
         with self.assertRaisesRegex(SystemExit, "never sudo's"):
@@ -595,6 +595,84 @@ class ClockLock(AgentCase):
         #: a card it does not know, the same
         unknown = self.gpu("exclusive", "GPU-ffffffff-0")
         self.assertEqual(unknown.wait(timeout=TIMEOUT_S), server.REFUSED)
+
+
+class MemoryLock(AgentCase):
+    """A WORKER'S MEMORY (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
+    enforces): every action's entrypoint holds its need -- its `EstimatedMemory`, else its slot's share -- of its
+    worker's part of the machine's memory budget first, granted in order while it fits beside the holders, a need
+    past the whole part refused at once."""
+
+    POOL = "the desk's cpu worker"
+
+    def memory(self, need: str, budget: int = 1000, pool: str | None = None, **kw) -> subprocess.Popen:
+        return self.hold("--memory", need, "--memory-budget", str(budget), "--memory-slots", "4", "--memory-pool",
+                         pool or self.POOL, **kw)
+
+    def test_what_fits_runs_at_once_and_a_large_need_waits_holding_back_the_smaller_after_it(self):
+        self.agent()
+        big = self.memory("600MB", holder="op-big")
+        self.assertEqual(self.line(big, TIMEOUT_S), "ACQUIRED\n")
+        #: a step stating none: its slot's share, 250 MB of 1000
+        share = self.memory("", holder="op-share")
+        self.assertEqual(self.line(share, TIMEOUT_S), "ACQUIRED\n")
+        status = self.connect().call("status")
+        self.assertEqual(status["memory"][self.POOL], {"budget_mb": 1000, "held_mb": 850, "holders": 2, "waiting": 0})
+        self.assertEqual(status["holders"][f"memory {self.POOL}"], ["op-big", "op-share"])
+        large = self.memory("400MB", holder="op-large")
+        self.assertIsNone(self.line(large, 1.0))
+        #: 100 MB would fit beside the holders, but the larger request ahead of it is never starved
+        small = self.memory("100MB", holder="op-small")
+        self.assertIsNone(self.line(small, 1.0), "a smaller request walked past a waiting larger one")
+        self.release(share)
+        self.assertEqual(self.line(large, TIMEOUT_S), "ACQUIRED\n")
+        self.assertIsNone(self.line(small, 0.5))
+        self.release(big)
+        self.assertEqual(self.line(small, TIMEOUT_S), "ACQUIRED\n")
+        self.assertIn(f"op-large waits for 400 MB of {self.POOL}'s memory (850 of 1000 MB held), held by op-big, "
+                      "op-share", self.release(large))
+        self.release(small)
+        self.settle(lambda: self.connect().call("status")["memory"] == {}, "the pool stayed after its last holder")
+
+    def test_a_need_past_the_worker_s_whole_part_is_refused_at_once_and_holds_nothing(self):
+        self.agent()
+        for need, why in (("2GB", "it needs 2048 MB of memory (EstimatedMemory 2GB), more than this worker's"),
+                          ("lots", "its memory need (EstimatedMemory) is a size")):
+            refused = self.memory(need)
+            self.assertEqual(refused.wait(timeout=TIMEOUT_S), server.REFUSED)
+            self.assertEqual(refused.stdout.read(), "")
+            err = refused.stderr.read()
+            self.assertIn("ROUTING BUG", err)
+            self.assertIn(why, err)
+        status = self.connect().call("status")
+        self.assertEqual((status["memory"], status["quiet"]["shared"]), ({}, 0))
+        #: the agent refuses it too, whatever client asks
+        reply = self.connect().request("memory_lock", pool=self.POOL, mb=2000, budget_mb=1000)
+        self.assertFalse(reply["ok"])
+        self.assertIn("more than the desk's cpu worker's whole budget", reply["error"])
+
+    def test_each_worker_s_memory_is_its_own(self):
+        self.agent()
+        a = self.memory("800MB", pool="the desk's cpu worker")
+        b = self.memory("800MB", pool="the desk's gpu0 worker")
+        self.assertEqual(self.line(a, TIMEOUT_S), "ACQUIRED\n")
+        self.assertEqual(self.line(b, TIMEOUT_S), "ACQUIRED\n")
+        self.release(a)
+        self.release(b)
+
+    def test_a_memory_need_s_size_reads_as_the_router_s(self):
+        """The entrypoint's reading of `EstimatedMemory` (this file imports nothing of fsla_devtools) is the router's
+        (fsla_devtools.needs.memory_mb), and a desk worker's part is whole placer units."""
+        from fsla_devtools import needs
+        from fsla_devtools.graph import build_limit, placement
+
+        for value in ("3400MB", "3400 mb", "8GB", "8GiB", "1.5G", "1048576", "1048577", "512K", "", None, "lots", "0",
+                      "-3GB", 7 * 2**20):
+            self.assertEqual(server.memory_mb(value), needs.memory_mb(value), value)
+        self.assertEqual((needs.memory_mb("3400MB"), needs.memory_mb("8GB"), needs.memory_mb("1048577")),
+                         (3400, 8192, 2))
+        self.assertEqual(server._MEMORY_UNITS, needs._UNITS)
+        self.assertEqual(placement.MEMORY_UNIT_MB, build_limit.UNIT_MB)
 
 
 class RuleAndCheck(AgentCase):

@@ -1,10 +1,13 @@
 """The build's limit (`fsla_devtools.graph.build_limit`) where it can be held without systemd: on a fake process table,
 a fake lock table and a fake cgroup tree, never a live slice (the live one is `fsla_devtools.graph.limit_trial`).
 
-- The budget is sized from the machine: its CPUs less the headroom, MemoryHigh its memory less the reserve (a quarter
-  where the machine names none), MemoryMax a little above, MemorySwapMax the swap cap (a third of the swap where it
-  names none, never past it); the slice's unit file and each server's `--local_resources` say it, and a reserve that
-  leaves the builds too little is refused.
+- ONE MACHINE MEMORY BUDGET (Blake, 2026-12-02): the machine's memory less the headroom (an eighth, at least 2 GiB,
+  where the machine names none) split into the desk's worker containers (the CPU worker a third of the budget, the
+  cards a quarter over them, where the desk names none; whole 256 MiB) and the builds, the rest -- so the parts'
+  ceilings sum under the machine's memory; a part below its floor is red and the builds' refused.
+- The builds' budget is their part: the machine's CPUs less the headroom, MemoryMax the builds' part, MemoryHigh a
+  little below, MemorySwapMax the swap cap (a third of the swap where it names none, never past it); the slice's unit
+  file and each server's `--local_resources` say it.
 - The router's slice and the slice above it hold the router's MemoryLow; its supervisor starts in a scope of that slice
   holding it too under "machine" (refused where the user manager does not answer), and as it is under "server".
 - The slice's cgroup nests under the slice its name's prefix names; a workspace's scope is one leaf of it, which its
@@ -13,8 +16,9 @@ a fake lock table and a fake cgroup tree, never a live slice (the live one is `f
   base's lock is held.
 - Under "server" a command is refused while another server is busy, naming "machine"; never for its own workspace's
   server, or under the override.
-- The machine check's rows: under "server" one row; under "machine" each missing piece -- systemd, the delegated
-  controllers, the slice's unit and limits, a server outside its scope, a reserve below the router's MemoryLow, the
+- The machine check's rows: the memory budget's split, then under "server" one row; under "machine" each missing
+  piece -- systemd, the delegated controllers, the slice's unit and limits, a server outside its scope, a headroom
+  below the router's MemoryLow, the
   router's units and their MemoryLow, the system's levels' MemoryLow, a router running outside its slice -- red with
   its fix.
 - `dev_slice` refuses under "server", and under "machine" writes the unit even before the user manager answers.
@@ -51,7 +55,8 @@ class Limit(unittest.TestCase):
         self.mode("server")
         self.meminfo = self.tmp / "meminfo"
         self.meminfo.write_text("MemTotal:       24576000 kB\nMemFree:         1000 kB\nSwapTotal:       6291456 kB\n")
-        self.b = bl.budget(cpus=16, meminfo=self.meminfo)
+        self.parts = bl.split(meminfo=self.meminfo)
+        self.b = bl.budget(cpus=16, meminfo=self.meminfo, parts=self.parts)
 
     def mode(self, which: str, **host) -> None:
         root = self.tmp / f"config-{which}"
@@ -81,17 +86,48 @@ class Limit(unittest.TestCase):
 
 
 class Budget(Limit):
-    def test_the_budget_is_the_machines_less_its_headroom(self):
-        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=18000, max_mb=19024, reserve_mb=6000, swap_mb=2048))
+    #: the fake machine's 24000 MB: the headroom an eighth (3000), the budget 21000, the default router's desk CPU worker
+    #: a third of it in whole 256 MiB (6912), no card, the builds the rest
+    def test_the_budget_is_split_into_the_desk_workers_and_the_builds(self):
+        self.assertEqual((self.parts.machine_mb, self.parts.headroom_mb, self.parts.budget_mb), (24000, 3000, 21000))
+        self.assertEqual(self.parts.workers, {"cpu": 6912})
+        self.assertEqual(self.parts.builds_mb, 21000 - 6912)
+        self.assertEqual(self.parts.headroom_mb + sum(self.parts.workers.values()) + self.parts.builds_mb, 24000)
+        self.assertEqual(self.parts.red(), [])
+        self.assertEqual(self.b, bl.Budget(cpus=14, memory_mb=14088 - bl.MAX_ABOVE_MB, max_mb=14088,
+                                           reserve_mb=24000 - 14088 + bl.MAX_ABOVE_MB, swap_mb=2048))
 
-    def test_a_stated_reserve_is_what_the_builds_leave(self):
-        self.mode("machine", build_reserve_gb=6.5)
-        self.assertEqual(bl.budget(cpus=16, meminfo=self.meminfo),
-                         bl.Budget(cpus=14, memory_mb=24000 - 6656, max_mb=24000 - 6656 + bl.MAX_ABOVE_MB,
-                                   reserve_mb=6656, swap_mb=2048))
-        self.mode("machine", build_reserve_gb=23.5)
-        with self.assertRaisesRegex(SystemExit, "build_reserve_gb 23.5 leaves the builds"):
-            bl.budget(cpus=16, meminfo=self.meminfo)
+    def test_a_stated_headroom_and_stated_workers_are_their_parts(self):
+        self.mode("machine", memory_headroom_gb=2)
+        parts = bl.split(meminfo=self.meminfo)
+        self.assertEqual((parts.headroom_mb, parts.workers), (2048, {"cpu": (24000 - 2048) // 3 // 256 * 256}))
+        self.assertIn("host.memory_headroom_gb", parts.text())
+        desk = {"desk": {"platforms": ["host"], "memory_gb": 4, "gpu_memory_gb": 6}}
+        card = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-a", "driver": "610.88", "compute_cap": "8.6",
+                "memory_mib": 12288}
+        self.mode("machine", devices=[card, {**card, "uuid": "GPU-b"}])
+        parts = bl.split(desk, meminfo=self.meminfo)
+        self.assertEqual(parts.workers, {"cpu": 4096, "gpu0": 6144, "gpu1": 6144})
+        self.assertEqual(parts.builds_mb, 21000 - 4096 - 2 * 6144)
+        self.assertIn("desk gpu1 worker 6144M (host.router.desk.gpu_memory_gb)", parts.text())
+        #: the cards' default: a quarter of the budget over them
+        parts = bl.split({"desk": {"platforms": ["host"]}}, meminfo=self.meminfo)
+        self.assertEqual((parts.workers["gpu0"], parts.workers["gpu1"]), (2560, 2560))
+        #: a desk that runs no steps has no workers: the builds take the whole budget
+        self.assertEqual(bl.split({"desk": {"platforms": []}}, meminfo=self.meminfo).builds_mb, 21000)
+
+    def test_a_split_leaving_a_part_below_its_floor_is_red_and_the_builds_refused(self):
+        greedy = bl.split({"desk": {"platforms": ["host"], "memory_gb": 18}}, meminfo=self.meminfo)
+        [why] = greedy.red()
+        self.assertIn("the builds' part", why)
+        with self.assertRaisesRegex(SystemExit, "leaves the builds .* below 4096 MB"):
+            bl.budget(cpus=16, meminfo=self.meminfo, parts=greedy)
+        tiny = bl.split({"desk": {"platforms": ["host"], "memory_gb": 0.5}}, meminfo=self.meminfo)
+        self.assertEqual(tiny.red(), ["the desk's cpu worker's part 512 MB is below 1024 MB"])
+        rows = bl.checks(parts=greedy)
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0][0])
+        self.assertIn("host.memory_headroom_gb", rows[0][2])
 
     def test_a_stated_swap_cap_is_the_builds_never_past_the_machines_swap(self):
         self.mode("machine", build_swap_gb=1.5)
@@ -103,9 +139,9 @@ class Budget(Limit):
 
     def test_the_slices_unit_and_each_servers_share_say_it(self):
         unit = bl.slice_unit(self.b)
-        for line in ("[Slice]", "MemoryHigh=18000M", "MemoryMax=19024M", "MemorySwapMax=2048M", "CPUQuota=1400%"):
+        for line in ("[Slice]", "MemoryHigh=13064M", "MemoryMax=14088M", "MemorySwapMax=2048M", "CPUQuota=1400%"):
             self.assertIn(line + "\n", unit)
-        self.assertEqual(bl.resources(self.b), ["--local_resources=cpu=14", "--local_resources=memory=18000",
+        self.assertEqual(bl.resources(self.b), ["--local_resources=cpu=14", "--local_resources=memory=13064",
                                                 "--local_resources=gpu=2"])
 
     def test_the_router_units_hold_its_memory_low(self):
@@ -206,8 +242,8 @@ class Checks(Limit):
         (manager / "cgroup.controllers").write_text("cpuset cpu io memory pids\n")
         group = sysfs / bl.slice_cgroup().lstrip("/")
         group.mkdir(parents=True)
-        (group / "memory.high").write_text(f"{18000 * 1024 * 1024}\n")
-        (group / "memory.max").write_text(f"{19024 * 1024 * 1024}\n")
+        (group / "memory.high").write_text(f"{self.b.memory_mb * 1024 * 1024}\n")
+        (group / "memory.max").write_text(f"{self.b.max_mb * 1024 * 1024}\n")
         (group / "memory.swap.max").write_text(f"{2048 * 1024 * 1024}\n")
         (group / "cpu.max").write_text("1400000 100000\n")
         low = f"{bl.ROUTER_LOW_MB * 1024 * 1024}\n"
@@ -223,16 +259,17 @@ class Checks(Limit):
         proc = self.tmp / "proc"
         proc.mkdir()
         return {"sys_cgroup": sysfs, "run_systemd": run, "proc": proc, "unit": units / bl.SLICE, "up": True,
-                "b": self.b, "router_state": self.tmp / "no-router" / "state.json"}
+                "b": self.b, "router_state": self.tmp / "no-router" / "state.json", "parts": self.parts}
 
     @staticmethod
     def red(rows) -> list[tuple[str, str]]:
         return [(what, fix) for ok, what, fix in rows if not ok]
 
-    def test_server_mode_is_one_row(self):
-        rows = bl.checks(proc=self.tmp, b=self.b)
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(rows[0][0] and '"server"' in rows[0][1])
+    def test_server_mode_is_the_split_and_one_row(self):
+        rows = bl.checks(proc=self.tmp, b=self.b, parts=self.parts)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[0][0] and rows[0][1].startswith("one memory budget 21000M"))
+        self.assertTrue(rows[1][0] and '"server"' in rows[1][1])
 
     def test_a_whole_machine_setup_is_green(self):
         self.assertEqual(self.red(bl.checks(**self.machine())), [])
@@ -261,16 +298,18 @@ class Checks(Limit):
         self.assertEqual(len(red), 2)
         self.assertTrue(all(fix == "bazel run //:dev_slice" for _, fix in red))
 
-    def test_a_reserve_below_the_routers_memory_low_names_the_key(self):
+    def test_a_headroom_below_the_routers_memory_low_names_the_key(self):
         paths = self.machine()
-        paths["b"] = bl.Budget(cpus=14, memory_mb=23500, max_mb=24000, reserve_mb=500, swap_mb=2048)
-        paths["unit"].write_text(bl.slice_unit(paths["b"]))
+        self.mode("machine", memory_headroom_gb=0.5)
+        paths["parts"] = bl.split(meminfo=self.meminfo)
+        paths["b"] = b = bl.budget(cpus=16, meminfo=self.meminfo, parts=paths["parts"])
+        paths["unit"].write_text(bl.slice_unit(b))
         group = paths["sys_cgroup"] / bl.slice_cgroup().lstrip("/")
-        (group / "memory.high").write_text(f"{23500 * 1024 * 1024}\n")
-        (group / "memory.max").write_text(f"{24000 * 1024 * 1024}\n")
+        (group / "memory.high").write_text(f"{b.memory_mb * 1024 * 1024}\n")
+        (group / "memory.max").write_text(f"{b.max_mb * 1024 * 1024}\n")
         (what, fix), = self.red(bl.checks(**paths))
-        self.assertIn("covers the router's MemoryLow", what)
-        self.assertIn("host.build_reserve_gb at least 1", fix)
+        self.assertIn("the headroom outside the memory budget (512M) covers the router's MemoryLow", what)
+        self.assertIn("host.memory_headroom_gb at least 1", fix)
 
     def test_the_router_units_and_their_memory_low_name_dev_slice(self):
         paths = self.machine()
