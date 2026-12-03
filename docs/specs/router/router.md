@@ -12,10 +12,10 @@ applies-to:
 ### <a id="the-router"></a>The router
 
 The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `fsla-org/nativelink`
-v1.9.0-fsla.10, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
+v1.9.0-fsla.11, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
 answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
 listens and Bazel's fallback runs them here), its placed routes ([placement](placement.md#placement): each action's candidates'
-reach surveyed for the placer; a step Bazel cancels told to the placer as ended, `cancelled`, so its reservation goes; a done or cancelled report the placer refuses to hear is retried in the background, 100 ms doubling to 2 s for 30 s, so a full placer backlog no longer loses it; a worker whose output upload (a file, stdout/stderr, the action result) fails transiently retries just the upload from its own disk -- 5 tries, waits of 8, 16, 32 and 64 s between them -- before the action fails, so an action that ran to its end is never re-placed and rerun for a failed upload, Blake, 2026-12-03),
+reach surveyed for the placer; a step Bazel cancels told to the placer as ended, `cancelled`, so its reservation goes; a done or cancelled report the placer refuses to hear is retried in the background, 100 ms doubling to 2 s for 30 s, so a full placer backlog no longer loses it; a worker whose output upload (a file, stdout/stderr, the action result) fails transiently retries just the upload from its own disk -- 5 tries, waits of 8, 16, 32 and 64 s between them -- before the action fails, so an action that ran to its end is never re-placed and rerun for a failed upload, Blake, 2026-12-03; a worker's executable input is a hardlink of the store's one executable copy of its blob, `<cas>.exec/<digest>`, made once, and those copies and the worker's directory cache are kept across a worker restart where the blob is still in the store at its digest's size, so a box worker's start no longer copies its whole environment again, Blake, 2026-12-03),
 the grpc scheduler's own `header_files` (BuildBuddy's key, read by NativeLink; a client's never forwarded), the
 worker's keepalive naming the steps still fetching their inputs (a step's `Action.timeout` counts from its command's
 start, so a cold box's fetch is no timeout) and its `reach` ([the presence rule](#the-presence-rule)), and the `health` (a tier may
