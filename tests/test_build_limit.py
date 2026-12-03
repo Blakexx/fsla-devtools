@@ -30,8 +30,8 @@ import json
 import os
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 from fsla_devtools import config
 from fsla_devtools.graph import build_limit as bl
