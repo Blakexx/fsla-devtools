@@ -248,7 +248,9 @@ one is stopped; Modal's a sandbox on the warm Volume), its provider's declared c
 the entry's `idle_secs` replaces it; and no hold passes what is left of the box's lifetime (its start's `minutes`) or
 of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
 second: `gpu.hold_bound`). The minder stops a box that does not end itself -- its disk kept -- once no action is in
-flight and none began for the hold; a Modal sandbox is given its hold at its start and ends itself at it.
+flight and none began for the hold -- a step the router placed on the box and that has not begun there yet (its inputs'
+survey, its scheduler's queue) is in flight, for `boxlog.PLACED_SECS` after its place (T404: a box stopped 25 s after a
+step was placed on it sent the step to a second, new box and a cold staging); a Modal sandbox is given its hold at its start and ends itself at it.
 <a id="a-commands-idle-hold"></a>A COMMAND MAY NAME ITS OWN HOLD: the front door's `--gpu_idle_hold=<minutes>` (0: none) reaches
 the router as a header of each of the command's actions, and a box those steps ran on is held that long after its last
 one in place of the default, then ended by the router; no recipe starts or destroys a box by hand.

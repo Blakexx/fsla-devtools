@@ -49,6 +49,7 @@ filegroup(
         "//fsla_devtools/rules/shared/structure:tracked",
         "//fsla_devtools/timing:tracked",
         "//tests:tracked",
+        "//tests/overhead:tracked",
         "//tests/rules:tracked",
     ],
 )

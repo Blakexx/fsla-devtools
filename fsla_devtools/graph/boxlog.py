@@ -86,6 +86,12 @@ def read(where: Path | None = None) -> list[dict]:
 #: this many seconds, the settle between a command's steps
 RECENT_SECS = 3600
 ZERO_HOLD_SECS = 30
+#: A STEP PLACED ON A BOX AND NOT YET BEGUN THERE (T404): the router placed it, its inputs' survey and its scheduler's
+#: queue are still ahead of it, and the box shows no action yet; its box is not idle for this long after the place (a
+#: place whose `done` never comes -- a router restarted under it -- holds the box no longer). Measured: a probe placed
+#: on the warm box 25 s before the minder stopped it at its hold (T404 run A, 23:00:51 PST), which sent the step to a
+#: second, new box and a cold staging
+PLACED_SECS = 300
 
 
 class HoldWatch:
@@ -95,6 +101,8 @@ class HoldWatch:
 
     def __init__(self, where: Path | None = None):
         self.where, self.at, self.asks = where, 0, []
+        #: each operation's latest place (its time and executor) until its `done` on that executor (`placed`)
+        self.open: dict[str, tuple[float, str]] = {}
 
     def poll(self) -> None:
         try:
@@ -106,6 +114,21 @@ class HoldWatch:
         whole = data.rfind(b"\n") + 1
         self.at += whole
         for line in data[:whole].splitlines():
+            if b'"op": "done"' in line:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                held = self.open.get(str(r.get("operation")))
+                if held and held[1] == r.get("scheduler"):
+                    del self.open[str(r.get("operation"))]
+                continue
+            if b'"op": "place"' in line and b'"chosen"' in line:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                self.open[str(r.get("operation"))] = (float(r["t"]), str(r.get("chosen")))
             if b'"op": "place"' in line and b'"idle_hold_s": null' not in line and b'"idle_hold_s"' in line:
                 try:
                     r = json.loads(line)
@@ -113,6 +136,16 @@ class HoldWatch:
                     continue
                 if r.get("idle_hold_s") is not None:
                     self.asks.append((r["t"], r.get("box"), int(r["idle_hold_s"])))
+
+    def placed(self, scheduler: str, now: float | None = None) -> int:
+        """The steps placed on `scheduler` (an executor: `NEBIUS_0`) within `PLACED_SECS` whose `done` has not come: work
+        on its way to the box, which its minder counts as in flight."""
+        self.poll()
+        now = time.time() if now is None else now
+        stale = [op for op, (t, _) in self.open.items() if now - t > PLACED_SECS]
+        for op in stale:
+            del self.open[op]
+        return sum(1 for _, chosen in self.open.values() if chosen == scheduler)
 
     def asked(self, provider: str, now: float | None = None) -> tuple[int, float] | None:
         self.poll()
