@@ -15,6 +15,12 @@ working directory inside it (a Bazel client building there is one; its server is
 no commit of its own is never swept -- a fresh one at master looks merged before its first commit -- nor one with no
 recorded base (made by `git worktree add`), a dirty one, or one holding unpushed commits.
 
+A TASK'S WORKTREE IS NEVER TAKEN BY A SWEEP OR OFFERED AS REMOVABLE: one named for a task (a folder `t<n>`, `t<n><letters>`,
+`t<n>-<what>`, any case, or `wt-t<n>...`) belongs to a task that may be running, blocked or parked, and it counts as landed
+whenever the merge queue has merged master into it (a repin moves HEAD past `fsla-base`, all of it in `origin`'s default
+branch). It goes only with its task (`ledger task done|drop`, which names its path) or by an explicit
+`bazel --worktree remove <path>`; the cap's and the floor's refusals do not offer it.
+
     bazel --worktree list                          # every linked worktree on the machine, its state, the cap
     bazel --worktree add <path> <commit> [-b BR]   # a worktree of this checkout's repository, under the cap
     bazel --worktree remove                        # THIS worktree (the checkout the command runs in)
@@ -30,6 +36,7 @@ import argparse
 import contextlib
 import getpass
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -47,6 +54,12 @@ CHECKOUT = Path(__file__).resolve().parents[2]
 #: the file Bazel writes in an output base, naming the workspace it belongs to
 MARKER = "DO_NOT_BUILD_HERE"
 GIB = 1024**3
+#: a worktree named for a task: `t<n>`, `t<n><letters>`, `t<n>-<what>` (any case) or `wt-t<n>...`
+TASK_NAMED = re.compile(r"^(?:wt-)?t\d+[a-z]*(?:[-_.].*)?$", re.I)
+
+
+def task_named(path: Path) -> bool:
+    return TASK_NAMED.match(path.name) is not None
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -106,7 +119,8 @@ class Worktree:
 
     @property
     def removable(self) -> bool:
-        return self.clean and self.merged and not self.locked
+        """What the cap's and the floor's refusals offer: clean, merged, unlocked, and not a task's (`task_named`)."""
+        return self.clean and self.merged and not self.locked and not task_named(self.path)
 
 
 def default_branches(repository: Path) -> list[str]:
@@ -220,7 +234,8 @@ def cap_refusal(live: list[Worktree], cap: int) -> str:
                      f"`{REMOVE} <path>` from any checkout:")
         lines += [f"  {describe(t)}" for t in removable]
     else:
-        lines.append("None is both clean and merged: `bazel --worktree list` shows each one's state; "
+        lines.append("None is offered (clean, merged, and not named for a task: a task's worktree goes with its task, "
+                     "`ledger task done|drop`): `bazel --worktree list` shows each one's state; "
                      f"`{REMOVE} --force <path>` removes a dirty or unmerged one, its changes lost.")
     return "\n".join(lines)
 
@@ -300,7 +315,8 @@ def sweep(workspace: Path, *, now: float | None = None, occupied: Callable[[Path
             tree = linked_state(tree, remote_refs)
             if tree is None:  #: removed by another process since the listing
                 continue
-            if tree.path.resolve() == workspace.resolve() or not landed(tree, remote_refs) or occupied(tree.path):
+            if (tree.path.resolve() == workspace.resolve() or task_named(tree.path) or not landed(tree, remote_refs)
+                    or occupied(tree.path)):
                 continue
             with host.file_lock("worktrees", label=f"worktree sweep {tree.path}"):
                 try:
@@ -421,7 +437,7 @@ def main(argv: list[str], workspace: Path) -> int:
         for tree in live:
             print(describe(tree))
         print(f"{len(live)} live linked worktrees, cap {config.machine('front_door.worktree_cap')} (front_door.worktree_cap); "
-              f"{sum(t.removable for t in live)} clean and merged")
+              f"{sum(t.removable for t in live)} offered for removal")
         return 0
     if a.action == "add":
         add(workspace, Path.cwd() / a.path, a.commit, a.branch)

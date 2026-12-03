@@ -352,6 +352,33 @@ class Sweep(Machine):
         self.assertEqual(worktrees.own_commits(tree), 0)
         self.assertEqual(self.sweep()[0], [])
 
+    def test_a_task_s_worktree_is_never_swept_even_when_master_merged_into_it_makes_it_landed(self):
+        """The repin the merge queue makes (master merged into a clean fresh worktree) moves HEAD past the base, all of
+        it in origin's default branch: a landed look-alike. A worktree named for a task is kept; any other is swept."""
+        self.host({"worktree_cap": 20})
+        helper = self.made("helper")
+        self.land(helper)
+        for name in ("t428", "t428b", "T428-pin", "wt-t12", "t7_x", "plainwork"):
+            tree = self.made(name, commit=False)
+            git(tree, "fetch", "-q", str(self.origin), "master")
+            git(tree, "merge", "-q", "FETCH_HEAD")
+            self.assertTrue(worktrees.own_commits(tree), name)
+        gone, _ = self.sweep()
+        self.assertEqual(sorted(p.name for p in gone), ["helper", "plainwork"])
+        for name in ("t428", "t428b", "T428-pin", "wt-t12", "t7_x"):
+            self.assertTrue((self.root / "worktrees" / name).is_dir(), name)
+
+    def test_a_task_s_worktree_is_not_offered_by_the_cap_or_listed_removable(self):
+        tree = self.worktree(self.a, "t428c", 5)
+        plain = self.worktree(self.a, "scratch", 1)
+        census = {t.path: t for t in worktrees.census()}
+        self.assertTrue(census[tree].clean and census[tree].merged)
+        self.assertFalse(census[tree].removable)
+        self.assertTrue(census[plain].removable)
+        text = worktrees.cap_refusal(list(census.values()), 2)
+        self.assertNotIn(str(tree), text)
+        self.assertIn(str(plain), text)
+
     def test_the_sweep_fetches_at_most_once_in_a_few_minutes(self):
         tree = self.made("late")
         git(tree, "push", "-q", str(self.origin), "HEAD:master")

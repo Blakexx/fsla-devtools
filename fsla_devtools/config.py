@@ -221,7 +221,7 @@ _HOST: dict[str, Key] = {
                         "of the workspace the front door runs for whose `origin` is an FSLA repository "
                         "(fsla_devtools.disk.worktrees.NAMES)"),
     "worktree_cap": Key("int", 16, "the live linked worktrees the machine holds across `repositories`: creating one "
-                        "past it is refused, naming the clean, merged ones to remove"),
+                        "past it is refused, naming the clean, merged ones (not a task's) to remove"),
     "bazel_output_roots": Key("paths?", None, "the Bazel output user roots the machine's checkouts build under, where "
                               "a worktree's output base is found (its `DO_NOT_BUILD_HERE` names the workspace); "
                               "null: Bazel's default, `~/.cache/bazel/_bazel_<user>`"),
