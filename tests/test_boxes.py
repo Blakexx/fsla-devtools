@@ -540,6 +540,25 @@ class Configs(_Box):
         self.assertEqual([a for a in argv if "127.0.0.1" in a], ["50161:127.0.0.1:50161"])
         self.assertIn("ExitOnForwardFailure=yes", argv)
 
+    def test_the_box_sends_with_bbr_and_large_buffers_and_the_limits_are_not_the_relays(self):
+        # T396: a flow at 175 ms with ~60 KB in flight moves 0.3 MB/s; the relays (unwaited 256 KiB copies) and ssh's
+        # 2 MiB channel window allow far more, so the box's TCP is the limit and the recipe sets it
+        from fsla_devtools.graph import worker_program
+
+        rtt = 0.175
+        self.assertAlmostEqual(60e3 / rtt / 1e6, 0.34, places=2)
+        self.assertGreater(2 * 1024 * 1024 / rtt / 1e6, 10)
+        self.assertGreaterEqual(worker_program.CHUNK, 256 * 1024)
+        script = gpu.prepare_script(set())
+        step = script.split("step net\n")[1].split("step ")[0]
+        self.assertIn("modprobe tcp_bbr", step)
+        self.assertIn(gpu.BOX_NET_CONF, step)
+        conf = step.split("<<'FSLA_EOF'\n")[1].split("\nFSLA_EOF")[0]
+        self.assertIn("net.ipv4.tcp_congestion_control = bbr", conf)
+        self.assertIn("net.core.default_qdisc = fq", conf)
+        wmax = int(conf.split("net.ipv4.tcp_wmem = ")[1].split()[2])
+        self.assertGreaterEqual(wmax, 100e6 * rtt)
+
     def test_the_recipe_carries_the_pins_and_the_guards_its_platforms_grant(self):
         base, nl = pinned.read_pin("devbox_base"), pinned.read_pin("nativelink")
         script = gpu.prepare_script({"gpu_clock_lock", "gpu_counters"})

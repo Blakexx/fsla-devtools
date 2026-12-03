@@ -390,6 +390,36 @@ RECIPE_MARK = "/etc/fsla-box/recipe"
 NATIVELINK_MARK = "/etc/fsla-box/nativelink-release"
 
 
+#: THE BOX'S TCP (T396): one upload flow through a tunnel moved 0.3 MB/s at ~175 ms (T393: ~60 KB in flight, two flows
+#: each at the rate, so per flow, not the line; the relays copy 256 KiB blocks unwaited, ssh's channel window is 2 MiB =
+#: 11 MB/s at 175 ms, so neither is the limit). The sender of an upload is the box's sshd: its CUBIC window collapses
+#: on the WAN's loss/reordering (Mathis: 1448 B / 0.175 s * 1.22 / sqrt(p) = 0.3 MB/s at p = 0.1 %), so the box sends
+#: with BBR (a rate estimate, not a loss halving) under fq, and its buffers may grow to what 175 ms of 100 MB/s holds
+BOX_NET_CONF = "/etc/sysctl.d/90-fsla-box-net.conf"
+BOX_NET_SYSCTL = (
+    "net.core.default_qdisc = fq",
+    "net.ipv4.tcp_congestion_control = bbr",
+    "net.core.rmem_max = 67108864",
+    "net.core.wmem_max = 67108864",
+    "net.ipv4.tcp_rmem = 4096 131072 67108864",
+    "net.ipv4.tcp_wmem = 4096 262144 67108864",
+)
+
+
+def net_step() -> str:
+    """The recipe's `net` step: BBR under fq and large TCP buffers, now and at every boot (a kernel without BBR keeps its
+    congestion control; the step says which one the box has)."""
+    lines = "\n".join(BOX_NET_SYSCTL)
+    return ("step net\n"
+            "modprobe tcp_bbr 2>/dev/null || true\n"
+            "echo tcp_bbr > /etc/modules-load.d/fsla-box-net.conf\n"
+            f"cat > {BOX_NET_CONF} <<'FSLA_EOF'\n{lines}\nFSLA_EOF\n"
+            f"sysctl -q -p {BOX_NET_CONF} 2>&1 || true\n"
+            "dev=$(ip -o route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -1); "
+            "[ -z \"$dev\" ] || tc qdisc replace dev \"$dev\" root fq 2>/dev/null || true\n"
+            "echo \"tcp: $(sysctl -n net.ipv4.tcp_congestion_control) $(sysctl -n net.core.default_qdisc)\"\n")
+
+
 def prepare_script(grants: set[str]) -> str:
     """The prepared image's recipe, run as root on a box (idempotent): the container runtime and its GPU support where
     the image lacks them, the pinned devbox_base, the pinned NativeLink, the worker image (the base and the worker layer,
@@ -498,6 +528,7 @@ def prepare_script(grants: set[str]) -> str:
         + "systemctl daemon-reload; systemctl enable fsla-box-relay.service fsla-box-worker.service fsla-box-idle.service\n"
         #: the guard runs from now on a box prepared while it runs, not only from its next boot
         + "systemctl restart fsla-box-idle.service\n"
+        + net_step()
         + clock + counters
         + "step check\n"
         f"{runtime.check_shell(tag, 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader')}\n"
