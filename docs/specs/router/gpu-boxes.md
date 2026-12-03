@@ -185,7 +185,7 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
   used until the Volume's CAS is under the cap, and syncs. No in-flight read loses a blob: the worker is stopped
   first, and another sandbox sees no delete until a reload, which Modal refuses while a file is open;
 - **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after the idle hold with no action
-  (the idle hold, below: its cold starts' median, 175 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
+  (the idle hold, below: its cold starts' median, 60 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
   at a GPU's fraction of the price;
 - **the money**: every running minute at Modal's own rates (`Workspace.billing.rates`; the settings' `gpu_dph`,
   `cpu_dph` a core, `mem_dph` a GiB where they do not answer), in actual dollars ([the budget](#budget)), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
@@ -251,7 +251,7 @@ beside the box's state) records it in the box's state, and its session's record 
 (`cold_starts`), with the time the box was held idle (`idle_minutes`, booked as running time). The hold is the median
 of the last five cold starts of the kind it avoids (the provider's `avoids`: a Nebius box's is a resume, since an idle
 one is stopped; Modal's a sandbox on the warm Volume), its provider's declared cold start until three exist
-(`cold_start_secs`: Modal 175 s, about 23 s to its worker registered and 150 s of staging from the Volume; a Nebius box
+(`cold_start_secs`: Modal 60 s, from T416's measured 94 s on the thin image less its 60 s of staging, plus the 10.5 s of linking from the baked image; a Nebius box
 320 s, a resume's 75 s and a first run's 245 s over a warm one), clamped to [30 s, `idle_max_secs`, 600 by default];
 the entry's `idle_secs` replaces it; and no hold passes what is left of the box's lifetime (its start's `minutes`) or
 of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
@@ -286,7 +286,7 @@ a hold absent or not a number ends nothing, and the box's own `shutdown -h` at i
 Proven on real boxes (2026-11-29, fsla-scratch `workflows/c7074ef4/gpu-night-progress.md`): a Nebius H100 cut off from
 the desk mid-session (its minder and tunnels killed) powered itself off at its hold of 320 s and the margin after its
 last action, the guest's own power-off and the provider's STOPPING then 4 minutes more; a Modal sandbox ended itself
-at its hold of 175 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
+at its hold of 60 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
 next boot. Modal offers
 no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants it is refused.
 

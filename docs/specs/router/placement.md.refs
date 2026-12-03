@@ -1,7 +1,7 @@
 {"python": "3.11"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "7e519479347eb9e3", "target": "docs/guides/build-limit.md#the-builds-limit"}
-{"pinned_at": "96be9ec4f2d9", "reviewed": true, "sha256": "c38e332a0da018d6", "target": "docs/specs/router/gpu-boxes.md#a-commands-idle-hold"}
-{"pinned_at": "420e423f486b", "reviewed": true, "sha256": "e5469dddff677edd", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
+{"pinned_at": "04f998ec1ac2", "reviewed": true, "sha256": "dc1e85f0adf59769", "target": "docs/specs/router/gpu-boxes.md#a-commands-idle-hold"}
+{"pinned_at": "04f998ec1ac2", "reviewed": true, "sha256": "1394973d6a870e07", "target": "docs/specs/router/gpu-boxes.md#gpu-boxes"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "8eb8a59c9e1932e0", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "9a4bb4ad9ef7", "reviewed": true, "sha256": "492bf51c5047ff10", "target": "docs/specs/router/router.md#the-desk-worker"}
 {"pinned_at": "9a4bb4ad9ef7", "reviewed": true, "sha256": "8125eab295abf914", "target": "docs/specs/router/router.md#the-restart"}
