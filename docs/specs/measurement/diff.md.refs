@@ -1,5 +1,5 @@
 {"python": "3.11"}
-{"pinned_at": "fd716916baef", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
+{"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "8eb8a59c9e1932e0", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/__init__.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/side.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/diff/verdict.py"}
