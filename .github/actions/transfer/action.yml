@@ -1,7 +1,10 @@
 # THIS RUN'S TRANSFER: the bytes the build's machine sent and received, from Bazel's build event stream
 # (the gate config's `--build_event_json_file`): the remote cache's and executor's uploads and downloads and the
 # repositories' own fetches together. The proof bar of the CI gate records it. It then prints where the time went: the
-# build's phases and critical path, read from the gate config's profile.
+# build's phases and critical path, read from the gate config's profile. On a failed run it prints the router's own lines
+# (T380: a flake named no tier, for CI never printed nativelink.log): each cache tier's health lines (`health:`: a tier
+# down, why, and when it answered again), the presence rule's refusals and the reach's copies that failed, a fill that
+# ended short, and the size of the runner's ssd tier.
 name: this run's transfer
 description: the bytes the build sent and received, and where its time went, from its build event stream and profile
 runs:
@@ -53,3 +56,31 @@ runs:
         for event in slow:
             print(f"  {event['dur'] / 1e6:8.1f} s  {event.get('cat')}: {event['name'][:110]}")
         PY
+    - name: the router's health and refusal lines
+      if: failure()
+      shell: bash
+      run: |
+        python3 -I - <<'PY'
+        import glob, os, re
+        home = os.path.expanduser("~")
+        logs = sorted(glob.glob(os.path.join(home, ".cache/fsla/**/router/nativelink.log"), recursive=True))
+        if not logs:
+            print("router: no nativelink.log on this runner (the build ran without the router)")
+        pattern = re.compile(r"health:|are in no store that is up|inputs are in no store|no store took|reach: copying|"
+                             r"DataLoss|DATA_LOSS|cache fill|Sender dropped|upload bytes|FAILED_PRECONDITION|FailedPrecondition")
+        for log in logs:
+            with open(log, errors="replace") as handle:
+                lines = [line.rstrip("\n") for line in handle if pattern.search(line)]
+            print(f"router: {log}: {len(lines)} health and refusal lines" + (" (the first 100 and the last 100)" if len(lines) > 200 else ""))
+            for line in (lines if len(lines) <= 200 else lines[:100] + ["..."] + lines[-100:]):
+                print(line[:600])
+            router = os.path.dirname(log)
+            for name in ("supervisor.log", "drain.log"):
+                path = os.path.join(router, name)
+                if os.path.exists(path):
+                    with open(path, errors="replace") as handle:
+                        tail = handle.readlines()[-20:]
+                    print(f"router: the end of {name}:")
+                    print("".join(tail), end="")
+        PY
+        echo "router: the runner's ssd tier:"; du -sh "$HOME/.cache/fsla/nativelink" 2>/dev/null || true
