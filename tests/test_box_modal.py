@@ -651,6 +651,10 @@ class Lifecycle(_Modal):
         self.assertEqual(p.baked_image(key), "im-baked")
         self.assertIsNone(p.baked_image(key, now=time.time() + 26 * 86400))
 
+    def test_the_setup_prefetches_the_baked_variants_detached(self):
+        text = box_modal.setup_script({"cache_max_gb": 1}, gpu.BOX_ROOT)
+        self.assertIn(f"cd {gpu.BOX_ROOT}/cas.exec/d2 && setsid nohup sh -c 'ls | xargs -P 32 -n 100 cat > /dev/null'", text)
+
     def test_the_bake_s_store_is_where_the_worker_keeps_its_own(self):
         self.assertEqual(box_modal.BAKE_ROOT, gpu.BOX_ROOT)
 

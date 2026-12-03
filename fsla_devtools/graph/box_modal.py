@@ -46,6 +46,8 @@ unreadable image starts the sandbox from the thin one). A stale variant therefor
 pin is another key and another image, and within an image the worker's own startup check drops a variant that is not
 its blob's whole bytes. Costs: the image holds the blobs and their variants (twice the archives' bytes on its layer),
 the Volume nothing more, the warm-up's sandbox the bake and the snapshot (once for a key, billed as the warm-up).
+A hardlink of a variant copies the file up from the lazily loaded image (T430's C2: 60.5 s of staging with no copy made), so the
+setup reads the variants in parallel, detached (`PREFETCH`), overlapping the worker's boot and the queue.
 
 THE IDLE END: with no action in flight and none started for the idle hold it is given at start
 (fsla_devtools.graph.gpu.start: the median of the provider's last cold starts of a sandbox on the warm Volume,
@@ -325,6 +327,15 @@ def end_script(settings: dict, root: str, mount: str = MOUNT, worker: str = f"{B
     return _fill(_END, settings, root, mount, worker)
 
 
+#: THE BAKED IMAGE'S PREFETCH (T430, C2 run: a GPU sandbox's first action staged 60.5 s with every executable input a
+#: variant hardlink and none copied): a hardlink of a variant in the image's lower layer copies the file up, reading it
+#: from Modal's lazily loaded image at about 90 MB/s. The variants read in parallel, detached, from the setup on, so the
+#: reads overlap the worker's boot and the queue and the action's links find them loaded (nothing where the image holds none)
+PREFETCH = ("if [ -d @ROOT@/cas.exec/d2 ]; then\n"
+            "  (cd @ROOT@/cas.exec/d2 && setsid nohup sh -c 'ls | xargs -P 32 -n 100 cat > /dev/null' "
+            ">/dev/null 2>&1 < /dev/null &)\nfi\n")
+
+
 def setup_script(settings: dict, root: str) -> str:
     """What goes into a fresh sandbox over ssh before its worker starts: the action's entrypoint and the step's
     deadline at the sandbox's end (`boxes.DEADLINE`), the worker's launcher, the idle watcher and the session's end."""
@@ -341,6 +352,7 @@ def setup_script(settings: dict, root: str) -> str:
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
             + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))
             + _script(f"{BIN}/fsla-box-end", end_script(settings, root))
+            + PREFETCH.replace("@ROOT@", root)
             + "echo set-up\n")
 
 
