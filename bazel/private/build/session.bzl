@@ -125,7 +125,7 @@ def _device_round_impl(ctx):
     return [DefaultInfo(files = depset([measured]))]
 
 #: ONE ROUND OF A SESSION, a device action of its own (the session program on a manifest of one round): its output is
-#: the round's sample directory, cached on its own, so a box lost under one round reruns that round alone
+#: the round's sample directory, cached on its own and declaring the session's affinity key (one box for the session's rounds)
 _device_round = rule(
     implementation = _device_round_impl,
     exec_groups = DEVICE_EXEC_GROUPS,
@@ -178,7 +178,9 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     runs only on a locked clock, `processes_per_bundle` the processes of each bundle an entry's calls are spread over and
     pooled, its record holding each entry's pooled time and its spread across them -- the bench's 2 and more, its
     verdict refusing a difference under the spread). EACH ROUND IS AN ACTION OF ITS OWN (`<name>.round<i>`, a session of
-    `rounds` above one; a spot box lost under a round reruns that round alone, Blake, 2026-12-02): the round times every
+    `rounds` above one; a spot box lost under one long action loses all of it, Blake, 2026-12-02; the rounds declare the session's label
+    as their affinity key, `device.bzl`'s `AFFINITY`, so they run on one box and a box lost restarts the session together,
+    2026-12-03): the round times every
     entry once interleaved in one set of processes on one box, its sample directory cached on its own, and the
     session's target assembles the rounds (`fsla_devtools.timing.rounds`: what a record then means is that module's) and
     stores the result. Or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what
@@ -197,6 +199,10 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
             "target_compatible_with": compatible,
         }))
         return
+    #: THE ROUNDS SHARE A BOX (Blake, 2026-12-03): every round action declares the session's label as its affinity key, so the
+    #: router places them on one box and, a box lost, restarts the session together on one new box
+    routing = device_routing(name, needs, timeout_s, clock_mhz,
+                             affinity = "@%s//%s:%s" % (workspace or native.module_name(), native.package_name(), name))
     parts = []
     for i in range(rounds):
         part = "%s.round%d" % (name, i)

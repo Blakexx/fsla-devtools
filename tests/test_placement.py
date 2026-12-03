@@ -135,9 +135,10 @@ class _Placement(unittest.TestCase):
                               "minutes": minutes}, True)
 
     def place(self, timeout: float = 30.0, operation: str = "op-1", slots: str = "1", **more) -> dict:
-        return self.placer.handle({"op": "place", "operation": operation, "candidates": ["MODAL_0", "NEBIUS_1"],
-                                   "timeout_s": timeout, "properties": {"gpu_arch": "sm_90a", "gpu_slots": slots},
-                                   "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more})
+        request = {"op": "place", "operation": operation, "candidates": ["MODAL_0", "NEBIUS_1"],
+                   "timeout_s": timeout, "properties": {"gpu_arch": "sm_90a", "gpu_slots": slots},
+                   "command_digest": f"step-{operation}", "attempt": 0, "tried": [], **more}
+        return self.placer.handle(request)
 
 
 class FaultingStep(_Placement):
@@ -205,6 +206,106 @@ class FaultingStep(_Placement):
         self.place(operation="b", command_digest="step-x")
         self.fault("b", 0)
         self.assertIn("scheduler", self.place(operation="c", command_digest="step-x"))
+
+
+class Affinity(_Placement):
+    """T391 (Blake, 2026-12-03: actions may declare a box affinity): every action stating one key is placed on the box
+    the first was; a box lost invalidates the group, which restarts together on one new box."""
+
+    KEY = "@fsla//measure:session_x"
+
+    def setUp(self):
+        super().setUp()
+        self.configure()
+        self.warm("nebius")
+        self.warm("modal")
+        self.name_box("nebius", "n-1")
+        self.name_box("modal", "m-1")
+
+    def name_box(self, kind: str, ident: str | None) -> None:
+        state, warm = self.states[kind]
+        self.states[kind] = (({**state, "box": {**state["box"], "id": ident}} if ident else None), warm and bool(ident))
+
+    def keyed(self, operation: str, key: str | None = None, **more) -> dict:
+        key = key or self.KEY
+        return self.place(operation=operation, properties={"gpu_arch": "sm_90a", "gpu_slots": "1", "box_affinity": key},
+                          **more)
+
+    def lost_log(self) -> list[dict]:
+        lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
+        return [r for r in map(json.loads, lines) if r["op"] == "affinity_lost"]
+
+    def test_every_action_of_a_key_is_placed_on_the_box_the_first_was_though_another_is_cheaper(self):
+        first = self.keyed("r0")["scheduler"]
+        other = ({"MODAL_0", "NEBIUS_1"} - {first}).pop()
+        #: the same steps without a key go to both providers once the first one's queue is long
+        free = {self.place(operation=f"f{i}", properties={"gpu_arch": "sm_90a", "gpu_slots": "1"})["scheduler"]
+                for i in range(8)}
+        self.assertEqual(free, {"MODAL_0", "NEBIUS_1"}, "an unkeyed step goes where it is cheapest")
+        again = {self.keyed(f"r{i}")["scheduler"] for i in range(1, 9)}
+        self.assertEqual(again, {first}, f"the group stays on {first}, never {other}")
+
+    def test_two_keys_are_two_groups_each_free_to_pick_its_own_box(self):
+        self.keyed("a0", key="k1")
+        for i in range(8):
+            self.place(operation=f"f{i}", properties={"gpu_arch": "sm_90a", "gpu_slots": "1"})
+        chosen = {self.keyed(f"b{i}", key="k2")["scheduler"] for i in range(3)}
+        self.assertEqual(len(chosen), 1)
+
+    def test_a_box_stopped_and_resumed_is_the_same_box_of_the_group(self):
+        first = self.keyed("r0")["scheduler"]
+        kind = self.placer.entries[first]["kind"]
+        self.states[kind] = (None, False)  # stopped: no tunnel, no worker; its state keeps its id
+        self.name_box(kind, None)
+        stopped = {"box": {"created": self.now - 600, "id": "n-1" if kind == "nebius" else "m-1"}, "minutes": 150}
+        self.states[kind] = (stopped, False)
+        self.assertEqual(self.keyed("r1")["scheduler"], first)
+        self.assertEqual(self.lost_log(), [])
+
+    def test_a_lost_box_invalidates_the_group_which_restarts_together_on_one_new_box(self):
+        first = self.keyed("r0")["scheduler"]
+        self.placer.handle({"op": "done", "operation": "r0", "scheduler": first, "outcome": "result", "duration_s": 5.0})
+        self.assertEqual(self.keyed("r1")["scheduler"], first)
+        kind = self.placer.entries[first]["kind"]
+        #: the box is destroyed and another comes up under the same provider: another id
+        self.warm(kind)
+        self.name_box(kind, "replacement")
+        again = self.keyed("r1", attempt=1, tried=[first])["scheduler"]
+        (lost,) = self.lost_log()
+        old = "n-1" if kind == "nebius" else "m-1"
+        self.assertEqual((lost["key"], lost["box"], lost["scheduler"]), (self.KEY, old, first))
+        self.assertEqual(lost["discarded"], ["r0"], "the round that finished on the old box is discarded")
+        self.assertEqual(lost["in_flight"], ["r1"])
+        group = self.placer.groups[self.KEY]
+        self.assertEqual((group.epoch, group.scheduler, group.box), (1, again, "replacement" if again == first else group.box))
+        #: and the whole group follows the one new choice
+        rest = {self.keyed(f"r{i}")["scheduler"] for i in range(2, 8)}
+        self.assertEqual(rest, {again})
+        self.assertEqual(len(self.lost_log()), 1)
+
+    def test_a_box_gone_with_no_replacement_restarts_the_group_where_a_box_can_come(self):
+        first = self.keyed("r0")["scheduler"]
+        kind = self.placer.entries[first]["kind"]
+        self.states[kind] = (None, False)
+        chosen = self.keyed("r1")["scheduler"]
+        self.assertEqual(len(self.lost_log()), 1)
+        self.assertEqual(self.placer.groups[self.KEY].scheduler, chosen)
+
+    def test_a_box_that_cannot_take_the_step_loses_the_group_to_one_that_can(self):
+        first = self.keyed("r0", timeout=30.0)["scheduler"]
+        kind = self.placer.entries[first]["kind"]
+        #: its end comes before this step's expected run could end, and a step is placed on it: refused there
+        self.states[kind][0]["minutes"] = 1
+        self.states[kind][0]["box"]["created"] = self.now - 59
+        chosen = self.keyed("r1", timeout=30.0)
+        self.assertIn("scheduler", chosen)
+        self.assertEqual(len(self.lost_log()), 1)
+
+    def test_a_group_is_logged_with_its_key_and_epoch(self):
+        self.keyed("r0")
+        lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
+        placed = [r for r in map(json.loads, lines) if r["op"] == "place"][-1]
+        self.assertEqual((placed["affinity"], placed["affinity_epoch"]), (self.KEY, 0))
 
 
 class Objective(_Placement):

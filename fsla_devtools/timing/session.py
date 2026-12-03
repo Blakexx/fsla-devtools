@@ -243,6 +243,22 @@ def devices() -> list[dict]:
             for line in done.stdout.splitlines() if line.strip()]
 
 
+def box_identity() -> str | None:
+    """THE BOX THE ACTION RAN ON, as its machine names it: the uuids of every card its `nvidia-smi` lists, sorted and
+    joined by `+` -- the machine's cards, never only the one its action holds (the desk's one worker lists them all), so
+    two actions of one machine agree; a resumed box keeps its cards and a replaced one has others. None where no card is
+    named (the tool absent, or an action told it sees no card). A record names its box by it, and the assembly of a
+    session's rounds (`fsla_devtools.timing.rounds`) refuses rounds of more than one."""
+    smi = shutil.which("nvidia-smi")
+    if smi is None or os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        return None
+    done = subprocess.run([smi, "--query-gpu=uuid", "--format=csv,noheader"], capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise Refused(f"nvidia-smi could not name the machine's cards (exit {done.returncode}): {done.stderr.strip()}")
+    uuids = sorted(line.strip() for line in done.stdout.splitlines() if line.strip())
+    return "+".join(uuids) or None
+
+
 def _read(runfiles: Path, path: str) -> dict:
     return json.loads((runfiles / path).read_text())
 
@@ -297,7 +313,8 @@ def _nothing_set_up(name: str, records: list[dict]) -> Refused:
                    f"{name} has no member: its entries take no cell")
 
 
-def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices) -> tuple[dict, dict, dict]:
+def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_devices=devices,
+            read_box=box_identity) -> tuple[dict, dict, dict]:
     """What the manifest declares, measured: `(output, semantics, provenance)`, the output written into `scratch`
     (`session.json`; a memory pass's `memory.json`). A session, each member's calls spread over the
     `processes_per_bundle` processes of its bundle and pooled; or a memory pass (`memory`). Raises `Refused` for what
@@ -324,6 +341,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     began = time.perf_counter()
     try:
         facts = {"devices": read_devices()}
+        box = read_box()
 
         def read_clock() -> float | None:
             if reader is None:
@@ -351,7 +369,7 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
                "seed": seed, "clock": {"declared": cfg["ghz"] if cfg else None, "locked": cfg is not None,
                                        "mhz": cfg["mhz"] if cfg else None, "before": before, "after": after},
                "split": {f"{share}_s": split.get(share, 0.0) for share in (*SPLIT, "wall")},
-               "machine": facts, "bundles": bundles, "members": records, "samples": samples}
+               "machine": facts, "box": box, "bundles": bundles, "members": records, "samples": samples}
     scratch.mkdir(parents=True, exist_ok=True)
     (scratch / "session.json").write_text(json.dumps(session, sort_keys=True))
     if not any("built" in r for r in records):
@@ -363,7 +381,8 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
                  "clock": LOCKED if cfg is not None else UNLOCKED, "clock_mhz": cfg["mhz"] if cfg else None,
                  "machine": facts, "entries": [_described(e, bundles, cells) for e in entries],
                  "clock_reader": _described(reader, bundles, cells) if reader else None}
-    provenance = {"run": run, "checkouts": {owner: bundle["stamp"] for owner, bundle in sorted(bundles.items())}}
+    provenance = {"run": run, "box": box,
+                  "checkouts": {owner: bundle["stamp"] for owner, bundle in sorted(bundles.items())}}
     return session, semantics, provenance
 
 

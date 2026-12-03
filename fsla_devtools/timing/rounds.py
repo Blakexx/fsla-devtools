@@ -6,28 +6,34 @@ directories into the session's one sample, which the target's store step stores.
     python -m fsla_devtools.timing.rounds --action DIR ROUND_DIR...
 
 A ROUND IS SAME-BOX: every member of every bundle is timed inside it, interleaved in one set of processes on one card,
-so a ratio between two members of a round is a same-box ratio, and the rounds may have run on different boxes. What the
+so a ratio between two members of a round is a same-box ratio, and the rounds ran on one box (below). What the
 assembled record holds, against the one-action session's (`fsla_devtools.timing.session`):
 
 - `rounds` is the number of rounds, and every sample's `round` is the index of the round action that timed it, in the
   order the session names them (each round action is told its index, `first_round`, so the processes' shares of calls
   balance across the session as they do in one action) -- so the verdict's per-round ratios
   (`fsla_devtools.results.verdict`: each round's median ratio, the median of the ratios and their spread across
-  rounds) are the same quantities, now each from its own box. `reps`, `warmup`, `processes_per_bundle` and the member
+  rounds) are the same quantities, each from its own round. `reps`, `warmup`, `processes_per_bundle` and the member
   list are the rounds'.
-- `per_round` names each round: its `run`, its `host` (the box it ran on), its devices (`machine`), the `seed` its
+- `per_round` names each round: its `run`, its `host` (the machine it reported), its devices (`machine`), the `seed` its
   orders were drawn from (each round draws its own, from its run's identity; the record has no one `seed`), its
   `clock` (declared, locked, mhz, before and after) and its `split`. The session's `clock` is the first round's
   `before` and the last round's `after`, and `split` the rounds' seconds summed.
 - a member's `pooled` (the median over every timed call, each process's median, their spread) is over every round's
-  calls, so it MIXES BOXES: a number to read the processes' spread by (`spread_ms`: process 0's calls and process 1's
-  are drawn from every round alike), never a same-box time. A member's `by_round` holds each round's own pooled time
-  (`ms`, `processes`, `calls`, `spread_ms`), the same-box quantities.
+  calls: a number to read the processes' spread by (`spread_ms`: process 0's calls and process 1's
+  are drawn from every round alike), never one round's time. A member's `by_round` holds each round's own pooled time
+  (`ms`, `processes`, `calls`, `spread_ms`).
 - a member that failed in any round is failed in the session, naming the round; `cell_s` and `reset_s` are summed.
 - the rounds must agree on what ran: the same session, label, semantics (every entry, its bundle's digest and
   environment, the timing parameters, the clock it ran at) and checkouts, the same members, and boxes of the same
   devices (name and compute capability; a driver may differ and is named in `per_round`). A round that disagrees is
   refused, naming it: nothing is stored.
+- THE ROUNDS ARE ONE BOX'S (Blake, 2026-12-03: actions that declare one affinity key run on one box, and a box lost
+  discards the group): each round's record names its `box` (`fsla_devtools.timing.session.box_identity`: the machine's
+  cards), and rounds from more than one box, or a round that names none, are refused -- nothing is stored, and the
+  refusal names each round's box. The form is the assembly's refusal, not the box in a cache key (a key is stated
+  when the target is declared, the box is known only when a round has run), so a session of rounds from a lost box and
+  its replacement can never be assembled. The record's `box` is that one box, in `per_round` and in the provenance.
 - the sample's provenance names `hosts` (each round's box, in round order) and `host` (the one box, or the boxes
   joined by `+`).
 """
@@ -74,6 +80,10 @@ def assemble(parts: list[Path], out: Path, *, run: str | None = None) -> dict:
             raise Disagree(f"round {i} ({p.name}) is round {d.get('first_round')} of its session: the rounds are given in "
                            "the session's order")
     first = docs[0]
+    boxes = [d.get("box") for d in docs]
+    if None in boxes or len(set(boxes)) != 1:
+        raise Disagree("the rounds are not one box's (every round of a session runs on one box, its actions' affinity): "
+                       + ", ".join(f"round {i} on {b or 'no named box'}" for i, b in enumerate(boxes)))
     for i, (s, d) in enumerate(zip(samples, docs, strict=True)):
         if _identity(s) != _identity(samples[0]):
             raise Disagree(f"round {i} is not of the session round 0 is: its label, semantics or checkouts differ")
@@ -103,19 +113,19 @@ def assemble(parts: list[Path], out: Path, *, run: str | None = None) -> dict:
         members.append(member)
     run = run or run_id()
     hosts = [s["provenance"].get("host") for s in samples]
-    per_round = [{"round": i, "run": d["run"], "host": hosts[i], "machine": d["machine"], "seed": d["seed"],
+    per_round = [{"round": i, "run": d["run"], "host": hosts[i], "box": d["box"], "machine": d["machine"], "seed": d["seed"],
                   "clock": d["clock"], "split": d["split"]} for i, d in enumerate(docs)]
     shares = first["split"].keys()
     session = {key: first[key] for key in ("session", "claim", "instrument", "reps", "warmup", "processes_per_bundle",
                                            "bundles")}
-    session.update(run=run, rounds=n,
+    session.update(run=run, rounds=n, box=boxes[0],
                    clock={**first["clock"], "before": first["clock"]["before"], "after": docs[-1]["clock"]["after"]},
                    split={share: sum(d["split"].get(share, 0.0) for d in docs) for share in shares},
                    machine=first["machine"], members=members, samples=all_samples, per_round=per_round)
     out.mkdir(parents=True, exist_ok=True)
     (out / OUTPUT).write_text(json.dumps(session, sort_keys=True))
     semantics = {**samples[0]["semantics"], "rounds": n}
-    provenance = {"host": "+".join(dict.fromkeys(h for h in hosts if h)), "hosts": hosts, "run": run,
+    provenance = {"host": "+".join(dict.fromkeys(h for h in hosts if h)), "hosts": hosts, "box": boxes[0], "run": run,
                   "checkouts": samples[0]["provenance"]["checkouts"]}
     statuses = [{k: m.get(k) for k in ("id", "owner", "cell", "status", "error")} for m in members]
     write_sample(out, label=samples[0]["label"], semantics=semantics, output=OUTPUT, run=run, timing=True,

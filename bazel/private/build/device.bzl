@@ -35,6 +35,12 @@ TIMEOUT = "action_timeout_s"
 #: card's default level
 CLOCK_MHZ = "gpu_clock_mhz"
 
+#: A DEVICE ACTION'S AFFINITY KEY (Blake, 2026-12-03: actions may declare a box affinity): its `device` group's exec property,
+#: which the router's placer reads (`fsla_devtools.graph.router.AFFINITY`): every action stating the same key runs on one
+#: box, and a box lost invalidates the whole group. It is part of the action's cache key, so an unchanged group on
+#: the same box still hits its cache
+AFFINITY = "box_affinity"
+
 #: A STEP'S MEMORY NEED (Blake, 2026-12-02: actions declare a memory need that the router places on and the worker
 #: enforces): BuildBuddy's own exec property, `<n>MB` (fsla_devtools.needs.MEMORY), which the router's placer counts
 #: against a desk worker's part of the machine's memory budget and the worker's entrypoint holds; a step stating none
@@ -52,11 +58,12 @@ def memory_property(name, memory_gb):
 #: action's private /tmp (the hermetic sandbox's, an executor's container's), the same on every machine
 DEVICE_HOME = "/tmp/fsla-home"
 
-def device_routing(name, needs, timeout_s, clock_mhz = None, memory_gb = None):
+def device_routing(name, needs, timeout_s, clock_mhz = None, memory_gb = None, affinity = None):
     """A device target's routing attributes: its needs as the `device` group's constraints, its compatibility (a
     machine that serves none of its need set refuses it), its stated timeout, seconds, as the group's exec property
     `TIMEOUT`, under `gpu_clock_lock` its stated clock level (`clock_mhz`, `CLOCK_MHZ`; none: the card's
-    default), and its memory need (`memory_gb`, `MEMORY`; none: its worker's slot's share). A word that is no need is
+    default), its memory need (`memory_gb`, `MEMORY`; none: its worker's slot's share) and its affinity key (`affinity`,
+    `AFFINITY`: a non-empty string; every device action with the same key runs on one box). A word that is no need is
     refused, and a level without the clock lock."""
     if not needs:
         fail("%s: a device action declares its needs (`needs = [\"sm_90a\"]`, gpu.bzl's `NEEDS`)" % name)
@@ -71,6 +78,10 @@ def device_routing(name, needs, timeout_s, clock_mhz = None, memory_gb = None):
         properties["%s.%s" % (DEVICE, CLOCK_MHZ)] = str(clock_mhz)
     if memory_gb != None:
         properties["%s.%s" % (DEVICE, MEMORY)] = memory_property(name, memory_gb)
+    if affinity != None:
+        if type(affinity) != "string" or not affinity:
+            fail("%s: `affinity` is a non-empty string (the key of the actions that share a box), got %r" % (name, affinity))
+        properties["%s.%s" % (DEVICE, AFFINITY)] = affinity
     return {
         "exec_group_compatible_with": {DEVICE: needs_constraints(name, needs)},
         "target_compatible_with": needs_compatibility(needs),

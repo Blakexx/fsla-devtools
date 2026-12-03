@@ -33,6 +33,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fake_agent
 
@@ -239,7 +240,8 @@ class Session(SessionCase):
 
 
 class Rounds(SessionCase):
-    def one_round(self, name: str, entries: list, at: int, host: str = "box-a", processes: int = 2) -> Path:
+    def one_round(self, name: str, entries: list, at: int, host: str = "box-a", processes: int = 2,
+                  box: str | None = "GPU-a") -> Path:
         """A round action's sample directory: the session program on a manifest of one round, as its action runs it."""
         path = f"_main/measure/{name}.session.json"
         manifest = {**self.manifest(entries, processes=processes), "rounds": 1, "first_round": at}
@@ -252,7 +254,12 @@ class Rounds(SessionCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         sample = json.loads((out / "sample.json").read_text())
         sample["provenance"]["host"] = host
+        sample["provenance"]["box"] = box
         (out / "sample.json").write_text(json.dumps(sample))
+        #: the box it ran on: the test machine has no card to name, so the round is told which one it was
+        doc = json.loads((out / "session.json").read_text())
+        doc["box"] = box
+        (out / "session.json").write_text(json.dumps(doc))
         return out
 
     def test_the_rounds_assemble_into_one_session_naming_each_round_s_box_clock_and_seed(self):
@@ -279,13 +286,15 @@ class Rounds(SessionCase):
                          (3, "run-all", "session.json", True))
         self.assertEqual((sample["provenance"]["host"], sample["provenance"]["hosts"]),
                          ("box-0+box-1", ["box-0", "box-1", "box-0"]))
+        self.assertEqual((sample["provenance"]["box"], doc["box"], [r["box"] for r in doc["per_round"]]),
+                         ("GPU-a", "GPU-a", ["GPU-a"] * 3))
 
     def test_a_round_rerun_gives_the_same_assembled_record_but_for_its_own_run_box_and_times(self):
         from fsla_devtools.timing import rounds
 
         entries = [self.entry("fast", "fixed", params={"ms": 0.5})]
         parts = [self.one_round(f"a{i}", entries, i) for i in range(3)]
-        again = self.one_round("a1-again", entries, 1, host="box-z")
+        again = self.one_round("a1-again", entries, 1, host="box-z")  # a rerun on the group's box
         first = rounds.assemble(parts, self.tmp / "first", run="s")
         second = rounds.assemble([parts[0], again, parts[2]], self.tmp / "second", run="s")
 
@@ -355,6 +364,40 @@ class Rounds(SessionCase):
         #: another driver on the same card is the same session, and the round names it
         driver = copy("driver", edit("sample.json", lambda b: b["semantics"]["machine"]["devices"][0].update(driver="999")))
         rounds.assemble([good, driver], self.tmp / "o4")
+
+    def test_rounds_from_more_than_one_box_are_refused_naming_each_round_s_box(self):
+        from fsla_devtools.timing import rounds
+
+        entries = [self.entry("fast", "fixed", params={"ms": 1.0})]
+        parts = [self.one_round("m0", entries, 0, box="GPU-old"), self.one_round("m1", entries, 1, box="GPU-old"),
+                 self.one_round("m2", entries, 2, box="GPU-new")]
+        with self.assertRaisesRegex(rounds.Disagree, "round 0 on GPU-old, round 1 on GPU-old, round 2 on GPU-new"):
+            rounds.assemble(parts, self.tmp / "mixed")
+        self.assertFalse((self.tmp / "mixed" / "sample.json").exists(), "nothing is assembled")
+        #: the lost box's rounds redone on the new box assemble, the record naming the one box
+        redone = [self.one_round(f"n{i}", entries, i, box="GPU-new") for i in range(3)]
+        self.assertEqual(rounds.assemble(redone, self.tmp / "redone")["box"], "GPU-new")
+
+    def test_a_round_that_names_no_box_is_refused(self):
+        from fsla_devtools.timing import rounds
+
+        entries = [self.entry("fast", "fixed", params={"ms": 1.0})]
+        parts = [self.one_round("u0", entries, 0, box=None), self.one_round("u1", entries, 1, box=None)]
+        with self.assertRaisesRegex(rounds.Disagree, "round 0 on no named box"):
+            rounds.assemble(parts, self.tmp / "unnamed")
+
+    def test_the_box_is_the_machine_s_cards_sorted(self):
+        from fsla_devtools.timing import session
+
+        fake = self.tmp / "smi"
+        fake.mkdir()
+        (fake / "nvidia-smi").write_text("#!/bin/sh\nprintf 'GPU-b\\nGPU-a\\n'\n")
+        (fake / "nvidia-smi").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            self.assertEqual(session.box_identity(), "GPU-a+GPU-b")
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
+            self.assertIsNone(session.box_identity())
 
 
 class NoCard(unittest.TestCase):
