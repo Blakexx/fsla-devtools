@@ -170,7 +170,8 @@ OWN_PORT_OFFSET = 30
 UPLOAD_STREAM_WINDOW_MIB = 2
 #: a box's server pings its worker this often and gives it this long to answer (a tunnel's flow may stall a while)
 UPLOAD_PING_SECS, UPLOAD_PING_TIMEOUT_SECS = 15, 120
-#: the rate a tunnel's one flow carries an upload at, MB/s (T393: 0.3 under CUBIC at 175 ms; T396, BBR: 50 MB >= 2.8, 200 MB >= 5; the least)
+#: the rate a tunnel's one flow carries an upload at, MB/s (T393: 0.3 under CUBIC at 175 ms; T396, BBR: 50 MB >= 2.8,
+#: 200 MB >= 5; the least)
 UPLOAD_MB_S = 2.5
 
 
