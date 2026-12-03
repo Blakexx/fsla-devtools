@@ -151,6 +151,12 @@ PROVIDER_RETRIES = {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_tim
 #: a step waits this long in a provider's queue with no worker connected before its attempt ends (the placer's check
 #: ends it sooner where the provider's start failed): longer than any cold start
 NO_WORKER_SECS = 1800
+#: A CANCEL REACHES THE BOX (T402, 2026-12-03): an executor's scheduler judges an operation abandoned once no client has
+#: refreshed it for this long (NativeLink's `client_action_timeout_s`; the router's watcher refreshes every 10 s while
+#: Bazel's Execute stream is open): a queued action is then retired before any worker takes it, a running one killed
+#: on its worker. NativeLink's default, 60 s, let a box start an action 8 s after its client was killed (T386 round 4,
+#: 2026-12-02 22:24) and its sweep of the queue waits up to twice that; 20 s outlasts a Bazel retry's reconnect
+CLIENT_GONE_SECS = 20
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
 #: the desk executor's worker API (`desk_worker`): the router's port plus this
@@ -1086,7 +1092,8 @@ def nativelink_config(router: dict) -> dict:
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
                 **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore",
                 CLOCK_MHZ: "ignore", MEMORY: "ignore", AFFINITY: "ignore"},
-                **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
+                **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS,
+                "client_action_timeout_s": CLIENT_GONE_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": upload_listener(f"127.0.0.1:{box['worker_port']}"),
                             "services": {"worker_api": {"scheduler": box["scheduler"]},
@@ -1118,7 +1125,7 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
     for w in desk_workers(router):
         out["schedulers"].append({"name": w["scheduler"], "simple": {
             "supported_platform_properties": dict.fromkeys(sorted(keys), "ignore"), **PROVIDER_RETRIES,
-            "no_worker_action_timeout_s": NO_WORKER_SECS}})
+            "no_worker_action_timeout_s": NO_WORKER_SECS, "client_action_timeout_s": CLIENT_GONE_SECS}})
         servers.append({"name": f"worker_api_{w['scheduler'].lower()}",
                         "listener": {"http": {"socket_address": f"127.0.0.1:{w['worker_port']}"}},
                         "services": {"worker_api": {"scheduler": w["scheduler"]},

@@ -264,8 +264,9 @@ class Reserved:
     program: str = ""
     #: its Bazel client's front door process (`PID_HEADER`), 0 where none was named: the hold goes with it
     pid: int = 0
-    #: its affinity key (`router.AFFINITY`), "" where it states none
+    #: its affinity key (`router.AFFINITY`), "" where it states none, and its group's epoch when it was placed
     affinity: str = ""
+    epoch: int = 0
 
 
 @dataclass
@@ -703,6 +704,9 @@ class Step:
     #: its memory need, MB (`EstimatedMemory`, fsla_devtools.needs.MEMORY), or None: it states none, or it is a test's
     #: XML spawn (which carries its test's properties and needs no more than a slot's share)
     memory_mb: int | None = None
+    #: it JOINS its affinity group's box, where earlier members of the group are placed or finished: its worst case adds
+    #: no money to the book (the group's first member held it; the box's end, its start's cap, bounds the group's cost)
+    joins: bool = False
 
 
 class _Book:
@@ -1298,15 +1302,22 @@ class Placer:
         holding = sum(r.worst for r in [*held, *elsewhere])
         spent, ceiling = book.spent(), book.read()["ceiling"]
         limits = provider.limits() if hasattr(provider, "limits") else {}
-        if spent + holding + out.worst > ceiling:
+        if s.joins:
+            #: A GROUP NEVER SPLITS FOR MONEY (T402): the rounds of a timing session are placed in one burst and run
+            #: one at a time, each with a timeout of 30 minutes (worst case $2.64 on Modal) that the real run (a minute)
+            #: never nears; summed, they passed the box's $7 cap at the third round, which moved the group to
+            #: another box with two rounds already running on this one. The first member held the group's worst case;
+            #: the rest ride the same box, whose end the cap sets (`cut_at`), so they hold nothing more
+            out.worst = 0.0
+        elif spent + holding + out.worst > ceiling:
             out.why = (f"its book has ${ceiling - spent - holding:.2f} left of its ${ceiling:.2f} ceiling (placed steps "
                        f"hold ${holding:.2f}), this step's worst case ${out.worst:.2f} ({book.path})")
             return out
-        if limits.get("month") is not None and book.month() + holding + out.worst > limits["month"]:
+        if not s.joins and limits.get("month") is not None and book.month() + holding + out.worst > limits["month"]:
             out.why = (f"its month has ${limits['month'] - book.month() - holding:.2f} left of its "
                        f"${limits['month']:.2f} cap, this step's worst case ${out.worst:.2f}")
             return out
-        if limits.get("run") is not None:
+        if not s.joins and limits.get("run") is not None:
             so_far = 0.0
             if out.warm:
                 box = state["box"]
@@ -1509,6 +1520,8 @@ class Placer:
                 if not candidates:
                     return {"refused": f"this step's affinity group {key!r} runs on {group.scheduler}, which is not one of "
                                        f"its candidates"}
+        #: a member joining a group already on its box (one placed or finished there) rides it: no money of its own
+        s.joins = group is not None and bool(group.scheduler) and bool(group.placed or group.finished)
         options = [self._assess(c, s) for c in candidates]
         if group is not None and group.scheduler and not any(o.ok for o in options) \
                 and self.entries[group.scheduler]["kind"] not in HERE:
@@ -1566,7 +1579,8 @@ class Placer:
                                             timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
                                             program=s.program, pid=_pid(s.pid),
                                             memory=self.memory_units(self.entries[chosen.scheduler], s),
-                                            card=chosen.card, quiet=s.quiet, affinity=key)
+                                            card=chosen.card, quiet=s.quiet, affinity=key,
+                                            epoch=group.epoch if group is not None else 0)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -1594,6 +1608,11 @@ class Placer:
         held = self.reserved.get(str(request.get("operation")))
         if why or (fault and held and fault[0] >= held.at):
             return {"fault": f"{kind}: {why or fault[1]}"}
+        group = self.groups.get(held.affinity) if held and held.affinity else None
+        if group is not None and held.epoch < group.epoch:
+            #: its group's box was lost after it was placed (the fork asks while it waits in the queue): the fork places
+            #: it again, with the rest of the group, on the group's new box
+            return {"fault": f"{kind}: its affinity group {held.affinity!r} moved to another box"}
         _, warm = self._box(kind)
         if not warm and not self._starting(kind):
             return {"fault": f"{kind}: its box is gone (no worker is up and no start is under way)"}
