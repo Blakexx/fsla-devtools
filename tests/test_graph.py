@@ -21,8 +21,8 @@ class FrontDoor(unittest.TestCase):
         (root / "config").mkdir()
         #: the host agent's directory, the test's own, which the sandbox mounts: the real allowlist and an entry for it
         (root / "agent").mkdir()
-        (root / "config" / "host.json").write_text(json.dumps({"build_cache": str(root / "cache"),
-                                                               "agent_dir": str(root / "agent")}))
+        config.write({"build_cache": str(root / "cache"),
+                                                               "agent_dir": str(root / "agent")}, root / "config")
         allow = json.loads(platforms.ALLOWLIST.read_text())
         allow["mounts"][f"host:{root}/agent"] = "test"
         (root / "hermetic.json").write_text(json.dumps(allow))
@@ -121,7 +121,7 @@ class FrontDoor(unittest.TestCase):
 
     def _host(self, **keys):
         keys["build_cache"] = str(self.root / "cache")
-        (self.root / "config" / "host.json").write_text(json.dumps(keys))
+        config.write(keys, self.root / "config")
         config.reload()
 
     def test_the_machine_rc_uploads_local_results_unless_the_config_says_not(self):
@@ -178,7 +178,9 @@ class FrontDoor(unittest.TestCase):
                           "build --remote_default_exec_properties=container-image=docker://example/base@sha256:00"])
 
     def test_the_direct_executor_is_gone(self):
-        self._host(remote_executor="grpcs://executor.example")
+        self._host()
+        (self.root / "config" / "readers" / "router.json").write_text('{"remote_executor": "grpcs://executor.example"}')
+        config.reload()
         with self.assertRaises(SystemExit):
             front_door.machine_rc()
 

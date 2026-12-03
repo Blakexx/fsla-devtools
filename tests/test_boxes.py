@@ -70,7 +70,7 @@ class _Box(unittest.TestCase):
                  "router": declared({"port": 50151, "cache": cache or [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors}),
                  "gpu_platforms": [SHARED, EXCLUSIVE], **keys}
-        (self.root / "host.json").write_text(json.dumps(value))
+        config.write(value, self.root)
         config.reload()
 
 
@@ -1046,10 +1046,10 @@ class Lifecycle(_Box):
         carries no mark."""
         from fsla_devtools.graph import front_door, placement
 
-        doc = json.loads((self.root / "host.json").read_text())
+        doc = config.merged(self.root)
         #: the machine config names an owner that is neither this code nor the workspace's (the pin moved on)
         doc["router"]["devtools"] = "7ac74d4aba1a0918f502687bfc2f86c21fc3d237"
-        (self.root / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root)
         config.reload()
         stale = {router.OWNER_RUN: "a3267c4ef822772fb00c0cc4344794794192ed5a"}
         #: the placer's spawn of the start: the router's code, no mark, whatever the router's own environment held
@@ -1061,7 +1061,8 @@ class Lifecycle(_Box):
         self.assertEqual(env["PYTHONPATH"], str(front_door.CHECKOUT))
         self.assertEqual(popen.call_args.args[0][1:4], ["-m", "fsla_devtools.graph.gpu", "--provider"])
         #: the start itself, under the mark and the moved owner: the box starts, and no router start runs in it
-        with mock.patch.dict(os.environ, stale):
+        #: (the owner's checkout is not fetched here: the router's values are read from the file by this code)
+        with mock.patch.dict(os.environ, stale), mock.patch.object(config, "_router_facts", return_value=None):
             self.assertEqual(gpu.start(30, "nebius", 600, "4193c781f633"), 0)
         self.ensure.assert_not_called()
         self.assertEqual([c[0] for c in self.fake.calls], ["start"])

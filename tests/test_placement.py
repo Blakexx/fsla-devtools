@@ -110,7 +110,7 @@ class _Placement(unittest.TestCase):
         value = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
                  "router": declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors}), "gpu_platforms": [H100, WHOLE, CLOCKED, QUIETED], **host}
-        (self.root / "host.json").write_text(json.dumps(value))
+        config.write(value, self.root)
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
@@ -1444,11 +1444,11 @@ class _Desk(_Placement):
                "router": value, "gpu_platforms": [H100, SM86], "devices": [CARD] if devices is None else devices,
                "remote_exec_properties": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"},
                **host}
-        (self.root / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root)
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
-                                           starter=self.start, watch=self.root / "host.json")
+                                           starter=self.start, watch=config.file("router"))
         self.placer._box = lambda kind: self.states.get(kind, (None, False))
         self.placer.refresh_credits()
 
@@ -1619,9 +1619,9 @@ class DeskCards(_Desk):
         """The sanitizer's large need (fsla's `//tests:sanitizer`) on the desk's one worker of 6 GiB: it holds 4 GiB
         of it, so a second step stating 3 GiB waits for it on the card; one stating 8 GiB is no candidate there."""
         self.configure_desk()
-        router_ = json.loads((self.root / "host.json").read_text())
+        router_ = config.merged(self.root)
         router_["router"]["desk"]["memory_gb"] = 6
-        (self.root / "host.json").write_text(json.dumps(router_))
+        config.write(router_, self.root)
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,
@@ -1680,9 +1680,9 @@ class Reload(_Desk):
         self.gpu("g-1", arch="sm_90a", grants=())
         self.assertAlmostEqual(self.option("NEBIUS_0")["price_dph"], NEBIUS_DPH)
         #: the machine config's price changes, the placer not restarted: the next step sees it
-        doc = json.loads((self.root / "host.json").read_text())
+        doc = config.merged(self.root)
         doc["router"]["executors"][0]["nebius"]["price_dph"] = 9.5
-        (self.root / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root)
         self.placer.watched = (0.0, self.placer.watched[1])
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.gpu("g-2", arch="sm_90a", grants=())
@@ -1692,7 +1692,7 @@ class Reload(_Desk):
                    if json.loads(line)["op"] == "reload"]
         self.assertEqual(len(reloads), 1)
         #: a config the placer refuses leaves the settings as they were
-        (self.root / "host.json").write_text("{not json")
+        config.file("router").write_text("{not json")
         self.placer.watched = (0.0, self.placer.watched[1])
         self.gpu("g-3", arch="sm_90a", grants=())
         self.assertEqual(self.option("NEBIUS_0")["price_dph"], 9.5)
@@ -1726,7 +1726,7 @@ class CpuWork(_Placement):
         host = {"build_cache": str(self.root / "cache"), "agent_dir": fake_agent.locks_agent(self), "remote": "router",
                 "router": value, "gpu_platforms": [H100],
                 "remote_exec_properties": {"OSFamily": "Linux", "container-image": f"docker://{router.box_image()}"}}
-        (self.root / "host.json").write_text(json.dumps(host))
+        config.write(host, self.root)
         config.reload()
         with mock.patch.object(boxes, "provider", lambda kind, settings: self.fakes[kind]):
             self.placer = placement.Placer(router.settings(), self.root / "router", now=lambda: self.now,

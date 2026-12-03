@@ -120,7 +120,7 @@ class Machine(unittest.TestCase):
     def host(self, **keys):
         keys = {"build_cache": str(self.root / "cache"), "tools_dir": str(self.root / "tools"),
                 "agent_dir": fake_agent.locks_agent(self), "bazel_output_roots": [str(self.root / "outputs")]} | keys
-        (self.root / "config" / "host.json").write_text(json.dumps(keys))
+        config.write(keys, self.root / "config")
         config.reload()
 
 
@@ -183,7 +183,9 @@ class Schema(Machine):
         with self.assertRaises(SystemExit) as refused:
             router.mode()
         self.assertIn("the plain local path is gone", str(refused.exception))
-        self.host(remote_executor="grpcs://remote.buildbuddy.io")
+        self.host()
+        (self.root / "config" / "readers" / "router.json").write_text('{"remote_executor": "grpcs://remote.buildbuddy.io"}')
+        config.reload()
         with self.assertRaises(SystemExit) as refused:
             config.machine("router.remote")
         self.assertIn("undeclared key(s) ['remote_executor']", str(refused.exception))
@@ -772,7 +774,7 @@ class Lifecycle(Machine):
     def test_a_router_with_a_provider_starts_on_its_generated_config(self):
         #: the provider's credentials (/n) are absent: a start needs none of them
         self.configure(executors=self.boxed()["executors"], cache=self.boxed()["cache"])
-        self.host(**json.loads((self.root / "config" / "host.json").read_text()), gpu_platforms=[H100, POOL])
+        self.host(**config.merged(self.root / "config"), gpu_platforms=[H100, POOL])
         self.start()
         seen = json.loads(self.seen.read_text())
         self.assertEqual([s["name"] for s in seen["schedulers"]], ["ROUTER", "BUILDBUDDY", "NEBIUS_0"])
@@ -1149,8 +1151,9 @@ class Owner(Machine):
     def test_the_owner_is_a_commit(self):
         self.assertIsNone(router.invalid(self.routed(devtools=OWNER)))
         self.assertIn("devtools is the fsla-devtools commit", router.invalid(self.routed(devtools="abc123")) or "")
+        self.owned()
         self.host(remote="router", router=self.routed(devtools=OWNER))
-        self.assertEqual(router.settings()["devtools"], OWNER)
+        self.assertEqual(config.machine("machine.devtools"), OWNER)
         self.host(remote="router", router=self.routed())
         self.assertNotIn("devtools", router.settings())
         self.assertIsNone(router.owner_checkout(router.settings()))
@@ -1175,9 +1178,9 @@ class Owner(Machine):
         self.configure()
         router.settings()
         #: the machine config switched under the command, which read it before (no reload here)
-        doc = json.loads((self.root / "config" / "host.json").read_text())
+        doc = config.merged(self.root / "config")
         doc["router"]["devtools"] = OWNER
-        (self.root / "config" / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root / "config")
         self.start()
         state = json.loads((router.state_dir() / "state.json").read_text())
         environ = Path(f"/proc/{state['supervisor']}/environ").read_bytes().split(b"\0")
@@ -1260,9 +1263,9 @@ class Owner(Machine):
         first = router._state()
         order = []
         real_stop = router._stop
-        doc = json.loads((self.root / "config" / "host.json").read_text())
+        doc = config.merged(self.root / "config")
         doc["router"]["cache"][0]["size_gb"] = 3
-        (self.root / "config" / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root / "config")
         with mock.patch.object(router, "drain", side_effect=lambda folder: order.append("drain")), \
                 mock.patch.object(router, "_stop", side_effect=lambda st: (order.append("stop"), real_stop(st))[1]):
             self.start()
