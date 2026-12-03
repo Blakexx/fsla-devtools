@@ -38,14 +38,15 @@ UNKNOWN_POLLS = 2
 
 
 def reconcile(records: list[dict], listed: dict[str, list[dict] | None], now: float, *,
-              confirm_gone: Callable[[str, str, str], bool], owned: Callable[[str], str | None],
+              confirm_gone: Callable[[str, str, str], bool], owned: Callable[[str, str], bool],
               settle: Callable[[str, str], bool], estimate: Callable[[str, dict, float], dict],
               strikes: dict[tuple[str, str], int]) -> list[dict]:
     """The events (each `{"event", "provider", "box", "name", ...}`) the log lacks, from its `records`, each provider's
     `listed` boxes (`{"id", "name", "state"}`; None where it did not answer), and the provider's reads:
-    `confirm_gone(provider, box, name)` its own status read of a box the listing lacks, `owned(provider)` the box id this
-    machine's state names, `settle(provider, box)` the booking of the box the state names (True once it is booked: it
-    writes the `end` itself), `estimate(provider, box, now)` the `end`'s minutes and dollars. `strikes` carries the
+    `confirm_gone(provider, box, name)` its own status read of a box the listing lacks, `owned(provider, box)`
+    whether this machine's state of any of the provider's boxes (`max_boxes`) names `box`, `settle(provider, box)` the
+    booking of the box the state names (True once it is booked: it writes the `end` itself), `estimate(provider, box,
+    now)` the `end`'s minutes and dollars. `strikes` carries the
     unknown boxes' polls between calls."""
     out: list[dict] = []
     known = {(r.get("provider"), r.get("box")) for r in records if r.get("event")}
@@ -55,7 +56,7 @@ def reconcile(records: list[dict], listed: dict[str, list[dict] | None], now: fl
             continue
         if not confirm_gone(b["provider"], b["box"], b.get("name", "")):
             continue
-        if owned(b["provider"]) == b["box"]:
+        if owned(b["provider"], b["box"]):
             #: booked in the spend book and its state cleared, which writes the `end` itself (a box not yet settled is
             #: read again at the next poll)
             settle(b["provider"], b["box"])
@@ -70,7 +71,7 @@ def reconcile(records: list[dict], listed: dict[str, list[dict] | None], now: fl
             del strikes[gone]
         for item in found:
             key = (kind, item["id"])
-            if key in known or owned(kind) == item["id"]:
+            if key in known or owned(kind, item["id"]):
                 strikes.pop(key, None)
                 continue
             strikes[key] = strikes.get(key, 0) + 1
@@ -104,6 +105,13 @@ class BoxPoll:
         routing = router.settings()
         return [e["kind"] for e in (router.providers(routing) if routing else [])] if self.kinds is None else self.kinds
 
+    def names(self, kind: str) -> list[str]:
+        """The names of the boxes the router's entry of `kind` runs (`router.instance_name`), the first the kind's."""
+        from fsla_devtools.graph import router
+
+        routing = router.settings()
+        return [e["name"] for e in (router.providers(routing) if routing else []) if e["kind"] == kind] or [kind]
+
     def once(self, now: float | None = None) -> list[dict]:
         """One poll: each served provider's listing read, the log reconciled, the events written; returns them."""
         from fsla_devtools.graph import boxes, gpu
@@ -131,13 +139,20 @@ class BoxPoll:
             seen = self.provider(kind)[1].status(boxes.Box(kind=kind, id=box, name=name))
             return seen.state == "GONE" and seen.verified
 
-        def owned(kind: str) -> str | None:
-            state = gpu.read_state(kind)
-            return state["box"]["id"] if state and state.get("box") else None
+        def holder(kind: str, box: str) -> str | None:
+            """The name of the provider's box whose state records `box` (`max_boxes`: each has its own state)."""
+            for name in self.names(kind):
+                state = gpu.read_state(name)
+                if state and state.get("box") and state["box"]["id"] == box:
+                    return name
+            return None
+
+        def owned(kind: str, box: str) -> bool:
+            return holder(kind, box) is not None
 
         def settle(kind: str, box: str) -> bool:
             settings, provider = self.provider(kind)
-            return gpu.settle_gone(kind, provider, settings, box)
+            return gpu.settle_gone(holder(kind, box) or kind, provider, settings, box)
 
         def estimate(kind: str, b: dict, at: float) -> dict:
             settings, provider = self.provider(kind)

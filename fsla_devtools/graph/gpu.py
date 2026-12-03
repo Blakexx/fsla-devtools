@@ -121,6 +121,14 @@ GIB = 1024**3
 LOCK = "gpu"
 
 
+def _lock(name: str) -> str:
+    """The file lock over one box's state: the provider's first box holds `LOCK`, each other `LOCK-<name>`, so a second box
+    of a provider starts while the first does (`max_boxes`)."""
+    from fsla_devtools.graph import router
+
+    return LOCK if router.kind_of_name(name) == name else f"{LOCK}-{name}"
+
+
 # -- what the router serves ------------------------------------------------------------------------------------------
 
 
@@ -781,11 +789,12 @@ def _reap_holds() -> None:
 
 def _served(kind: str | None = None) -> tuple[str, dict, list[str], dict]:
     """A provider entry of the router (`kind`'s, by default the first): its kind, its settings filled, its platforms'
-    names, and the entry."""
+    names, and the entry. `kind` may name one of an entry's boxes (`max_boxes`, `router.instance_name`: `nebius-2`); the
+    kind alone is its first. The entry's `name` is the box's, its state's and its logs' (`state_path`)."""
     from fsla_devtools.graph import router
 
     routing = router.settings()
-    found = [e for e in (router.providers(routing) if routing else []) if kind in (None, e["kind"])]
+    found = [e for e in (router.providers(routing) if routing else []) if kind in (None, e["kind"], e["name"])]
     if not found:
         raise SystemExit(f"bazel --gpu: host.router serves no {kind or 'box'} provider "
                          "(docs/specs/router/gpu-boxes.md#gpu-boxes)")
@@ -963,7 +972,7 @@ def buildbuddy_egress(settings: dict, address: str, provider: object | None = No
     return {"blobs": len(direct), "bytes": sum(direct.values())}
 
 
-def _log_egress(kind: str, settings: dict, state: dict, provider: object) -> None:
+def _log_egress(name: str, kind: str, settings: dict, state: dict, provider: object) -> None:
     """The count, printed and appended to `gpu/<kind>-buildbuddy.log` (one JSON line a reading)."""
     from fsla_devtools.graph import router
 
@@ -976,7 +985,7 @@ def _log_egress(kind: str, settings: dict, state: dict, provider: object) -> Non
         return
     print(f"gpu: read from BuildBuddy since the worker started: {count['bytes'] / 1e6:.1f} MB in {count['blobs']} "
           "blobs", file=sys.stderr)
-    with open(state_path(kind).with_name(f"{_kind(kind)}-buildbuddy.log"), "a") as log:
+    with open(state_path(name).with_name(f"{name}-buildbuddy.log"), "a") as log:
         log.write(json.dumps({"t": round(time.time()), "box": box["id"], **count}) + "\n")
     state["buildbuddy"] = count
 
@@ -1049,14 +1058,14 @@ def write_hold(settings: dict, address: str, hold: int) -> bool:
         return False
 
 
-def _arm_minder(kind: str) -> int:
+def _arm_minder(name: str) -> int:
     """The minder, detached on this machine: `mind`."""
     from fsla_devtools.graph import front_door, router
 
     env = router.service_env(front_door.CHECKOUT)
-    log = state_path(kind).with_name(f"minder-{kind}.log")
+    log = state_path(name).with_name(f"minder-{name}.log")
     with open(log, "ab") as out:
-        proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.gpu", "--provider", kind, "mind"],
+        proc = subprocess.Popen([sys.executable, "-m", "fsla_devtools.graph.gpu", "--provider", name, "mind"],
                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, start_new_session=True)
     return proc.pid
 
@@ -1122,10 +1131,11 @@ def mind(kind: str | None = None) -> int:
     avoids, the provider's `avoids`, bounded by `hold_bound`)."""
     from fsla_devtools.locks import host
 
-    kind, settings, _, _ = _served(kind)
+    kind, settings, _, entry = _served(kind)
+    name = entry["name"]
     provider = priced_provider(kind, settings)
     book = boxes.book(kind, settings)
-    first = read_state(kind)
+    first = read_state(name)
     if not first:
         return 0
     box, since, said = first["box"]["id"], time.time(), None
@@ -1134,23 +1144,23 @@ def mind(kind: str | None = None) -> int:
     shown, shown_busy = "unset", None
     while True:
         time.sleep(MIND_SECS)
-        state = read_state(kind)
+        state = read_state(name)
         #: a box that ended itself closed its own tunnel: its end is looked for BEFORE the tunnel's closing ends the
         #: minder, or its session is never booked nor its end logged (T241: Modal's sandbox, ended by its guard)
         if getattr(provider, "ends_idle", False) and state and state["box"]["id"] == box \
-                and settle_gone(kind, provider, settings, box):
+                and settle_gone(name, provider, settings, box):
             return 0
         if not up(state) or state["box"]["id"] != box:
-            print(f"gpu: the {kind} box {box} is down: the minder ends", flush=True)
+            print(f"gpu: the {name} box {box} is down: the minder ends", flush=True)
             return 0
         bound = hold_bound(provider, settings, book, state["box"], state.get("minutes") or settings["minutes"])
-        asked = watch.asked(kind)
+        asked = watch.asked(name)
         hold = commanded(book.hold(provider.cold_start_secs, settings, provider.avoids, bound, state.get("cold_starts", [])),
                          asked, bound)
         if hold != said:
             #: the box's own guard holds the same hold, whatever becomes of this minder
             wrote = getattr(provider, "ends_idle", False) or write_hold(settings, state["box"]["address"], hold)
-            print(f"gpu: the {kind} box {box}'s idle hold {hold} s" + ("" if wrote else " (not written to the box: "
+            print(f"gpu: the {name} box {box}'s idle hold {hold} s" + ("" if wrote else " (not written to the box: "
                   "its guard keeps the last)"), flush=True)
             said = hold
             boxlog.event("hold", kind, box, state["box"].get("name", ""), hold=hold,
@@ -1175,16 +1185,16 @@ def mind(kind: str | None = None) -> int:
         if state.get("cold") is None and state.get("start"):
             times = cold_start(state, marks)
             if times is not None:
-                with host.file_lock(LOCK, label="gpu mind"):
-                    state = read_state(kind)
+                with host.file_lock(_lock(name), label="gpu mind"):
+                    state = read_state(name)
                     if not state or state["box"]["id"] != box:
                         return 0
                     sample = boxes.labelled({**{k: v for k, v in state["start"].items() if k != "warm"}, **times,
                                              "at": round(time.time())},
                                             [*book.samples(), *state.get("cold_starts", [])])
                     state["cold"], state["cold_starts"] = sample["secs"], [*state.get("cold_starts", []), sample]
-                    write_state(state, kind)
-                print(f"gpu: the {kind} box's cold start {sample}", flush=True)
+                    write_state(state, name)
+                print(f"gpu: the {name} box's cold start {sample}", flush=True)
         if getattr(provider, "ends_idle", False):
             #: it ends itself; the minder watches for its end (`settle_gone`), so its state never outlives it
             continue
@@ -1192,16 +1202,16 @@ def mind(kind: str | None = None) -> int:
         #: a command's hold of none waits for an action that began after the ask (the box's first step is still to come)
         waiting = bool(asked and asked[0] == 0 and (marks["last"] or 0.0) < asked[1])
         if not marks["busy"] and idle >= hold and not waiting:
-            print(f"gpu: the {kind} box {box} idle {idle:.0f} s, its hold {hold} s: "
+            print(f"gpu: the {name} box {box} idle {idle:.0f} s, its hold {hold} s: "
                   f"{'stopping' if provider.stops else 'destroying'} it", flush=True)
-            with host.file_lock(LOCK, label="gpu mind"):
-                state = read_state(kind)
+            with host.file_lock(_lock(name), label="gpu mind"):
+                state = read_state(name)
                 if not up(state) or state["box"]["id"] != box:
                     return 0
                 #: the hold's time is running time, booked with the session; its share is named in the session
                 state["idle_secs"] = round(state.get("idle_secs", 0.0) + idle, 1)
-                write_state(state, kind)
-            return stop(kind) if provider.stops else destroy(kind)
+                write_state(state, name)
+            return stop(name) if provider.stops else destroy(name)
 
 
 def commanded(hold: int, asked: tuple[int, float] | None, bound: float | None = None) -> int:
@@ -1213,21 +1223,24 @@ def commanded(hold: int, asked: tuple[int, float] | None, bound: float | None = 
     return int(min(secs, bound) if bound is not None else secs)
 
 
-def settle_gone(kind: str, provider: object, settings: dict, box_id: str) -> bool:
-    """Whether the provider's recorded box `box_id` ended itself (its provider's two reads agree it is GONE): then its
+def settle_gone(name: str, provider: object, settings: dict, box_id: str) -> bool:
+    """Whether the recorded box `box_id` of box `name` (`router.instance_name`) ended itself (its provider's two reads
+    agree it is GONE): then its
     session is booked and its state cleared (GPU session 4: a Modal sandbox that ended itself stayed `running` in its
     state until a destroy by hand)."""
+    from fsla_devtools.graph import router
     from fsla_devtools.locks import host
 
-    state = read_state(kind)
+    kind = router.kind_of_name(name)
+    state = read_state(name)
     if not state or state["box"]["id"] != box_id:
         return False
     box = boxes.Box.from_json(state["box"])
     seen = provider.status(box)
     if not (seen.state == "GONE" and seen.verified):
         return False
-    with host.file_lock(LOCK, label="gpu mind"):
-        state = read_state(kind)
+    with host.file_lock(_lock(name), label="gpu mind"):
+        state = read_state(name)
         if not state or state["box"]["id"] != box_id:
             return True
         close_tunnel(state)
@@ -1236,8 +1249,8 @@ def settle_gone(kind: str, provider: object, settings: dict, box_id: str) -> boo
             box.running_secs += max(0.0, time.time() - box.running_since)
             box.running_since = None
         _book_session(kind, settings, provider, state, box, True)
-        write_state(None, kind)
-    print(f"gpu: the {kind} box {box_id} ended itself (two reads): its session booked, its state cleared", flush=True)
+        write_state(None, name)
+    print(f"gpu: the {name} box {box_id} ended itself (two reads): its session booked, its state cleared", flush=True)
     return True
 
 
@@ -1288,25 +1301,26 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
     #: THE STARTING COMMAND's id (`--command`, which the router's placer passes: `placement.COMMAND_HEADER`) and its
     #: process: in the box's name (`boxes.box_name`) and the router's box log (`boxlog`); none owns the box
     kind, settings, names, entry = _served(kind)
+    name = entry["name"]
     provider = priced_provider(kind, settings)
     minutes = minutes or settings["minutes"]
     book = boxes.book(kind, settings)
     limits = provider.limits() if hasattr(provider, "limits") else {}
     worst = worst_minutes(provider, settings, book, minutes, for_secs)
-    with host.file_lock(LOCK, label="gpu start"):
-        state = read_state(kind)
+    with host.file_lock(_lock(name), label="gpu start"):
+        state = read_state(name)
         #: a stopped box its provider refused to resume for capacity: its record dropped, a new box below, the old one
         #: ended once the new one runs
         orphan = None
         if new_box and state and state.get("state") == "stopped":
             orphan = boxes.Box.from_json(state["box"])
-            write_state(None, kind)
+            write_state(None, name)
             state = None
-        older = legacy_record(kind) if state is None else None
+        older = legacy_record(name) if state is None else None
         if older:
             raise SystemExit(f"gpu: a {kind} box is recorded at {older}, where an older fsla-devtools kept "
                              "a box's state (no router reads it now): end that box from the session that started it, "
-                             f"then remove the file; this router's boxes are at {state_path(kind).parent}")
+                             f"then remove the file; this router's boxes are at {state_path(name).parent}")
         #: a start is cold when its provider makes or resumes the box (`warm` runs then)
         cold_now = False
         #: a box this machine already has, taken again (resumed, or reached again): the same box in the router's log
@@ -1328,7 +1342,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                     box.running_secs += max(0.0, time.time() - box.running_since)
                     box.running_since = None
                 _book_session(kind, settings, provider, state, box, True)
-                write_state(None, kind)
+                write_state(None, name)
                 print(f"gpu: the {kind} box {box.id} ended itself (two reads): its session booked, a new one starts",
                       file=sys.stderr)
                 state = None
@@ -1372,7 +1386,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                 if gone.box is not None:
                     #: reclaimed while it booted: its record kept as stopped, so the retry resumes it
                     write_state({"kind": kind, "box": gone.box.to_json(), "state": "stopped", "platforms": names,
-                                 "tunnel": None, "minutes": minutes, "cold": None, "command": command}, kind)
+                                 "tunnel": None, "minutes": minutes, "cold": None, "command": command}, name)
                 raise
             if orphan is not None:
                 with contextlib.suppress(BaseException):
@@ -1381,7 +1395,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                      "minutes": minutes, "cold": None, "command": command,
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
                                "env": environment_digest(), **({"warm": warmed} if warmed else {})}}
-        write_state(state, kind)
+        write_state(state, name)
         boxlog.event("start", kind, box.id, box.name, command=command, pid=pid, minutes=minutes,
                      resumed=resumed)
         print(f"gpu: {kind} box {box.id} ({box.name}) at {box.address}: about ${provider.cost(worst, worst):.2f} at "
@@ -1395,7 +1409,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                     box.running_secs += max(0.0, time.time() - box.running_since)
                     box.running_since = None
                 state["state"], state["box"] = "stopped", box.to_json()
-                write_state(state, kind)
+                write_state(state, name)
                 raise boxes.Preempted(f"gpu: the {kind} box {box.id} was stopped under the start (preempted: {kind} says "
                                       "STOPPED by two reads, no stop of ours): its disk is kept, its state set to stopped, "
                                       "and the next start resumes it", box)
@@ -1422,7 +1436,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
 
         prepared = (f"test -x {one.LAYER}/bin/fsla-action" if hasattr(provider, "setup") else
                     f"test \"$(cat {RECIPE_MARK} 2>/dev/null)\" = {recipe_digest_of(grants_of(names))}")
-        if ssh(settings, box.address, prepared, 60).returncode and refreshed(kind, provider, settings, names, state, box):
+        if ssh(settings, box.address, prepared, 60).returncode and refreshed(name, provider, settings, names, state, box):
             #: THE BOX IMAGE IS A CACHED BUILD OUTPUT (amendment 8): the start prepared the stale image's box itself and
             #: saved it as the family's newest; the box resumed from it, prepared
             box = boxes.Box.from_json(state["box"])
@@ -1436,7 +1450,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                 state["start"]["warm_owed"] = cold_now or state["start"].get("warm_owed", False)
             print("gpu: the box's image is not prepared by this recipe: `bazel --gpu prepare` runs it on the box",
                   file=sys.stderr)
-            write_state(state, kind)
+            write_state(state, name)
             return 3
         if not hasattr(provider, "setup"):
             #: WHAT THE BOX'S HOST AGENT OFFERS: its platforms grant the clock lock exactly when it offers it
@@ -1463,19 +1477,19 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
             warmed = warm(kind, provider, settings, book, box.address)
             if warmed:
                 state["start"]["warm"] = warmed
-                write_state(state, kind)
+                write_state(state, name)
         #: NO ROUTER START HERE (T337): a start on demand is the router's own (its placer's child, the router's code), and
         #: a start by hand is the owner's code after the front door's `router.ensure` (`front_door.main`); box code that
         #: started the router would restart it from inside it, and ran the front door's hand-off under the router
-        pids = open_tunnel(settings, box.address, entry, kind)
+        pids = open_tunnel(settings, box.address, entry, name)
         state["tunnel"], state["tunnels"] = pids[0], pids[1:]
-        write_state(state, kind)
+        write_state(state, name)
         try:
             _worker_up(settings, box.address, entry, provider)
         except SystemExit:
             #: a box with no worker is no warm worker: its tunnel closed, so the router never places a step on it
             close_tunnel(state)
-            write_state(state, kind)
+            write_state(state, name)
             raise
         if not registered(settings, box.address, provider=provider):
             print("gpu: the worker has not registered yet (`bazel --gpu status`)", file=sys.stderr)
@@ -1486,8 +1500,8 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
             #: (`mind`); a live worker reused (a tunnel reopened) is no cold start and records nothing
             if state.get("start") and state.get("cold") is None:
                 state["registered_at"] = time.time()
-        state["minder"] = _arm_minder(kind)
-        write_state(state, kind)
+        state["minder"] = _arm_minder(name)
+        write_state(state, name)
     return 0
 
 
@@ -1500,15 +1514,16 @@ def _box(state: dict | None) -> boxes.Box:
 def stop(kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
-    kind, settings, _, _ = _served(kind)
+    kind, settings, _, entry = _served(kind)
+    name = entry["name"]
     provider = priced_provider(kind, settings)
-    with host.file_lock(LOCK, label="gpu stop"):
-        state = read_state(kind)
+    with host.file_lock(_lock(name), label="gpu stop"):
+        state = read_state(name)
         box = _box(state)
         if not provider.stops:
             raise SystemExit(f"a {kind} box is not stopped (its provider bills a stopped one, or has none): "
                              f"bazel --gpu --provider {kind} destroy")
-        _log_egress(kind, settings, state, provider)
+        _log_egress(name, kind, settings, state, provider)
         close_tunnel(state)
         status = provider.stop(box)
         stopped = time.time()
@@ -1518,7 +1533,7 @@ def stop(kind: str | None = None) -> int:
                      dollars=provider.cost(running, minutes))
         state["state"], state["box"] = "stopped", box.to_json()
         _mark(state, "stopped")
-        write_state(state, kind)
+        write_state(state, name)
         print(f"gpu: box {box.id} {status.state} (verified {status.verified}); `bazel --gpu start` resumes it")
     return 0
 
@@ -1542,22 +1557,23 @@ def _end(settings: dict, provider: object, box: boxes.Box, state: dict) -> None:
 def destroy(kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
-    kind, settings, _, _ = _served(kind)
+    kind, settings, _, entry = _served(kind)
+    name = entry["name"]
     provider = priced_provider(kind, settings)
-    with host.file_lock(LOCK, label="gpu destroy"):
-        state = read_state(kind)
+    with host.file_lock(_lock(name), label="gpu destroy"):
+        state = read_state(name)
         box = _box(state)
-        _log_egress(kind, settings, state, provider)
+        _log_egress(name, kind, settings, state, provider)
         _end(settings, provider, box, state)
         close_tunnel(state)
         gone = provider.destroy(box)
         minutes, running, dollars, book = _book_session(kind, settings, provider, state, box, gone)
         if not gone:
             state["box"] = box.to_json()
-            write_state(state, kind)
+            write_state(state, name)
             raise SystemExit(f"gpu: box {box.id} or its disk STILL PRESENT after the deletes: its watchdog stays armed; "
                              "delete them by hand")
-        write_state(None, kind)
+        write_state(None, name)
         print(f"gpu: {kind} box {box.id} gone (two reads), {minutes:.1f} min ({running:.1f} running), at most "
               f"${dollars:.2f}; {book.summary()}")
     return 0
@@ -1605,10 +1621,11 @@ def _book_session(kind: str, settings: dict, provider: object, state: dict, box:
 def image(family: str, kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
-    kind, settings, names, _ = _served(kind)
+    kind, settings, names, entry = _served(kind)
+    name = entry["name"]
     provider = priced_provider(kind, settings)
-    with host.file_lock(LOCK, label="gpu image"):
-        state = read_state(kind)
+    with host.file_lock(_lock(name), label="gpu image"):
+        state = read_state(name)
         box = _box(state)
         if state.get("state") == "running" and box.address:
             ssh(settings, box.address, "systemctl stop fsla-box-worker.service; docker ps -q | xargs -r docker stop; "
@@ -1618,12 +1635,12 @@ def image(family: str, kind: str | None = None) -> int:
         state["state"], state["box"], state["image"] = "stopped", box.to_json(), made
         boxlog.event("stop", kind, box.id, box.name, image=made)
         _mark(state, "image saved")
-        write_state(state, kind)
+        write_state(state, name)
         print(f"gpu: image {made} of family {family} from box {box.id}'s disk; the box is stopped")
     return 0
 
 
-def refreshed(kind: str, provider: object, settings: dict, names: list[str], state: dict, box: boxes.Box) -> bool:
+def refreshed(name: str, provider: object, settings: dict, names: list[str], state: dict, box: boxes.Box) -> bool:
     """A STALE IMAGE PREPARED AND SAVED BY THE START ITSELF (amendment 8): a box of a provider that saves images
     (`save_image`, Nebius) booted from an image an earlier recipe prepared runs this recipe now (`prepare_script`), is
     saved as its family's newest image labelled by the recipe's digest, the family pruned to its last two
@@ -1637,7 +1654,7 @@ def refreshed(kind: str, provider: object, settings: dict, names: list[str], sta
                           capture_output=True, timeout=1800)
     if done.returncode:
         #: the whole run kept beside the box's state, its last step's diagnosis (the sandbox check's proc mounts) printed
-        kept = state_path(_kind(box.kind)).with_name(f"prepare-{_kind(box.kind)}.log")
+        kept = state_path(name).with_name(f"prepare-{name}.log")
         kept.write_text(done.stdout + "\n-- stderr --\n" + done.stderr)
         print(f"gpu: the recipe failed on the box (exit {done.returncode}); its output is in {kept}; the end of its "
               f"stderr:\n{done.stderr[-4000:]}", file=sys.stderr)
@@ -1648,15 +1665,16 @@ def refreshed(kind: str, provider: object, settings: dict, names: list[str], sta
     resumed = provider.resume(box)
     state["box"], state["image"] = resumed.to_json(), made
     _mark(state, "image saved")
-    write_state(state, kind)
+    write_state(state, name)
     print(f"gpu: image {made} saved to family {settings['image']} (recipe {recipe_digest_of(grants)[:12]}); "
           f"{len(pruned)} older deleted; the box resumed", file=sys.stderr)
     return True
 
 
 def prepare(kind: str | None = None) -> int:
-    kind, settings, names, _ = _served(kind)
-    state = read_state(kind)
+    kind, settings, names, entry = _served(kind)
+    name = entry["name"]
+    state = read_state(name)
     box = _box(state)
     if state.get("state") != "running" or not box.address:
         raise SystemExit("bazel --gpu prepare: the box is not running")
@@ -1669,15 +1687,16 @@ def prepare(kind: str | None = None) -> int:
 
 
 def status(kind: str | None = None) -> int:
-    kind, settings, names, _ = _served(kind)
-    state = read_state(kind)
+    kind, settings, names, entry = _served(kind)
+    name = entry["name"]
+    state = read_state(name)
     if not state:
-        print(f"gpu: no {kind} box")
+        print(f"gpu: no {name} box")
         return 0
     box = boxes.Box.from_json(state["box"])
     provider = priced_provider(kind, settings)
     seen = provider.status(box)
-    print(f"gpu: {kind} box {box.id} ({box.name}): {seen.state} at {seen.address} (verified {seen.verified}); this "
+    print(f"gpu: {name} box {box.id} ({box.name}): {seen.state} at {seen.address} (verified {seen.verified}); this "
           f"machine says {state['state']}; tunnel "
           f"{'open, pid ' + str(state['tunnel']) if _alive(state.get('tunnel')) else 'closed'}; "
           f"platforms {names} {'registered' if up(state) else 'not registered'}")
@@ -1686,7 +1705,7 @@ def status(kind: str | None = None) -> int:
         worker = ssh(settings, seen.address, f"{_commands(provider)['active']}; "
                      f"curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{BOX_HEALTH}/status", 60)
         print(f"gpu: worker {' '.join(worker.stdout.split())}")
-        _log_egress(kind, settings, state, provider)
+        _log_egress(name, kind, settings, state, provider)
     book = boxes.book(kind, settings)
     if state.get("state") == "running":
         #: the session still running counts its minutes at the real price (it is booked when it ends)
@@ -1702,7 +1721,7 @@ def main(argv: list[str]) -> int:
     """`bazel --gpu [--provider KIND] start [--minutes N] | boxes | status | stop | destroy | image FAMILY | prepare | ssh
     COMMAND`."""
     ap = argparse.ArgumentParser(prog="bazel --gpu", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--provider", help="the router's provider entry of this kind (default: the first)")
+    ap.add_argument("--provider", help="the provider entry of this kind, or one of its boxes (`nebius-2`; default: the first)")
     sub = ap.add_subparsers(dest="action", required=True)
     p = sub.add_parser("start", help="start (or resume) the box, open the tunnel, start its worker")
     p.add_argument("--minutes", type=int, help="this start's cap (default: the provider's `minutes`)")
@@ -1754,12 +1773,19 @@ def main(argv: list[str]) -> int:
             _reap_holds()
         return 0
     if a.action == "ssh":
-        kind, settings, _, _ = _served(a.provider)
-        box = _box(read_state(kind))
+        _, settings, _, entry = _served(a.provider)
+        box = _box(read_state(entry["name"]))
         #: the words as one remote command line, as ssh takes it (a quoted word stays quoted)
         return subprocess.run(ssh_argv(settings, box.address, " ".join(a.command))).returncode
     if a.action == "image":
         return image(a.family, a.provider)
+    if a.action == "status" and not a.provider:
+        #: every box of every provider entry (`max_boxes`), each by its own name
+        from fsla_devtools.graph import router
+
+        routing = router.settings()
+        found = [e["name"] for e in (router.providers(routing) if routing else [])]
+        return max([status(name) for name in found] or [status(None)])
     return {"status": status, "stop": stop, "destroy": destroy, "prepare": prepare, "mind": mind}[a.action](a.provider)
 
 
