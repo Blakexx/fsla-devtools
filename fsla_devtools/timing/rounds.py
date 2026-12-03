@@ -31,8 +31,11 @@ assembled record holds, against the one-action session's (`fsla_devtools.timing.
 - THE ROUNDS ARE ONE BOX'S (Blake, 2026-12-03: actions that declare one affinity key run on one box, and a box lost
   discards the group): each round's record names its `box` (`fsla_devtools.timing.session.box_identity`: the machine's
   cards), and rounds from more than one box, or a round that names none, are refused -- nothing is stored, and the
-  refusal names each round's box. The form is the assembly's refusal, not the box in a cache key (a key is stated
-  when the target is declared, the box is known only when a round has run), so a session of rounds from a lost box and
+  refusal names each round's box. A refusal of MIXED boxes also prints `fsla-affinity-stale <the session's key>`, which
+  the front door reads to re-run the build with this session's rounds keyed anew (`fsla_devtools/graph/epochs.py`: the
+  rounds a lost box finished are discarded and the group restarts together; no cache serves the old box's results). The form is
+  the assembly's refusal, not the box in a cache key (a key is stated when the target is declared, the box is known only
+  when a round has run), so a session of rounds from a lost box and
   its replacement can never be assembled. The record's `box` is that one box, in `per_round` and in the provenance.
 - the sample's provenance names `hosts` (each round's box, in round order) and `host` (the one box, or the boxes
   joined by `+`).
@@ -44,6 +47,7 @@ import json
 import sys
 from pathlib import Path
 
+from ..graph.epochs import MARKER
 from ..results.store import run_id
 from ..results.store_step import read, write_sample
 from .session import pooled
@@ -54,6 +58,15 @@ OUTPUT = "session.json"
 
 class Disagree(RuntimeError):
     """Rounds that are not one session's: nothing is assembled."""
+
+
+class MixedBoxes(Disagree):
+    """Rounds from more than one box: a box was lost under the session. `key` is the session's affinity key; the front
+    door re-runs the build with the session's rounds keyed anew (`fsla_devtools.graph.epochs`)."""
+
+    def __init__(self, message: str, key: str):
+        super().__init__(message)
+        self.key = key
 
 
 def _identity(sample: dict) -> dict:
@@ -81,7 +94,10 @@ def assemble(parts: list[Path], out: Path, *, run: str | None = None) -> dict:
                            "the session's order")
     first = docs[0]
     boxes = [d.get("box") for d in docs]
-    if None in boxes or len(set(boxes)) != 1:
+    if None not in boxes and len(set(boxes)) > 1:
+        raise MixedBoxes("the rounds are not one box's (every round of a session runs on one box, its actions' affinity): "
+                         + ", ".join(f"round {i} on {b}" for i, b in enumerate(boxes)), samples[0]["label"])
+    if None in boxes:
         raise Disagree("the rounds are not one box's (every round of a session runs on one box, its actions' affinity): "
                        + ", ".join(f"round {i} on {b or 'no named box'}" for i, b in enumerate(boxes)))
     for i, (s, d) in enumerate(zip(samples, docs, strict=True)):
@@ -146,6 +162,8 @@ def main(argv: list[str]) -> int:
         session = assemble(a.rounds, a.action)
     except Disagree as ex:
         print(f"SESSION NOT ASSEMBLED: {ex}", file=sys.stderr)
+        if isinstance(ex, MixedBoxes):
+            print(f"{MARKER} {ex.key}", file=sys.stderr)
         return 1
     for i, r in enumerate(session["per_round"]):
         print(f"round {i}: run {r['run']} on {r['host']}, clock {r['clock']['before']} -> {r['clock']['after']} GHz")
@@ -157,4 +175,4 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["Disagree", "OUTPUT", "assemble"]
+__all__ = ["Disagree", "MixedBoxes", "OUTPUT", "assemble"]
