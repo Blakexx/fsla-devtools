@@ -272,7 +272,8 @@ class Affinity(_Placement):
         self.name_box(kind, "replacement")
         again = self.keyed("r1", attempt=1, tried=[first])["scheduler"]
         (lost,) = self.lost_log()
-        self.assertEqual((lost["key"], lost["box"], lost["scheduler"]), (self.KEY, "n-1" if kind == "nebius" else "m-1", first))
+        old = "n-1" if kind == "nebius" else "m-1"
+        self.assertEqual((lost["key"], lost["box"], lost["scheduler"]), (self.KEY, old, first))
         self.assertEqual(lost["discarded"], ["r0"], "the round that finished on the old box is discarded")
         self.assertEqual(lost["in_flight"], ["r1"])
         group = self.placer.groups[self.KEY]

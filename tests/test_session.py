@@ -365,8 +365,6 @@ class Rounds(SessionCase):
         driver = copy("driver", edit("sample.json", lambda b: b["semantics"]["machine"]["devices"][0].update(driver="999")))
         rounds.assemble([good, driver], self.tmp / "o4")
 
-
-
     def test_rounds_from_more_than_one_box_are_refused_naming_each_round_s_box(self):
         from fsla_devtools.timing import rounds
 
