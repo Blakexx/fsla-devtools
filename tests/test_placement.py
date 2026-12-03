@@ -301,6 +301,47 @@ class Affinity(_Placement):
         self.assertIn("scheduler", chosen)
         self.assertEqual(len(self.lost_log()), 1)
 
+    def test_a_burst_of_a_group_whose_timeouts_sum_past_its_boxs_cap_stays_on_one_box(self):
+        """T402 (T386 session 2, 2026-12-02 22:12): eight rounds of 30 minutes' timeout placed in one burst: the third
+        passed the box's run cap summed, the group moved to another box with two rounds already running on the first."""
+        first = self.keyed("r0", timeout=1800.0)["scheduler"]
+        worst = self.placer.reserved["r0"].worst
+        self.assertGreater(worst, 0)
+        for fake in self.fakes.values():
+            fake._limits = {"run": 1.5 * worst, "month": 30.0}
+        chosen = {self.keyed(f"r{i}", timeout=1800.0)["scheduler"] for i in range(1, 8)}
+        self.assertEqual(chosen, {first})
+        self.assertEqual(self.lost_log(), [])
+
+    def test_places_of_one_group_at_the_same_moment_all_go_to_one_box(self):
+        results, errors = {}, []
+
+        def put(i: int) -> None:
+            try:
+                results[i] = self.keyed(f"c{i}", timeout=1800.0)
+            except Exception as failed:  # noqa: BLE001 -- the test reports it
+                errors.append(failed)
+
+        threads = [threading.Thread(target=put, args=(i,)) for i in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len({r["scheduler"] for r in results.values()}), 1, results)
+        self.assertEqual(self.lost_log(), [])
+
+    def test_a_waiting_member_of_a_group_that_moved_is_faulted_to_be_placed_again(self):
+        first = self.keyed("r0")["scheduler"]
+        self.keyed("r1")
+        kind = self.placer.entries[first]["kind"]
+        self.warm(kind)
+        self.name_box(kind, "replacement")
+        self.keyed("r2")  # the lost box is seen: the group's epoch is 1
+        asked = {"op": "check", "operation": "r1", "scheduler": first}
+        self.assertIn("moved to another box", self.placer.handle(asked).get("fault", ""))
+        self.assertEqual(self.placer.handle({**asked, "operation": "r2"}), {})
+
     def test_a_group_is_logged_with_its_key_and_epoch(self):
         self.keyed("r0")
         lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
