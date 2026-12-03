@@ -254,8 +254,7 @@ on a machine of several cards an exclusive step on one card holds back no other 
 
 The providers' key reaches a box in memory alone: a Nebius box's filled worker config goes over ssh into its tmpfs
 (`gpu.BOX_MEMORY_CONFIG`; the disk's config path a link to it), and Modal's sandbox holds it as Modal's secret (made
-from the key file by Modal's client), filled into a copy of the config in `/dev/shm`; its outbound network then lets
-BuildBuddy's addresses out beside the loopback. What a box read from BuildBuddy is counted (`gpu.buildbuddy_egress`:
+from the key file by Modal's client), filled into a copy of the config in `/dev/shm`; its network is open (nothing emulates a missing sandbox feature). What a box read from BuildBuddy is counted (`gpu.buildbuddy_egress`:
 the blobs its CAS took since its worker started that neither the router's copy nor its Volume held) at `bazel --gpu
 status`, `stop` and `destroy`, appended to `gpu/<kind>-buildbuddy.log` and booked with the session.
 

@@ -875,39 +875,31 @@ WARM_AT = "/run/fsla-box/warm"
 WARM_SECS = 1200
 
 
-def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address: str | None = None,
-         command: str | None = None) -> dict | None:
+def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address: str) -> dict | None:
     """THE PROVIDER'S WARM-UP, a step of its start before its worker starts (fsla_devtools.graph.warmup): every
-    archive the workspaces recorded (`warmup.manifest`) fetched from its origin by the provider itself and stored by
-    digest in its own store that outlives a box -- a box's in its worker's CAS on its disk (`BOX_ROOT`, over ssh at
-    `address`); a provider that warms its own (`warm`: Modal's Volume, by a sandbox of its own) before its box. Its
-    window (`began`, `ended`) and what it did, for the start's state and the cold start (`cold_start` takes it out);
-    None where nothing is recorded. A failed warm-up fails no start."""
+    archive the workspaces recorded (`warmup.manifest`) fetched from its origin by the box itself, over ssh at
+    `address`, and stored by digest in its own store that outlives it -- the worker's CAS on its disk (`BOX_ROOT`), or
+    the provider's own (`warm_store`: Modal's Volume). Its window (`began`, `ended`) and what it did, for the start's
+    state and the cold start (`cold_start` takes it out); None where nothing is recorded. A failed warm-up fails no
+    start."""
     held = warmup.manifest()
     if not held["archives"]:
         return None
     began = time.time()
-    if hasattr(provider, "warm"):
-        found = provider.warm(held, book, command)
-    else:
-        try:
-            done = ssh(settings, address, "bash -s", WARM_SECS,
-                       stdin=warmup.program(held, f"{BOX_ROOT}/cas", BOX_CAS_GB * GIB, WARM_AT))
-            found = warmup.report(done.stdout) or {"error": f"exit {done.returncode}: {done.stderr.strip()[-300:]}"}
-        except subprocess.TimeoutExpired:
-            found = {"error": f"not done in {WARM_SECS} s: the worker starts on what it stored"}
+    cas, cap = getattr(provider, "warm_store", (f"{BOX_ROOT}/cas", BOX_CAS_GB * GIB))
+    try:
+        done = ssh(settings, address, "bash -s", WARM_SECS, stdin=warmup.program(held, cas, cap, WARM_AT))
+        found = warmup.report(done.stdout) or {"error": f"exit {done.returncode}: {done.stderr.strip()[-300:]}"}
+    except subprocess.TimeoutExpired:
+        found = {"error": f"not done in {WARM_SECS} s: the worker starts on what it stored"}
     ended = time.time()
     out = {"began": round(began, 1), "ended": round(ended, 1), "secs": round(ended - began, 1),
            **{k: found[k] for k in ("archives", "skipped", "fetched", "failed", "bound", "fetched_bytes",
-                                     "blobs_written", "bytes_written", "bytes_after", "error", "by", "baked", "snapshot_secs",
-                                     "image") if k in found}}
+                                     "blobs_written", "bytes_written", "bytes_after", "error") if k in found}}
     said = (f"error: {found['error']}" if "error" in found else
             f"{found.get('fetched', 0)} of {found.get('archives', 0)} archives fetched "
             f"({found.get('fetched_bytes', 0) / 1e6:.0f} MB from their origins), {found.get('skipped', 0)} held, "
-            f"{found.get('failed', 0)} failed; {found.get('bytes_written', 0) / 1e6:.0f} MB stored"
-            + (f"; image {found['image']} holds {found['baked']['baked']} blobs baked with their executable variants "
-               f"({found['baked']['secs']} s, snapshot {found.get('snapshot_secs')} s)"
-               if isinstance(found.get("baked"), dict) and found.get("image") else ""))
+            f"{found.get('failed', 0)} failed; {found.get('bytes_written', 0) / 1e6:.0f} MB stored")
     print(f"gpu: the {kind} provider's warm-up, {out['secs']:.0f} s: {said}", file=sys.stderr)
     return out
 
@@ -1403,8 +1395,6 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
         else:
             book.refuse(provider.cost(worst, worst), **limits)
             cold_now = True
-            #: a provider that warms its own store (`warm`: Modal's Volume) warms it before its box mounts it
-            warmed = warm(kind, provider, settings, book, command=command) if hasattr(provider, "warm") else None
             #: a provider whose box holds the providers' key itself (`key_env`) is handed the key file's path
             provider.direct = entry.get("buildbuddy")
             try:
@@ -1422,7 +1412,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                      "minutes": minutes, "cold": None, "command": command,
                      "recipe": saved_recipe(kind),
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
-                               "env": environment_digest(), "pin": worker_pin(), **({"warm": warmed} if warmed else {})}}
+                               "env": environment_digest(), "pin": worker_pin()}}
         write_state(state, name)
         boxlog.event("start", kind, box.id, box.name, command=command, pid=pid, minutes=minutes,
                      resumed=resumed)
@@ -1496,7 +1486,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                 book.hold(provider.cold_start_secs, settings, provider.avoids, bound, state.get("cold_starts", [])),
                 None if idle_hold is None else (idle_hold, time.time()), bound))
         owed = bool(state.get("start") and state["start"].pop("warm_owed", False))
-        if (cold_now or owed) and not hasattr(provider, "warm"):
+        if cold_now or owed:
             #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start); a
             #: start that stopped at an unprepared image owes it to this one (live, 2026-11-29: a fresh box from an
             #: image of an earlier recipe was prepared by hand and its worker started on a store nothing warmed)

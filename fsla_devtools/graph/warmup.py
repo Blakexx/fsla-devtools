@@ -48,8 +48,6 @@ PIP_FACTS = "@@rules_python+//python/extensions:pip.bzl%pip"
 PLATFORM = "x86_64"
 #: the record's form; a record of another is rewritten
 FORM = 1
-#: the bake's form (`bake_key`); a change of it makes every baked image stale
-BAKE_FORM = 1
 
 _NAME = re.compile(r"[-_.]+")
 _REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^ \\;]+)")
@@ -335,46 +333,6 @@ def program(held: dict, cas: str, max_bytes: int, at: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def bake_program(held: dict, volume_cas: str, local_cas: str, at: str) -> str:
-    """The bake (`bake_store.py`) as one bash script for the Modal warm-up's sandbox: the archives of `held` whose blobs
-    the Volume's store at `volume_cas` holds copied, each with its executable variant, into the sandbox's own store at
-    `local_cas`; its files under `at` removed after, so the snapshot holds the store and nothing of the program. Its
-    last line is the bake's JSON (`baked`)."""
-    manifest = json.dumps({"archives": [{"sha256": a["sha256"]} for a in held["archives"]]})
-    text = (_HERE / "bake_store.py").read_text()
-    for name, body in {"bake_store.py": text, "bake.json": manifest}.items():
-        if _EOF in body:
-            raise ValueError(f"{name} holds the heredoc's delimiter {_EOF}")
-    return "\n".join([
-        "set -eu", f"mkdir -p {at}",
-        f"cat > {at}/bake_store.py <<'{_EOF}'\n{text.rstrip()}\n{_EOF}",
-        f"cat > {at}/bake.json <<'{_EOF}'\n{manifest}\n{_EOF}",
-        f"python3 -I {at}/bake_store.py {volume_cas} {local_cas} < {at}/bake.json", f"rm -rf {at}", "sync", ""])
-
-
-def baked(text: str) -> dict | None:
-    """The bake's JSON (`bake_store.py`'s, the output's last line that is one), or None."""
-    for line in reversed(text.strip().splitlines()):
-        try:
-            found = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(found, dict) and isinstance(found.get("bake"), dict):
-            return found["bake"]
-    return None
-
-
-def bake_key(held: dict, spec: dict) -> str:
-    """WHAT A BAKED IMAGE FOLLOWS FROM (content-addressed, so a stale image is never used, only left to expire): the
-    archives' digests the bake copies, the thin image's spec it is a snapshot of (`box_modal.image_spec`) and the
-    bake's own form. A change of any is another key, which no image answers until a warm-up bakes it."""
-    digest = hashlib.sha256(f"bake form {BAKE_FORM}\0".encode())
-    digest.update(json.dumps(spec, sort_keys=True).encode() + b"\0")
-    for sha in sorted(a["sha256"] for a in held["archives"]):
-        digest.update(sha.encode() + b"\0")
-    return digest.hexdigest()
-
-
 def report(text: str) -> dict | None:
     """The warm-up's JSON line (its output's last), or None."""
     for line in reversed(text.strip().splitlines()):
@@ -397,5 +355,5 @@ def outside(began: float, ended: float, warm: dict | None) -> float:
     return max(0.0, span - overlap)
 
 
-__all__ = ["BAKE_FORM", "FOLDER", "WARM_DAYS", "archives", "bake_key", "bake_program", "baked", "locked", "manifest",
+__all__ = ["FOLDER", "WARM_DAYS", "archives", "locked", "manifest",
            "outside", "pin_archives", "program", "record", "report", "wheel_rank", "wheels"]
