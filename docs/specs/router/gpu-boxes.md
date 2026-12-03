@@ -256,6 +256,20 @@ second: `gpu.hold_bound`). The minder stops a box that does not end itself -- it
 flight and none began for the hold -- a step the router placed on the box and that has not begun there yet (its inputs'
 survey, its scheduler's queue) is in flight, for `boxlog.PLACED_SECS` after its place (T404: a box stopped 25 s after a
 step was placed on it sent the step to a second, new box and a cold staging); a Modal sandbox is given its hold at its start and ends itself at it.
+**What the placer prices a start at** (T427; T414 found it placing a new VM at 261 s on a mixed median, then the start took 535 s,
+245 s of it re-preparing the image a pin had changed). Each start is priced from the samples of its own kind alone
+(`placement.start_medians`): a resume of a stopped box (`resume_stopped`), a create from the image (`from_image`), and a
+create or resume that REBUILDS the image (a sample the start labelled `rebuilt`: `gpu.refreshed` re-prepared and saved
+it), each the median of its last five and the provider's declared start until three exist. Every sample carries the
+NativeLink release the worker ran (`pin`, `gpu.worker_pin`: the first 12 of the pinned asset's digest), and a sample
+under another release, or from before the label, is DROPPED, not decayed: the staging it timed (220 s of copies under
+fsla.10, hardlinks under fsla.11) is not the staging after, so no fraction of it is right, and the kind waits for three of
+its own. The rebuild is priced where the placer's choice would trigger it (`gpu.rebuild_owed`): the recipe now
+(`recipe_digest_of` the platforms' grants) is not the one recorded for what the start boots -- a stopped box's own
+(`state["recipe"]`, set where a start or `prepare` prepared it), else the newest saved image's (`gpu.note_image`, written
+where an image is saved) -- and a start with no rebuild sample of its own is priced at the plain start's plus
+`placement.IMAGE_REBUILD_SECS` (245 s, T414). Unknown is not priced. The idle hold above is unchanged.
+
 <a id="a-commands-idle-hold"></a>A COMMAND MAY NAME ITS OWN HOLD: the front door's `--gpu_idle_hold=<minutes>` (0: none) reaches
 the router as a header of each of the command's actions, and a box those steps ran on is held that long after its last
 one in place of the default, then ended by the router; no recipe starts or destroys a box by hand.
