@@ -4,6 +4,6 @@
 {"pinned_at": "aa2460f9e400", "reviewed": true, "sha256": "e9d5451ab8ae4b17", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "1a32f93e9363", "reviewed": true, "sha256": "7ac25f88029a1cd3", "target": "docs/specs/router/router.md#the-desk-worker"}
 {"pinned_at": "1a32f93e9363", "reviewed": true, "sha256": "b353d3d3d722916e", "target": "docs/specs/router/router.md#the-restart"}
-{"pinned_at": "1a32f93e9363", "reviewed": true, "sha256": "8db709040c0ae56f", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "8c1678cde407", "reviewed": true, "sha256": "b469a82388ef6fa5", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/placement.py"}
 {"pinned_at": "1c13e526dffd", "reviewed": true, "sha256": "", "target": "tests/test_placement.py"}
