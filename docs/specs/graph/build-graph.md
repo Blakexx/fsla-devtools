@@ -52,7 +52,7 @@ byte, and `stub_test(name, stub = "bazel/bazel")` in its gate fails a copy that 
 (`fsla_devtools.tripwire`) from the pinned commit, in the repository the command is run in.
 It holds the machine's disk ([below](../machine/disk.md#the-machines-disk)): a
 build, test or run is refused under the free-space floor, `bazel --worktree ...` is the worktree tool, and every command
-first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH]` builds a bundle,
+first trims the repository cache's unused downloads when a trim is due. `bazel --bundle NAME [PATH|SHA]` builds a bundle,
 and every command that reads repositories builds the bundles it needs first ([above](../measurement/bundles.md#bundles)). On a machine with a
 device it starts the host agent where none answers and holds a connection to it for the command
 ([the host agent](../machine/host-agent.md#the-host-agent)); `bazel --agent status|start|stop|rule` is the agent's tool. `python3 bazel/bazel

@@ -416,13 +416,19 @@ def build(workspace: Path, name: str, cache: Path, max_gb: int, *, packages: lis
 # ---- the read -------------------------------------------------------------------------------------------------------
 
 def read(name: str, pointer: Path, cache: Path, out: Path, *, commit: str | None = None,
-         checkout: Path | None = None) -> dict:
-    """The bundle the pointer names, verified and copied into `out`; refused, naming its build, when it misses."""
-    worktree = commit is None
+         checkout: Path | None = None, pointed: bool = False) -> dict:
+    """The bundle the pointer names, verified and copied into `out`; refused, naming its build, when it misses.
+    `pointed`: the bundle is the default ref's, which the front door resolved when it wrote the pointer, so the pointer's
+    commit is the commit (never a checkout's)."""
+    worktree = commit is None and not pointed
     build_it = f"build it: {command(name, worktree)}"
     if not pointer.is_file():
         raise Refused(f"bundle {name}: none is built for this checkout ({pointer} is missing); {build_it}")
     p = json.loads(pointer.read_text())
+    if pointed:
+        if p.get("checkout"):
+            raise Refused(f"bundle {name}: the one built is of the checkout {p['checkout']}, the run names none; {build_it}")
+        commit = p["commit"]
     if commit and p["commit"] != commit:
         raise Refused(f"bundle {name}: the one built is of {p['commit']}, the module names {commit}; {build_it}")
     if worktree:
@@ -445,7 +451,7 @@ def read(name: str, pointer: Path, cache: Path, out: Path, *, commit: str | None
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
         shutil.copymode(src, dest)
-    return {"packages": held["packages"], "checkout": None if commit else p["checkout"],
+    return {"packages": held["packages"], "checkout": None if commit else p["checkout"], "commit": p["commit"],
             "watch": None if commit else watched(Path(p["checkout"]))}
 
 
@@ -488,6 +494,8 @@ def tags(module: str) -> list[dict]:
         call = module[m.end() - 1:_call_end(module, m.end() - 1)]
         tag = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', call))
         listed = re.search(r"packages\s*=\s*\[([^\]]*)\]", call)
+        if tag.get("worktree_env") and tag.get("remote"):
+            tag.setdefault("ref", "master")
         tag["packages"] = re.findall(r'"([^"]*)"', listed.group(1)) if listed else ["//measure:all"]
         found.append(tag)
     return found
@@ -500,35 +508,73 @@ def _repo_env(args: list[str], name: str) -> str | None:
     return None
 
 
+def resolve(value: str | None, remote: str, ref: str) -> tuple[str, str]:
+    """What a tag that names a checkout or a commit by its variable (`worktree_env` with a `remote`) is run on: `("commit",
+    SHA)` for a full commit sha, `("checkout", PATH)` for a path, and, the variable unset, the head of the remote's `ref`
+    as it is now (`git ls-remote`), the default a baseline has when a run names none."""
+    if value:
+        return ("commit", value) if re.fullmatch(r"[0-9a-f]{40}", value) else ("checkout", value)
+    shown = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{ref}"], capture_output=True, text=True,
+                           env=outer_free(os.environ))
+    line = shown.stdout.split()
+    if shown.returncode or not line or not re.fullmatch(r"[0-9a-f]{40}", line[0]):
+        raise Refused(f"cannot resolve {ref} of {remote} ({shown.stderr.strip() or 'no such branch'}): name the baseline, "
+                      f"its variable a full commit sha or a checkout")
+    return "commit", line[0]
+
+
+def _commit_built(workspace: Path, cache: Path, name: str, commit: str) -> bool:
+    pointer = workspace / POINTERS / f"{name}.json"
+    p = json.loads(pointer.read_text()) if pointer.is_file() else {}
+    return (p.get("commit") == commit and not p.get("checkout")
+            and (cache / p.get("digest", "-") / "manifest.json").is_file())
+
+
 def first(workspace: Path, args: list[str], cache: Path, max_gb: int) -> None:
     """THE PRE-STEP of a Bazel command in a workspace with bundles: a local checkout's bundle the command names
     (`--repo_env=<worktree_env>=PATH`) is built first, incrementally, and a commit's bundle the workspace has none of
     (no pointer, another commit, or swept from the cache) is built on that first miss."""
     module = workspace / "MODULE.bazel"
     for tag in tags(module.read_text()) if module.is_file() else []:
-        if tag.get("worktree_env"):
+        if tag.get("worktree_env") and tag.get("remote"):
+            kind, what = resolve(_repo_env(args, tag["worktree_env"]), tag["remote"], tag["ref"])
+            if kind == "commit":
+                if not _commit_built(workspace, cache, tag["name"], what):
+                    print(f"front door: building bundle {tag['name']} of {what}", file=sys.stderr)
+                    build(workspace, tag["name"], cache, max_gb, packages=tag["packages"], commit=what,
+                          remote=tag["remote"])
+            else:
+                print(f"front door: building bundle {tag['name']} of {what}", file=sys.stderr)
+                build(workspace, tag["name"], cache, max_gb, packages=tag["packages"], checkout=Path(what))
+        elif tag.get("worktree_env"):
             path = _repo_env(args, tag["worktree_env"])
             if path:
                 print(f"front door: building bundle {tag['name']} of {path}", file=sys.stderr)
                 build(workspace, tag["name"], cache, max_gb, packages=tag["packages"], checkout=Path(path))
         elif tag.get("commit"):
-            pointer = workspace / POINTERS / f"{tag['name']}.json"
-            p = json.loads(pointer.read_text()) if pointer.is_file() else {}
-            if p.get("commit") != tag["commit"] or not (cache / p.get("digest", "-") / "manifest.json").is_file():
+            if not _commit_built(workspace, cache, tag["name"], tag["commit"]):
                 print(f"front door: building bundle {tag['name']} of {tag['commit']}", file=sys.stderr)
                 build(workspace, tag["name"], cache, max_gb, packages=tag["packages"], commit=tag["commit"],
                       remote=tag["remote"])
 
 
 def main(argv: list[str], workspace: Path, cache: Path, max_gb: int) -> int:
-    """`bazel --bundle NAME [PATH]`: build the workspace's bundle NAME, a local checkout's at PATH."""
+    """`bazel --bundle NAME [PATH|SHA]`: build the workspace's bundle NAME, a local checkout's at PATH (a baseline's: or
+    the commit SHA, or, naming neither, the head of its remote's ref)."""
     if not argv or len(argv) > 2:
-        raise SystemExit("usage: bazel --bundle NAME [PATH]")
+        raise SystemExit("usage: bazel --bundle NAME [PATH|SHA]")
     named = [t for t in tags((workspace / "MODULE.bazel").read_text()) if t.get("name") == argv[0]]
     if not named:
         raise SystemExit(f"MODULE.bazel declares no bundle {argv[0]}")
     tag = named[0]
-    if tag.get("worktree_env"):
+    if tag.get("worktree_env") and tag.get("remote"):
+        kind, what = resolve(argv[1] if len(argv) == 2 else None, tag["remote"], tag["ref"])
+        if kind == "commit":
+            digest = build(workspace, argv[0], cache, max_gb, packages=tag["packages"], commit=what,
+                           remote=tag["remote"])
+        else:
+            digest = build(workspace, argv[0], cache, max_gb, packages=tag["packages"], checkout=Path(what))
+    elif tag.get("worktree_env"):
         if len(argv) != 2:
             raise SystemExit(f"bundle {argv[0]} is a local checkout's: bazel --bundle {argv[0]} PATH")
         digest = build(workspace, argv[0], cache, max_gb, packages=tag["packages"], checkout=Path(argv[1]))
@@ -549,9 +595,10 @@ def _read_main(argv: list[str]) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--commit")
     ap.add_argument("--checkout", type=Path)
+    ap.add_argument("--pointed", action="store_true")
     a = ap.parse_args(argv)
     started = time.monotonic()
-    result = read(a.name, a.pointer, a.cache, a.out, commit=a.commit, checkout=a.checkout)
+    result = read(a.name, a.pointer, a.cache, a.out, commit=a.commit, checkout=a.checkout, pointed=a.pointed)
     print(json.dumps(result | {"seconds": round(time.monotonic() - started, 3)}))
     return 0
 
