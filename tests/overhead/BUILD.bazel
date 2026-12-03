@@ -1,0 +1,36 @@
+"""THE OVERHEAD PROBE (T404; probe.bzl): a GPU step with no kernel work over synthetic bundles of a session's size, so a
+GPU step's own overhead -- placement, the box's start, staging, the interpreter, torch, CUDA, the bundle, the record,
+the upload -- is measured alone, before and after each change to it (`phases.py` splits a run)."""
+
+load("@devtools_env//:flags.bzl", "VENV")
+load("//bazel:workspace.bzl", "tree_part")
+load(":probe.bzl", "overhead_bundle", "overhead_probe")
+
+#: two bundles of an fsla bundle's file count and size (652 files, 11.7 MB at fsla 5e311cb9): a session's candidate and
+#: reference
+overhead_bundle(
+    name = "bundles",
+    make = "make_bundle.py",
+    venv = VENV,
+)
+
+#: on the box a perf row runs on (the clock lock: Nebius's alone, never a Modal sandbox)
+overhead_probe(
+    name = "probe",
+    bundle = ":bundles",
+    needs = ["sm_90a", "gpu_exclusive", "gpu_clock_lock"],
+    probe = "probe.py",
+    venv = VENV,
+)
+
+
+#: the same probe on any GPU (the desk's card): the overhead with no tunnel and no box between
+overhead_probe(
+    name = "probe_any",
+    bundle = ":bundles",
+    needs = ["gpu_device"],
+    probe = "probe.py",
+    venv = VENV,
+)
+
+tree_part()
