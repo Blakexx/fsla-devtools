@@ -408,7 +408,10 @@ class Configs(_Box):
         self.assertIn("worker_api", served[f"127.0.0.1:{port}"])
         stores = {s["name"]: s for s in out["stores"]}
         #: one endpoint a tunnel, the worker API's port first
-        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"][0], {"address": f"grpc://127.0.0.1:{port}"})
+        #: the worker's own ping (T393) on every endpoint
+        self.assertEqual(stores["ROUTER_CAS"]["grpc"]["endpoints"][0], {
+            "address": f"grpc://127.0.0.1:{port}", "http2_keepalive_interval_s": gpu.WORKER_PING_SECS,
+            "http2_keepalive_timeout_s": gpu.WORKER_PING_TIMEOUT_SECS})
         self.assertEqual(len(stores["ROUTER_CAS"]["grpc"]["endpoints"]), gpu.TUNNELS)
         #: its reach: its disk (the working store, filled and written), then this machine's tier through the router,
         #: written, never filled

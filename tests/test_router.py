@@ -890,8 +890,9 @@ class Executors(Machine):
                           {"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], None, entry["own_port"])))
 
     def test_a_box_s_uploads_reach_the_router_through_windows_and_pings_sized_to_the_tunnel(self):
-        """T379: the server a box's worker uploads to has HTTP/2 windows past the tunnel's bandwidth-delay product, pings
-        that outwait a stalled flow, and its tunnels' ssh survives a stall of two minutes; the largest upload is stated."""
+        """T379, T393: the server a box's worker uploads to has HTTP/2 windows past the tunnel's bandwidth-delay product
+        and pings that outwait a stalled flow, its tunnels' ssh survives a stall of two minutes, and the largest upload is
+        stated at the measured rate."""
         self.host(gpu_platforms=[H100, POOL])
         settings = router.expanded(self.boxed())
         servers = {x["name"]: x for x in router.nativelink_config(settings)["servers"]}
@@ -899,17 +900,41 @@ class Executors(Machine):
         self.assertEqual(served["listener"]["http"]["advanced_http"],
                          router.upload_listener("x")["http"]["advanced_http"])
         entry = router.providers(settings)[0]
-        listener = router.upload_listener("127.0.0.1:1")["http"]
-        adv = listener["advanced_http"]
-        #: a stream's window holds the product of the counted rate and a 0.5 s round trip, twice over
-        self.assertGreaterEqual(adv["experimental_http2_initial_stream_window_size"], 2 * router.UPLOAD_MB_S * 1e6 * 0.5)
-        self.assertGreaterEqual(adv["experimental_http2_initial_connection_window_size"],
-                                adv["experimental_http2_initial_stream_window_size"])
+        adv = router.upload_listener("127.0.0.1:1")["http"]["advanced_http"]
+        #: a stream's window holds a 10 MB/s flow's product at a 0.2 s round trip (T393 measured 0.3 MB/s at 0.175 s)
+        self.assertGreaterEqual(adv["experimental_http2_initial_stream_window_size"], 10e6 * 0.2)
         self.assertGreaterEqual(adv["experimental_http2_keep_alive_timeout"], 2 * adv["http2_keep_alive_interval"])
         argv = gpu.tunnel_argv({"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"])
         self.assertIn("ServerAliveCountMax=8", argv)
-        self.assertGreaterEqual(15 * 8, 120)
-        self.assertEqual(router.largest_upload_mb(600), 4800)
+        self.assertEqual(router.largest_upload_mb(600), 180)
+
+    def test_a_worker_s_ping_never_waits_out_its_timeout_behind_its_own_queued_upload(self):
+        """T393: the worker's client pinged every 30 s and dropped a connection whose answer took 20 s; behind T379's
+        windows (8 MiB a stream, 32 MiB a connection) ~7 MB of its own upload sat in the relays and ssh buffers ahead of
+        the ping, draining at the tunnel's 0.3 MB/s, so the answer came after ~20 s and a healthy 50 MB upload died at
+        19 MB (KeepAliveTimedOut, the router answering in 0.25 s). The queue a ping waits behind is the connection's
+        window: drained at the measured rate it is a quarter of the worker's timeout at most, and the old settings are
+        the failure this reproduces."""
+        def wait(connection_window_bytes):
+            return connection_window_bytes / (router.UPLOAD_MB_S * 1e6)
+        #: T379's: a ping behind a full connection window waited minutes, a full stream window past the 20 s default
+        self.assertGreater(wait(32 * 1024 * 1024), 20)
+        self.assertGreater(wait(8 * 1024 * 1024), 20)
+        adv = router.upload_listener("127.0.0.1:1")["http"]["advanced_http"]
+        window = adv["experimental_http2_initial_connection_window_size"]
+        #: the connection's window bounds every stream's queue together (several outputs share a connection)
+        self.assertLessEqual(window, adv["experimental_http2_initial_stream_window_size"])
+        self.assertAlmostEqual(router.ping_wait_secs(), wait(window))
+        self.assertLessEqual(4 * router.ping_wait_secs(), gpu.WORKER_PING_TIMEOUT_SECS)
+        self.assertLessEqual(router.ping_wait_secs(), 20 / 2)
+        #: and the worker's config carries that timeout on every endpoint it uploads through
+        self.host(gpu_platforms=[H100, POOL])
+        config = gpu.worker_config(router.providers(router.expanded(self.boxed()))[0])
+        cas = next(x for x in config["stores"] if x["name"] == "ROUTER_CAS")["grpc"]
+        self.assertEqual(len(cas["endpoints"]), gpu.TUNNELS)
+        for endpoint in cas["endpoints"]:
+            self.assertEqual(endpoint["http2_keepalive_timeout_s"], gpu.WORKER_PING_TIMEOUT_SECS)
+            self.assertEqual(endpoint["http2_keepalive_interval_s"], gpu.WORKER_PING_SECS)
 
     def test_the_desk_s_worker_files_name_its_sandbox_its_relays_and_its_cards(self):
         self.desked([CARD])

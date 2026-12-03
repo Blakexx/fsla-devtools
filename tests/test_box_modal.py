@@ -463,7 +463,10 @@ class Worker(_Modal):
         #: no filesystem store sits bare in the chain: only BOX_DISK and VOLUME hold one, each by name
         self.assertNotIn('"filesystem"', json.dumps(stores["BOX_CAS"]))
         grpc = stores["ROUTER_CAS"]["grpc"]
-        self.assertEqual(grpc["endpoints"][0], {"address": "grpc://127.0.0.1:50361"})
+        #: the worker's own ping (T393) on every endpoint
+        self.assertEqual(grpc["endpoints"][0], {
+            "address": "grpc://127.0.0.1:50361", "http2_keepalive_interval_s": gpu.WORKER_PING_SECS,
+            "http2_keepalive_timeout_s": gpu.WORKER_PING_TIMEOUT_SECS})
         #: a blob it lacks costs a round trip to the desk: many in flight, over several connections, each tunnel its own
         #: TCP flow
         self.assertEqual(len(grpc["endpoints"]), gpu.TUNNELS)

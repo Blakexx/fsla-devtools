@@ -321,10 +321,15 @@ for real faults. No preemption rate is priced into the router's cost.
 Blake (2026-12-01): "Why do we have to manually kill the box, why can't we like tell the router the box timeout or
 something and override the default per command".
 
-THE UPLOAD PATH (T379, 2026-12-02: every output a GPU action uploaded failed, `KeepAliveTimedOut` in the worker's `GrpcStore::write`,
-the router's bytestream write ending "broken pipe" at 1-30 MB): a worker's output crosses its relay and an ssh tunnel into
-the router's worker-API server, whose HTTP/2 receive windows were hyper's 64 KiB, so a stream moved ~0.3 MB/s at the tunnel's
-round trip and sat minutes on a flow a stall of the home link outlasted. That server now has 8 MiB stream and 32 MiB connection
-windows and pings of 15 s with a 120 s timeout (`router.upload_listener`), the tunnels' ssh a two-minute `ServerAlive` budget
-(`gpu.TUNNEL_OPTIONS`), and a blob is counted to move at `router.UPLOAD_MB_S` = 8 MB/s: the largest output an action uploads in
-its time is `router.largest_upload_mb` (600 s: 4,800 MB). The worker's own client keepalive is the fork's, not configurable.
+THE UPLOAD PATH (T379, T393, 2026-12-02: outputs a GPU action uploaded failed, `KeepAliveTimedOut` in the worker's
+`GrpcStore::write`, the router's bytestream write ending "broken pipe"): a worker's output crosses its relays and one ssh
+tunnel's TCP flow into the router's worker-API server. T393's box run measured that flow at 0.30-0.36 MB/s at a 175 ms
+round trip, the WAN flow's own limit (~60 KB in flight) whatever the HTTP/2 window; T379's 8 MiB stream and 32 MiB
+connection windows only let the worker queue ~7 MB in the relays and ssh buffers ahead of its own ping, which then waited
+~20 s, the worker's client timeout, and a healthy upload died while the router answered in under 0.25 s. So the server's
+windows are 2 MiB a stream and 2 MiB a connection, the queue a ping waits behind (`router.ping_wait_secs`, 7 s at the
+measured rate), with pings of 15 s and a 120 s timeout (`router.upload_listener`); the worker's own client pings every
+30 s with a 60 s timeout on each endpoint (`gpu.WORKER_PING_SECS`, `gpu.WORKER_PING_TIMEOUT_SECS`); the tunnels' ssh has
+a two-minute `ServerAlive` budget (`gpu.TUNNEL_OPTIONS`). A blob is one stream of one flow, counted at `router.UPLOAD_MB_S`
+= 0.3 MB/s: the largest output an action uploads in its time is `router.largest_upload_mb` (600 s, the worker's upload
+limit: 180 MB).
