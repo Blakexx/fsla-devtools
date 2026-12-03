@@ -205,6 +205,8 @@ class Option:
     warm: bool = False
     #: the start this step would wait for, seconds (0 warm), and its billed part (0 where another step began it)
     start_wait: float = 0.0
+    #: the start the wait is of (`_start_estimate`): its kind, with an image rebuild where one is priced
+    start_kind: str = ""
     start_billed: float = 0.0
     #: the wait for a slot that fits it, after the worker is ready
     queue_wait: float = 0.0
@@ -461,6 +463,31 @@ def cold_medians(samples: list[dict], avoids: dict, default: float) -> tuple[flo
     kept = kept[-boxes.COLD_STARTS:]
     if len(kept) < boxes.HOLD_SAMPLES:
         return float(default), float(default)
+    return (boxes.median([float(c["secs"]) for c in kept]),
+            boxes.median([float(c.get("billed_secs", c["secs"])) for c in kept]))
+
+
+#: WHAT AN IMAGE REBUILD ADDS TO A START (T414's measure, 2026-12-03: 535 s to a first step against 261 s, 245 s of it the
+#: start's re-preparing and saving the image after a pin moved the recipe): the cost priced where the placer's choice
+#: would trigger it and no sample of its own kind exists
+IMAGE_REBUILD_SECS = 245.0
+
+
+def start_medians(samples: list[dict], kind: str, rebuilt: bool, pin: str | None) -> tuple[float, float] | None:
+    """A start KIND's wait and billed part, medians of its last `boxes.COLD_STARTS` samples of that kind alone: `kind` (a
+    resume of a stopped box `resume_stopped`, a create from the image `from_image`) with or without the image rebuild
+    (`rebuilt`: the start re-prepared and saved its image), none of a new environment. A SAMPLE FROM BEFORE A WORKER
+    CHANGE IS DROPPED, never decayed: a sample stands for the start under the NativeLink release it ran (`pin`, its
+    asset digest), and one under another -- or labelled none, from before the label -- timed a different staging (T414:
+    220 s of copies under fsla.10, a hardlink of each executable input under fsla.11), so no weight of it is right;
+    the kind waits for `boxes.HOLD_SAMPLES` of its own under the pin, then None (the caller's default)."""
+    from fsla_devtools.graph import boxes
+
+    kept = [c for c in samples if not c.get("new_environment") and c.get("kind") == kind
+            and bool(c.get("rebuilt")) == rebuilt and (pin is None or c.get("pin") == pin)]
+    kept = kept[-boxes.COLD_STARTS:]
+    if len(kept) < boxes.HOLD_SAMPLES:
+        return None
     return (boxes.median([float(c["secs"]) for c in kept]),
             boxes.median([float(c.get("billed_secs", c["secs"])) for c in kept]))
 
@@ -953,6 +980,28 @@ class Placer:
             self.boxes[name] = held
         return held[1], held[2]
 
+    def _start_estimate(self, entry: dict, provider: object, book: object, state: dict | None) -> tuple[float, float, str]:
+        """THE START THE PLACER WOULD MAKE, its wait and billed part, from the samples of its own kind (`start_medians`)
+        under the worker's present pin: a resume where the box is stopped, else a create from the image; the image
+        REBUILD (`gpu.rebuild_owed`: the image or the box was prepared by another recipe than the one now) priced where
+        it would be triggered -- its own samples, else the plain start's and `IMAGE_REBUILD_SECS`."""
+        from fsla_devtools.graph import gpu
+
+        stopped = bool(state and state.get("state") == "stopped")
+        kind = "resume_stopped" if stopped else "from_image"
+        rebuild = gpu.rebuild_owed(entry, state)
+        pin = gpu.worker_pin()
+        samples = [*book.samples(), *((state or {}).get("cold_starts") or [])]
+        default = float(provider.cold_start_secs)
+        label = kind + (" with an image rebuild" if rebuild else "")
+        if rebuild:
+            own = start_medians(samples, kind, True, pin)
+            if own:
+                return own[0], own[1], label
+        plain = start_medians(samples, kind, False, pin) or (default, default)
+        extra = IMAGE_REBUILD_SECS if rebuild else 0.0
+        return plain[0] + extra, plain[1] + extra, label
+
     def _starting(self, name: str) -> bool:
         proc = self.starts.get(name)
         return proc is not None and proc.poll() is None
@@ -1245,8 +1294,7 @@ class Placer:
             out.why = "its box is not up: CPU work goes to a box already up, never one started for it"
             return out
         lifetime = settings["minutes"] * 60.0
-        wait, billed = cold_medians([*book.samples(), *((state or {}).get("cold_starts") or [])], provider.avoids,
-                                    provider.cold_start_secs)
+        wait, billed, out.start_kind = self._start_estimate(entry, provider, book, state)
         #: the steps placed on this box; its provider's book is held by every box's (`max_boxes`)
         held = list(self.reserved.by_scheduler.get(entry["scheduler"], {}).values())
         elsewhere = [r for r in self.reserved.by_kind.get(kind, {}).values() if r.scheduler != entry["scheduler"]]
@@ -1908,7 +1956,8 @@ def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
 __all__ = ["BUILDBUDDY", "COMMAND_HEADER", "CPU_CLASS", "GPU_CLASS", "DEFAULT_STEP_SECS", "DESK", "HEADERS", "History",
            "IDLE_HOLD_HEADER", "MAX_RETRIES", "Option", "PID_HEADER", "Placer", "Prices", "QUIET", "ROUTER_COMMAND",
            "SOCKET", "Step", "DRAIN_SECS", "PLACE_ANSWER_SECS", "ask",
-           "TIME_VALUE_HEADER", "cold_medians", "command_flags", "idle_hold_flags", "needs_of",
+           "TIME_VALUE_HEADER", "IMAGE_REBUILD_SECS", "cold_medians", "start_medians", "command_flags", "idle_hold_flags",
+           "needs_of",
            "overdue_ends", "pid_alive", "program_class", "queue_wait", "reconcile", "serve", "socket_path", "spawn",
            "step_timeout", "time_value", "urgency_flags"]
 

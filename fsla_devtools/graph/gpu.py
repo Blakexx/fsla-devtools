@@ -1361,7 +1361,7 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
             box = provider.resume(boxes.Box.from_json(state["box"]))
             state["state"], state["box"], state["cold"] = "running", box.to_json(), None
             state["start"] = {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
-                              "env": environment_digest()}
+                              "env": environment_digest(), "pin": worker_pin()}
             state["command"] = command
             _mark(state, "resumed, running")
         else:
@@ -1384,8 +1384,9 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
                     provider.destroy(orphan)
             state = {"kind": kind, "box": box.to_json(), "state": "running", "platforms": names, "tunnel": None,
                      "minutes": minutes, "cold": None, "command": command,
+                     "recipe": saved_recipe(kind),
                      "start": {"kind": box.start_kind, "asked": asked, "billing_begins": box.billing_began,
-                               "env": environment_digest(), **({"warm": warmed} if warmed else {})}}
+                               "env": environment_digest(), "pin": worker_pin(), **({"warm": warmed} if warmed else {})}}
         write_state(state, name)
         boxlog.event("start", kind, box.id, box.name, command=command, pid=pid, minutes=minutes,
                      resumed=resumed)
@@ -1618,6 +1619,48 @@ def _book_session(kind: str, settings: dict, provider: object, state: dict, box:
     return minutes, running, dollars, book
 
 
+def worker_pin() -> str | None:
+    """THE WORKER A START BRINGS UP, by the NativeLink release pinned (`pins/nativelink_pin.json`: the first 12 of its
+    asset digest): a start sample carries it (`pin`), and a sample under another stands for another staging
+    (fsla_devtools.graph.placement.start_medians)."""
+    try:
+        return str(pinned.read_pin("nativelink")["asset_sha256"])[:12]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def image_note(kind: str) -> Path:
+    """The recipe the provider's newest saved image holds, noted beside the box states (`note_image`)."""
+    return state_path(kind).with_name(f"image-{kind}.json")
+
+
+def note_image(kind: str, recipe: str) -> None:
+    """The recipe a saved image was prepared by, noted for the placer (it prices an image rebuild without listing the
+    provider's images)."""
+    image_note(kind).write_text(json.dumps({"recipe": recipe, "at": round(time.time())}))
+
+
+def saved_recipe(kind: str) -> str | None:
+    try:
+        return json.loads(image_note(kind).read_text()).get("recipe")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def rebuild_owed(entry: dict, state: dict | None) -> bool:
+    """WHETHER A START ON THIS ENTRY WOULD REBUILD THE IMAGE: the recipe now (`recipe_digest_of` its platforms' grants)
+    is not the one that prepared what the start boots -- a stopped box's own (`state["recipe"]`), else the provider's
+    newest saved image (`note_image`; a box of no record is judged by it). False where none is recorded: unknown is not
+    priced."""
+    kind = entry["kind"]
+    have = (state or {}).get("recipe") if (state or {}).get("state") == "stopped" else None
+    have = have or saved_recipe(kind)
+    if not have:
+        return False
+    names = [p["name"] for p in entry.get("platforms") or [] if isinstance(p, dict) and "name" in p]
+    return have != recipe_digest_of(grants_of(names))
+
+
 def image(family: str, kind: str | None = None) -> int:
     from fsla_devtools.locks import host
 
@@ -1632,7 +1675,9 @@ def image(family: str, kind: str | None = None) -> int:
                 "shutdown -c 2>/dev/null; sync", 180)
         close_tunnel(state)
         made = provider.save_image(box, family, recipe_digest_of(grants_of(names)))
+        note_image(kind, recipe_digest_of(grants_of(names)))
         state["state"], state["box"], state["image"] = "stopped", box.to_json(), made
+        state["recipe"] = recipe_digest_of(grants_of(names))
         boxlog.event("stop", kind, box.id, box.name, image=made)
         _mark(state, "image saved")
         write_state(state, name)
@@ -1664,6 +1709,12 @@ def refreshed(name: str, provider: object, settings: dict, names: list[str], sta
     pruned = provider.prune_images(settings["image"]) if hasattr(provider, "prune_images") else []
     resumed = provider.resume(box)
     state["box"], state["image"] = resumed.to_json(), made
+    #: THE START REBUILT THE IMAGE: its sample is of that kind (`placement.start_medians`), and the placer finds the image
+    #: and this box at the recipe now
+    state["recipe"] = recipe_digest_of(grants)
+    note_image(box.kind, recipe_digest_of(grants))
+    if state.get("start"):
+        state["start"]["rebuilt"] = True
     _mark(state, "image saved")
     write_state(state, name)
     print(f"gpu: image {made} saved to family {settings['image']} (recipe {recipe_digest_of(grants)[:12]}); "
@@ -1683,6 +1734,9 @@ def prepare(kind: str | None = None) -> int:
     done = subprocess.run(ssh_argv(settings, box.address, "bash -s"), input=prepare_script(grants), text=True,
                           timeout=1800)
     print(f"gpu: the recipe ran {time.time() - t0:.0f} s, exit {done.returncode}", file=sys.stderr)
+    if done.returncode == 0:
+        state["recipe"] = recipe_digest_of(grants)
+        write_state(state, name)
     return done.returncode
 
 
