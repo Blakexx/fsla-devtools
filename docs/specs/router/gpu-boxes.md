@@ -158,7 +158,11 @@ box's worker (fsla-scratch `workflows/c7074ef4/provider-warmup-progress.md`, 202
 sm_90a tiers read 6,563 MB from the router with an empty store and 115 MB after the warm-up (111 archives, 3,391 MB
 from their origins, 6,685 MB stored): the interpreter ~83 MB, fsla's own files ~28 MB.
 
-**The page-cache read** (T390; T384: the first python action after 19 of 22 Nebius resumes took 230-250 s against 20-90 s later, the worker staging the environment's ~14 GB from the network disk's cold blocks, inferred). A cold start also starts, detached on the box just before the warm-up (`gpu.warm_read`), a read of every file under the box's CAS and layer to /dev/null (`find | ionice -c3 xargs -P4 cat`, at most `WARM_READ_SECS` = 600 s), so the first action's staging reads memory. It is never waited for, never fails a start, and a reused worker starts none.
+**No page-cache read** (T404, in place of T390's): the cold first action's staging is the box's disk, not its page
+cache -- every input of a Bazel action is executable, so the worker writes each its own 0555 copy, and the copies and
+its directory cache are wiped at each worker start; on the 100 GiB network SSD (~60 MB/s read and write combined,
+measured on a resume, fsla-scratch `workflows/c7074ef4/T404-climb.md`) the 5.7 GB environment's read and write are
+~190 s, and a read of the whole CAS beside it (T390's, 16.7 GB) only shared that ceiling, for minutes after the resume.
 
 **Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/readers/router.json`; measured 2026-11-29 in
 fsla-scratch `workflows/c7074ef4/modal-provider-progress.md`). Its calls go through Modal's own client, run by that
