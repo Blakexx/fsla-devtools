@@ -123,6 +123,8 @@ def bundles() -> Path:
     return Path(config.machine("host.build_cache")) / "bundles"
 
 
+#: the words the Bazel client answers itself (`bazel --help`, `bazel --version`): no server, no scope, no options added
+CLIENT_ANSWERS = ("--help", "--version")
 #: the commands that read no repository, so no bundle is built before them
 NO_BUNDLES = (None, "shutdown", "clean", "version", "help", "info", "license")
 #: the commands that reach no remote, so the router is not started for them
@@ -504,6 +506,10 @@ def main(argv: list[str], workspace: Path) -> int:
                          "pinned bazelisk (`python3 bazel/bazel --bootstrap` links it)")
     downloads.trim_if_due()
     startup, command, rest = _split(argv)
+    if any(word in CLIENT_ANSWERS for word in startup):
+        #: the client answers these itself, starting no server: it reads the word as the command, so a startup option
+        #: after it (the build limit's, the rcs') is an unrecognized option and one before `--version` an unknown one
+        os.execv(real, [real, *argv])
     #: THE COMMAND'S TIME VALUE (`--gpu_urgency`, the front door's own): a header the router's placement reads, no part
     #: of any action's key (fsla_devtools.graph.placement.urgency_flags)
     rest, urgency = placement.urgency_flags(rest)
