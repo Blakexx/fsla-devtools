@@ -32,7 +32,7 @@ jobs:
       # the candidate: fsla at the commit this module pins, checked out outside the workspace (so `//...` loads none of it)
       # and named on the command line, which makes the front door build its bundle first (docs/specs/measurement/bundles.md#bundles)
       - if: inputs.fsla_candidate
-        uses: fsla-org/fsla-devtools/.github/actions/pinned-siblings@13130fcbef3f3774fcee18cccfd005cf5bbf40ed # by its commit
+        uses: fsla-org/fsla-devtools/.github/actions/pinned-siblings@87403f8b07289ba5ca82ed60064b7f66c0129bfd # by its commit
         with:
           self: ${{ github.event.repository.name }}
           dir: ${{ runner.temp }}/pinned
@@ -40,10 +40,10 @@ jobs:
       - if: inputs.fsla_candidate
         name: the pinned fsla, as the candidate
         run: echo "CANDIDATE=--repo_env=FSLA_CANDIDATE=$(ls -d "$RUNNER_TEMP"/pinned/fsla@*)" >> "$GITHUB_ENV"
-      - uses: fsla-org/fsla-devtools/.github/actions/graph@13130fcbef3f3774fcee18cccfd005cf5bbf40ed # by its commit
+      - uses: fsla-org/fsla-devtools/.github/actions/graph@87403f8b07289ba5ca82ed60064b7f66c0129bfd # by its commit
         with:
           remote_executor: ${{ secrets.REMOTE_EXECUTOR }}
           remote_key: ${{ secrets.REMOTE_KEY }}
       - run: bazel test --config=gate ${CANDIDATE:-} //...
-      - uses: fsla-org/fsla-devtools/.github/actions/transfer@13130fcbef3f3774fcee18cccfd005cf5bbf40ed # by its commit
+      - uses: fsla-org/fsla-devtools/.github/actions/transfer@87403f8b07289ba5ca82ed60064b7f66c0129bfd # by its commit
         if: always()
