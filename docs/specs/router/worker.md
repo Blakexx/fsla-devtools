@@ -53,6 +53,19 @@ under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0
 runs): a folder a killed or crashed action left is never collected otherwise, and piled up. Its store is bounded by
 `host.router.desk.work_gb` and evicts least recently used first ([where the caches live](../machine/disk.md#the-cache-tiers)).
 
+### <a id="the-directory-cache"></a>The directory cache
+
+**Every worker caches its input directories** (T157; `worker.directory_cache`, `directory_cache` in
+each worker's NativeLink config, desk and providers alike): an input made of directories -- the venv -- is laid out once
+per REAPI `Directory` digest under `<state>/directory_cache` (the work directory's sibling: one filesystem) and hardlinked
+into each action's directory, its CAS files not looked up, fetched and linked one by one each action;
+`experimental_subtree_caching` keys every subdirectory by its own digest, so a changed input leaves the venv's subtrees
+reused. Bounded by size, least recently used evicted first, at most `DIRECTORY_CACHE_ENTRIES` entries: half the worker's
+CAS bound, the desk's `work_gb // 2` (at least 1 GiB) and a box's `BOX_CAS_GB // 2` (20 GiB). A cached file is a hardlink
+of the CAS file, so the bound is the most it pins beyond the CAS's own (an entry in use is pinned past it until its action
+ends). The cache is rebuilt at a worker's start (NativeLink sweeps it), so a resumed box's first action does not gain from
+it. Not `experimental_readonly_input_mounts` (it needs NativeLink's own mount namespaces; each action's are linux-sandbox's).
+
 ## Why
 
 No why is stated beyond the what.

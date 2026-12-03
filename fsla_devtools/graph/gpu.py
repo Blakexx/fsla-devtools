@@ -205,6 +205,8 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
             "cas_fast_slow_store": "BOX_CAS",
             "upload_action_result": {"ac_store": "ROUTER_AC"},
             "work_directory": f"{BOX_ROOT}/work",
+            #: the venv laid out once per digest: half the CAS's bound again, on the same disk (worker.directory_cache)
+            "directory_cache": one.directory_cache(BOX_ROOT, BOX_CAS_GB // 2),
             "entrypoint": f"{one.LAYER}/bin/fsla-action",
             "max_action_timeout_s": lifetime,
             "additional_environment": {**boxes.STEP_ENV, **one.NEEDS_ENV},

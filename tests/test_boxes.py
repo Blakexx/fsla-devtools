@@ -401,6 +401,11 @@ class Configs(_Box):
     def test_the_box_s_worker_reads_the_router_through_the_tunnel_and_offers_each_platform(self):
         entry = gpu.provider_entry(router.settings())
         out = gpu.worker_config(entry)
+        #: T157: the box's directory cache, beside its work directory on the same disk, half the CAS's bound
+        local = out["workers"][0]["local"]
+        self.assertEqual(local["directory_cache"], {
+            "max_entries": 20000, "max_size_bytes": gpu.BOX_CAS_GB // 2 * 1024**3,
+            "cache_root": f"{gpu.BOX_ROOT}/directory_cache", "experimental_subtree_caching": True})
         port = entry["worker_port"]
         #: the router serves exactly that port: the worker API and its own CAS and AC
         served = {s["listener"]["http"]["socket_address"]: s["services"]
