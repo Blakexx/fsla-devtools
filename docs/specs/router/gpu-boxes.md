@@ -378,8 +378,9 @@ limit: 1500 MB).
 ### <a id="stopped-lifetime"></a>The scaler's down
 
 A box's lifetime is the router's alone (Blake, 2026-12-03, T415). Scale-up is T401's (`max_boxes`: another box where steps
-wait on a busy one longer than a box starts). Scale-down has no timer: when a box's idle hold ends (the minder's check) it is DESTROYED if it is an extra box -- another box of its provider's entry, earlier in the
-entry's order, holds a state (`gpu.is_extra`) -- and STOPPED if it is the provider's first or only one. The provider's last
+wait on a busy one longer than a box starts). Scale-down has no timer: when a box's idle hold ends (the minder's check) it is DESTROYED if it is an extra box -- another box of its provider's entry holding a state was USED MORE RECENTLY (`gpu.is_extra`, T427,
+Blake 2026-12-03: `gpu.last_used`, the box's last action's begin as the minder records it, a running box in use now, a tie to
+the newer-created box, so the box holding the freshest copies of the staged inputs is the one kept) -- and STOPPED if it is the provider's most recently used. The provider's last
 box is therefore never destroyed for being idle: it stops (a running box lives to its lifetime, `minutes`, 12 hours, and is retired as ever), and the next demand resumes it or creates from the image. A box already stopped and extra (a spare left by a
 burst) is destroyed by the same rule at the router's next poll (`boxpoll.expired`, every 60 s). The provider's last box,
 once STOPPED longer than `stopped_keep_secs` (21600 s, 6 hours), is ended too, by the same destroy; a running box is never

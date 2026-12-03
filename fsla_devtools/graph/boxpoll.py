@@ -88,7 +88,8 @@ def expired(records: list[dict], listed: dict[str, list[dict] | None], now: floa
             keep: Callable[[str], float | None], seen: dict[tuple[str, str], float]) -> list[tuple[str, str, str]]:
     """THE SCALER'S DOWN (T415, Blake 2026-12-03): the stopped boxes to destroy, each `(kind, box, name)`: listed STOPPED by
     its provider, named by this machine's state (`holder(kind, box)`: its name; a box that is no state's is never touched)
-    and either EXTRA (`extra(kind, name)`: the provider has another box before it, `gpu.is_extra`: destroyed at once, as
+    and either EXTRA (`extra(kind, name)`: another box of the provider was used more recently,
+    `gpu.is_extra`: destroyed at once, as
     the minder destroys an extra box whose idle hold ended) or the provider's last, stopped longer than `keep(kind)`
     seconds (`stopped_keep_secs`; None: never). A box is stopped since its `stop` event in the log; one the log does not
     know stopped (its idle guard powered it off, an image saved from it) since the poll first saw it so (`seen`, kept

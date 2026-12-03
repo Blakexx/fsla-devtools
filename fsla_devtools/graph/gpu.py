@@ -1187,22 +1187,43 @@ def mind(kind: str | None = None) -> int:
                     return 0
                 #: the hold's time is running time, booked with the session; its share is named in the session
                 state["idle_secs"] = round(state.get("idle_secs", 0.0) + idle, 1)
+                #: the box's last use (the scaler keeps the most recently used box: `is_extra`)
+                state["last_used"] = round(time.time() - idle, 1)
                 write_state(state, name)
             #: THE SCALER'S DOWN (T415): an extra box is destroyed at its idle hold's end, the provider's last is stopped
             return stop(name) if provider.stops and not is_extra(name) else destroy(name)
 
 
+def last_used(state: dict | None) -> float:
+    """WHEN A BOX WAS LAST USED, for the scaler's down: its recorded `last_used` (the minder writes it where it stops or
+    destroys the box: the box's last action's begin), else its last cold start's first step, its worker's registration, its
+    creation. A box RUNNING is in use: now."""
+    if not state:
+        return 0.0
+    if state.get("state") == "running":
+        return time.time()
+    first = [c.get("first_step") or 0.0 for c in state.get("cold_starts") or []]
+    return float(state.get("last_used") or max(first, default=0.0) or state.get("registered_at")
+                 or (state.get("box") or {}).get("created") or 0.0)
+
+
 def is_extra(name: str) -> bool:
-    """Whether box `name` (`router.instance_name`) is an EXTRA box of its provider: another box of the entry's kind before
-    it holds a state, so the provider keeps that one (the last box is never destroyed for being idle; it is stopped).
-    Where no box before it exists it is the provider's first or only one."""
+    """Whether box `name` (`router.instance_name`) is an EXTRA box of its provider (T427, Blake 2026-12-03): another box of
+    the entry's kind holding a state was USED MORE RECENTLY (`last_used`; a tie goes to the newer-created box), so the
+    provider keeps that one -- the one holding the freshest copies of the staged inputs -- and ends this. The most
+    recently used box is never extra (it is stopped, the provider's last)."""
     from fsla_devtools.graph import router
 
     routing = router.settings()
     kind = router.kind_of_name(name)
     names = [e["name"] for e in (router.providers(routing) if routing else []) if e["kind"] == kind]
-    before = names[:names.index(name)] if name in names else []
-    return any(read_state(n) for n in before)
+    mine = read_state(name)
+
+    def rank(state: dict | None) -> tuple[float, float]:
+        return last_used(state), float(((state or {}).get("box") or {}).get("created") or 0.0)
+
+    ours = rank(mine)
+    return any(n != name and (other := read_state(n)) and rank(other) > ours for n in names)
 
 
 def commanded(hold: int, asked: tuple[int, float] | None, bound: float | None = None) -> int:
