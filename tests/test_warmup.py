@@ -388,8 +388,12 @@ class ModalWarm(_Recorded):
         self.assertEqual((arg["cpu"], arg["mount"], arg["volume"]), (box_modal.WARM_CPU, box_modal.MOUNT, "fsla-box-cas"))
         self.assertNotIn("gpu", arg)
         self.assertIn(D["torch"], program)
-        self.assertNotIn(D["jinja"], program)
-        self.assertTrue(program.rstrip().endswith(f"sync {box_modal.MOUNT}"))
+        warming = program.split(f"sync {box_modal.MOUNT}\n")[0]
+        self.assertNotIn(D["jinja"], warming)
+        #: the Volume synced, then the bake of every archive onto the sandbox's own disk, snapshotted after
+        self.assertIn(f"python3 -I {box_modal.WARM_AT}/bake_store.py {box_modal.MOUNT}/cas {box_modal.BAKE_ROOT}/cas", program)
+        self.assertIn(D["jinja"], program.split(f"sync {box_modal.MOUNT}\n")[1])
+        self.assertTrue(arg["snapshot"])
         self.assertTrue(arg["name"].startswith("fsla-box-modal-warm-"))
         self.assertEqual((got["archives"], got["skipped"], got["fetched"]), (2, 1, 1))
         #: booked as its own session, its cores and memory for its two minutes
@@ -398,11 +402,25 @@ class ModalWarm(_Recorded):
         rate = box_modal.WARM_CPU * p.s["cpu_dph"] + box_modal.WARM_MEMORY_GIB * p.s["mem_dph"]
         self.assertAlmostEqual(session["dollars"], rate * 2 / 60, places=3)
 
-    def test_a_volume_whose_markers_name_every_archive_makes_no_sandbox(self):
+    def test_a_volume_whose_markers_name_every_archive_and_an_image_baked_for_them_makes_no_sandbox(self):
         p, calls = self.provider({"warmed": (0, {"marks": [D["jinja"], D["torch"]]}, "")})
+        p.record_baked(warmup.bake_key(self.held, box_modal.image_spec()), "im-held")
         got = p.warm(self.held, self.book)
         self.assertEqual(([c[0] for c in calls], got["skipped"], got["by"]), (["warmed"], 2, "the Volume's markers"))
+        self.assertEqual(p.image_id, "im-held")
         self.assertEqual(json.loads(self.book.path.read_text())["sessions"], [])
+
+    def test_markers_naming_every_archive_with_no_image_baked_for_them_make_the_sandbox_to_bake_alone(self):
+        out = json.dumps({"bake": {"baked": 4, "bytes": 9, "missing": 0, "unmarked": 0, "secs": 3.0}})
+        p, calls = self.provider({"warmed": (0, {"marks": [D["jinja"], D["torch"]]}, ""),
+                                  "warm": (0, {"id": "sb-w", "returncode": 0, "out": out, "secs": 90,
+                                               "image_id": "im-new"}, "")})
+        got = p.warm(self.held, self.book)
+        self.assertEqual([c[0] for c in calls], ["warmed", "warm"])
+        #: no archive to fetch: the program is the Volume's sync and the bake
+        self.assertNotIn("python3 -I /tmp/fsla-warm/warm_store.py", calls[1][2])
+        self.assertEqual((got["skipped"], got["baked"]["baked"], p.image_id), (2, 4, "im-new"))
+        self.assertEqual(p.baked_image(warmup.bake_key(self.held, box_modal.image_spec())), "im-new")
 
     def test_a_warm_up_past_the_book_is_refused_and_fails_no_start(self):
         self.book.path.write_text(json.dumps({"ceiling": 0.0, "sessions": []}))
@@ -432,6 +450,34 @@ class ModalWarm(_Recorded):
             out = json.loads(done.stdout.strip().splitlines()[-1])
             self.assertEqual((out["evicted"], out["unmarked"]), (1, 1))
             self.assertEqual(sorted(p.name for p in (vol / "warm").iterdir()), ["kept.json"])
+
+    def test_the_bake_copies_each_blob_with_its_executable_variant_and_counts_what_the_volume_lacks(self):
+        data, whole = b"x" * 10, hashlib.sha256(b"x" * 10).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            (top / "vol" / "cas" / "d2").mkdir(parents=True)
+            (top / "vol" / "warm").mkdir()
+            (top / "vol" / "cas" / "d2" / f"{whole}-10-3").write_bytes(data)
+            (top / "vol" / "warm" / "aa.json").write_text(json.dumps({"blobs": [[whole, 10], ["ee" * 32, 5], ["00", 0]]}))
+            held = {"archives": [{"sha256": "aa"}, {"sha256": "bb"}]}
+            program = warmup.bake_program(held, str(top / "vol" / "cas"), str(top / "box" / "cas"), str(top / "at"))
+            done = subprocess.run(["bash", "-s"], input=program, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(warmup.baked(done.stdout), {"baked": 1, "bytes": 10, "missing": 1, "unmarked": 1,
+                                                         "secs": warmup.baked(done.stdout)["secs"]})
+            blob, variant = top / "box" / "cas" / "d2" / f"{whole}-10-3", top / "box" / "cas.exec" / "d2" / f"{whole}-10"
+            self.assertEqual((blob.read_bytes(), variant.read_bytes()), (data, data))
+            self.assertEqual(variant.stat().st_mode & 0o777, 0o555)
+            self.assertNotEqual(blob.stat().st_ino, variant.stat().st_ino)
+            #: the program's own files are not left for the snapshot
+            self.assertFalse((top / "at").exists())
+
+    def test_the_bake_key_follows_the_archives_and_the_thin_image(self):
+        held = {"archives": [{"sha256": "aa"}, {"sha256": "bb"}]}
+        key = warmup.bake_key(held, {"nativelink": 1})
+        self.assertEqual(key, warmup.bake_key({"archives": list(reversed(held["archives"]))}, {"nativelink": 1}))
+        self.assertNotEqual(key, warmup.bake_key({"archives": held["archives"][:1]}, {"nativelink": 1}))
+        self.assertNotEqual(key, warmup.bake_key(held, {"nativelink": 2}))
 
 
 if __name__ == "__main__":

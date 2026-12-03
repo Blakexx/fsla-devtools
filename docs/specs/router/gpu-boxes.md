@@ -153,7 +153,10 @@ archive is fetched once the store holds its bound: the box's `gpu.BOX_CAS_GB`, t
 drops the marker of an archive it evicted a blob of) and never fails a start (a failed archive comes over the link as
 before). Its window is the start's `warm` (`began`, `ended`, what it fetched and stored), taken out of the cold start's
 wait and billed start (`gpu.cold_start`'s `warm_secs`), so the idle hold never learns it; Modal's warm-up sandbox is
-booked as its own session. What no lock names crosses the link as before: the workspace's own files and what it
+booked as its own session. A Modal start also bakes an image (`box_modal.Modal.warm`, `bake_store.py`): the warm-up's
+sandbox copies the archives' blobs and their executable variants onto its own disk and its filesystem snapshot is the image
+the GPU sandbox starts from (kept per `warmup.bake_key`, the archives' digests with the thin image's spec; a dropped image
+starts the sandbox from the thin one), so a cold sandbox's executable inputs are hardlinks, not copies. What no lock names crosses the link as before: the workspace's own files and what it
 builds, and rules_python's interpreter (its URL is in rules_python's source). Measured on the desk with a stand-in
 box's worker (fsla-scratch `workflows/c7074ef4/provider-warmup-progress.md`, 2026-11-29): a cold start of fsla's
 sm_90a tiers read 6,563 MB from the router with an empty store and 115 MB after the warm-up (111 archives, 3,391 MB
