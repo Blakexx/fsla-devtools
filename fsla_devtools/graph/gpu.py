@@ -814,6 +814,32 @@ WARM_AT = "/run/fsla-box/warm"
 WARM_SECS = 1200
 
 
+#: THE PAGE-CACHE READ (T390; T384: the first python action after 19 of 22 Nebius resumes took 230-250 s against 20-90 s
+#: later -- the worker staging the environment, the ~14 GB of the box's CAS and its layer, from the network disk's cold
+#: blocks): started detached on the box as its start begins, in parallel with the warm-up and the worker's boot, so the
+#: first action's staging reads memory. Bounded in time (`WARM_READ_SECS`) and in I/O (idle I/O class, `WARM_READ_JOBS`
+#: readers), never waited for
+WARM_READ_SECS = 600
+WARM_READ_JOBS = 4
+
+
+def warm_read_command(root: str = BOX_ROOT, layer: str = LAYER_DIR, secs: int = WARM_READ_SECS,
+                      jobs: int = WARM_READ_JOBS) -> str:
+    """The box command that starts the page-cache read and returns at once (a detached, time-limited read of every file
+    under the box's CAS and layer to /dev/null; nothing written, nothing failing the start)."""
+    read = (f"find {root}/cas {layer} -type f -print0 2>/dev/null | "
+            f"ionice -c3 xargs -0 -r -n 64 -P {jobs} cat >/dev/null 2>&1")
+    return f"nohup setsid timeout {secs} sh -c '{read}' >/dev/null 2>&1 </dev/null & exit 0"
+
+
+def warm_read(settings: dict, address: str) -> bool:
+    """Start the page-cache read on the box (`warm_read_command`); False where the box did not take it (never fatal)."""
+    try:
+        return ssh(settings, address, warm_read_command(), 30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address: str | None = None,
          command: str | None = None) -> dict | None:
     """THE PROVIDER'S WARM-UP, a step of its start before its worker starts (fsla_devtools.graph.warmup): every
@@ -1391,6 +1417,8 @@ def _start_once(minutes: int | None, kind: str | None = None, for_secs: int | No
             #: THE WARM-UP on the box, before its worker starts (its store loads what is on its disk at its start); a
             #: start that stopped at an unprepared image owes it to this one (live, 2026-11-29: a fresh box from an
             #: image of an earlier recipe was prepared by hand and its worker started on a store nothing warmed)
+            if not warm_read(settings, box.address):
+                print("gpu: the page-cache read did not start (the first action reads the disk)", file=sys.stderr)
             warmed = warm(kind, provider, settings, book, box.address)
             if warmed:
                 state["start"]["warm"] = warmed
