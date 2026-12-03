@@ -90,7 +90,18 @@ _session_program = rule(
     },
 )
 
-def _run_session(ctx, measured):
+#: THE SESSION'S EPOCH (T394; `fsla_devtools.graph.epochs`): the front door gives a build the epochs of the sessions a lost
+#: box refused as `--action_env` (this name), and a round action reads its own session's epoch from the build's
+#: configuration -- from 1 on, into its environment (`_ROUND_ENV`) -- so exactly that session's rounds get a new action key
+#: and no cache serves the lost box's results. An epoch 0 session adds nothing: its keys are unchanged.
+_EPOCHS_ENV = "FSLA_ROUND_EPOCHS"
+_ROUND_ENV = "FSLA_ROUND_EPOCH"
+
+def _epoch(ctx):
+    """The epoch of the session `ctx.attr.affinity` names (0 where it has none)."""
+    return json.decode(ctx.configuration.default_shell_env.get(_EPOCHS_ENV, "{}")).get(ctx.attr.affinity, 0)
+
+def _run_session(ctx, measured, epoch = 0):
     """The session program on the device, writing `measured`: one device action."""
     own = device_backend(ctx)
     ctx.actions.run(
@@ -99,7 +110,7 @@ def _run_session(ctx, measured):
         inputs = own.inputs,
         outputs = [measured],
         exec_group = DEVICE,
-        env = own.env,
+        env = own.env | ({_ROUND_ENV: str(epoch)} if epoch else {}),
         mnemonic = "DeviceSession",
         progress_message = "Measuring %{label} on its platform",
     )
@@ -121,7 +132,7 @@ _device_session = rule(
 
 def _device_round_impl(ctx):
     measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
-    _run_session(ctx, measured)
+    _run_session(ctx, measured, _epoch(ctx))
     return [DefaultInfo(files = depset([measured]))]
 
 #: ONE ROUND OF A SESSION, a device action of its own (the session program on a manifest of one round): its output is
@@ -132,6 +143,7 @@ _device_round = rule(
     attrs = {
         "session": attr.label(mandatory = True, executable = True, cfg = config.exec(DEVICE),
                               doc = "the round's program (`_session_program` of one round)"),
+        "affinity": attr.string(mandatory = True, doc = "the session's affinity key, whose epoch keys the round"),
         "venv": VENV_ATTR,
     },
 )
@@ -201,12 +213,12 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
         return
     #: THE ROUNDS SHARE A BOX (Blake, 2026-12-03): every round action declares the session's label as its affinity key, so the
     #: router places them on one box and, a box lost, restarts the session together on one new box
-    routing = device_routing(name, needs, timeout_s, clock_mhz,
-                             affinity = "@%s//%s:%s" % (workspace or native.module_name(), native.package_name(), name))
+    key = "@%s//%s:%s" % (workspace or native.module_name(), native.package_name(), name)
+    routing = device_routing(name, needs, timeout_s, clock_mhz, affinity = key)
     parts = []
     for i in range(rounds):
         part = "%s.round%d" % (name, i)
         _session_program(name = part + ".program", entries = entries, rounds = 1, first_round = i, **program)
-        _device_round(name = part, session = ":%s.program" % part, venv = venv, tags = ["manual"], **routing)
+        _device_round(name = part, session = ":%s.program" % part, venv = venv, affinity = key, tags = ["manual"], **routing)
         parts.append(":" + part)
     _session_rounds(name = name, rounds = parts, venv = venv, **stored)

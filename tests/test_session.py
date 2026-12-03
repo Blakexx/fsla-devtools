@@ -374,6 +374,16 @@ class Rounds(SessionCase):
         with self.assertRaisesRegex(rounds.Disagree, "round 0 on GPU-old, round 1 on GPU-old, round 2 on GPU-new"):
             rounds.assemble(parts, self.tmp / "mixed")
         self.assertFalse((self.tmp / "mixed" / "sample.json").exists(), "nothing is assembled")
+        #: the refusal names the session by the marker the front door reads (T394), the CLI printing it on stderr
+        with self.assertRaises(rounds.MixedBoxes) as caught:
+            rounds.assemble(parts, self.tmp / "mixed2")
+        self.assertEqual(caught.exception.key, "@fsla//measure:session")
+        done = subprocess.run([sys.executable, "-m", "fsla_devtools.timing.rounds", "--action", str(self.tmp / "mixed3"),
+                               *map(str, parts)], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                                  p for p in (str(ROOT), os.environ.get("PYTHONPATH")) if p)})
+        from fsla_devtools.graph import epochs
+        self.assertEqual((done.returncode, epochs.stale_keys(done.stderr)), (1, ["@fsla//measure:session"]))
         #: the lost box's rounds redone on the new box assemble, the record naming the one box
         redone = [self.one_round(f"n{i}", entries, i, box="GPU-new") for i in range(3)]
         self.assertEqual(rounds.assemble(redone, self.tmp / "redone")["box"], "GPU-new")
@@ -383,8 +393,9 @@ class Rounds(SessionCase):
 
         entries = [self.entry("fast", "fixed", params={"ms": 1.0})]
         parts = [self.one_round("u0", entries, 0, box=None), self.one_round("u1", entries, 1, box=None)]
-        with self.assertRaisesRegex(rounds.Disagree, "round 0 on no named box"):
+        with self.assertRaisesRegex(rounds.Disagree, "round 0 on no named box") as caught:
             rounds.assemble(parts, self.tmp / "unnamed")
+        self.assertNotIsInstance(caught.exception, rounds.MixedBoxes, "a round naming no box is no lost box: no rerun")
 
     def test_the_box_is_the_machine_s_cards_sorted(self):
         from fsla_devtools.timing import session

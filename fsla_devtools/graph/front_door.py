@@ -85,11 +85,12 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from fsla_devtools import agent, config, pinned
 from fsla_devtools.disk import contents, downloads, floor, worktrees
-from fsla_devtools.graph import build_limit, bundle, devices, placement, platforms, router, warmup
+from fsla_devtools.graph import build_limit, bundle, devices, epochs, placement, platforms, router, warmup
 
 #: the commands whose whole run is a build, and those whose build comes before a phase that holds no lock
 BUILDS = ("build",)
@@ -275,12 +276,23 @@ def workspace_rc(workspace: Path) -> Path | None:
     depends, own_pins = depends_on_module(workspace), os.environ.get(OWN_PINS)
     if not depends and not is_module(workspace):
         return None
-    key = hashlib.sha256(f"{workspace.resolve()}:{own_pins or ''}:{config.directory()}".encode()).hexdigest()[:16]
-    return _write(_cache() / "workspaces" / f"{key}.bazelrc", (
+    return _write(_cache() / "workspaces" / f"{_workspace_key(workspace)}.bazelrc", (
         f"# written by fsla_devtools.graph.front_door for {workspace.name}: the fsla-devtools checkout it ran from\n"
         + (f"build --workspace_status_command={STATUS}\n" if depends else "")
         + ("" if own_pins or not depends else f"common --override_module={MODULE}={CHECKOUT}\n")
-        + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))))
+        + ("" if own_pins else "".join(f"{line}\n" for line in platforms.rc_lines(_cache().parent / "platforms")))
+        #: the epochs of the sessions a lost box refused (`fsla_devtools.graph.epochs`), the workspace's own
+        + epochs.rc_line(epochs.read(epochs_file(workspace)))))
+
+
+def epochs_file(workspace: Path) -> Path:
+    """The workspace's epoch file (`fsla_devtools.graph.epochs`), beside its rc file in the build cache."""
+    return _cache() / "workspaces" / f"{_workspace_key(workspace)}.epochs.json"
+
+
+def _workspace_key(workspace: Path) -> str:
+    text = f"{workspace.resolve()}:{os.environ.get(OWN_PINS) or ''}:{config.directory()}"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 #: how much of Bazel's stderr the front door keeps to read for the refusals it explains
@@ -352,7 +364,13 @@ class Announcer(threading.Thread):
 
 
 def _wait(argv: list[str], err=None, command: str | None = None) -> int:
-    """Run Bazel's client to its end: an interrupt reaches it too (one process group), and it stops its server's work.
+    """`_run`'s exit code."""
+    return _run(argv, err, command)[0]
+
+
+def _run(argv: list[str], err=None, command: str | None = None) -> tuple[int, str]:
+    """(the exit code, the last of its stderr) of Bazel's client run to its end:
+    an interrupt reaches it too (one process group), and it stops its server's work.
     Its stderr passes through as it is written (a terminal gets a pseudo-terminal, so Bazel's progress is what it was)
     and, where it ends in a refusal of a device test no platform serves, the hint after it
     (`fsla_devtools.graph.platforms.unserved_hint`). `err` is where stderr goes, a binary stream (default the real one)."""
@@ -389,13 +407,28 @@ def _wait(argv: list[str], err=None, command: str | None = None) -> int:
         if hint:
             out.write(f"{hint}\n".encode())
             out.flush()
+    return code, keep.decode(errors="replace")
+
+
+def building(head: list[str], command: str, rest: list[str], announce: str | None = None,
+             restart: Callable[[list[str]], list[str]] | None = None) -> int:
+    """A build or test command, to its end (`_run`: a device test no platform serves is refused with the hint, and a
+    box the router starts on demand for one of its steps is announced, by the id `announce`).
+
+    STRICT BOX AFFINITY, AUTOMATIC (T394): a build whose assembly of a session's rounds refused rounds from more than one
+    box (a box was lost under the session; `fsla_devtools.timing.rounds`) names the session (`epochs.MARKER`); `restart`
+    is given the named keys, bumps their epochs and returns the head of the same command with them, and the build runs
+    again with that session's rounds keyed anew -- the whole group together, on the group's one box, no cache serving
+    the lost box's rounds -- at most `epochs.RESTARTS` times (`fsla_devtools.graph.epochs`)."""
+    for attempt in range(epochs.RESTARTS + 1):
+        code, text = _run([*head, command, *rest], command=announce)
+        keys = epochs.stale_keys(text) if code and restart else []
+        if not keys or attempt == epochs.RESTARTS:
+            return code
+        sys.stderr.write(f"front door: {', '.join(keys)} ran on more than one box (one was lost): running it again, its "
+                         f"rounds together ({attempt + 1} of {epochs.RESTARTS})\n")
+        head = restart(keys)
     return code
-
-
-def building(head: list[str], command: str, rest: list[str], announce: str | None = None) -> int:
-    """A build or test command, to its end (`_wait`: a device test no platform serves is refused with the hint, and a
-    box the router starts on demand for one of its steps is announced, by the id `announce`)."""
-    return _wait([*head, command, *rest], command=announce)
 
 
 def heavy(argv: list[str]) -> int:
@@ -512,5 +545,11 @@ def main(argv: list[str], workspace: Path) -> int:
             *([f"--bazelrc={own}"] if own else [])]
     build_limit.hold(workspace, head, command)
     if command in BUILDS or command in TESTS:
-        return building(head, command, rest, announce)
+        def restart(keys: list[str]) -> list[str]:
+            """The head again, the workspace's rc rewritten with the keys' epochs one on."""
+            epochs.bump(epochs_file(workspace), keys)
+            workspace_rc(workspace)  #: the same file, rewritten: the client reads it again
+            return head
+
+        return building(head, command, rest, announce, restart if own else None)
     os.execv(real, [*head, *([command] if command else []), *rest])
