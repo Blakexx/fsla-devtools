@@ -380,6 +380,11 @@ class NativeLinkConfig(Machine):
         self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},
                          {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_timeout_retries": 0})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["no_worker_action_timeout_s"], router.NO_WORKER_SECS)
+        #: a cancel reaches the box (T402): its scheduler retires a queued action and kills a running one 20 s after
+        #: its client's last refresh, not NativeLink's 60 s, which let a box start an action after its Bazel was killed;
+        #: it must outlast the 10 s refresh of an attached client
+        self.assertEqual(schedulers["NEBIUS_0"]["simple"]["client_action_timeout_s"], router.CLIENT_GONE_SECS)
+        self.assertGreater(router.CLIENT_GONE_SECS, 10)
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
         #: the boxes' server: the worker API, the tiers of this machine its entry reads as their CAS (never
