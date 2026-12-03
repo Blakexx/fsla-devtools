@@ -1537,6 +1537,42 @@ class Lifecycle(_Box):
         self.assertEqual(gpu.commanded(320, (600, now), 400), 400)
         self.assertEqual(gpu.commanded(320, (0, now)), boxlog.ZERO_HOLD_SECS)
 
+    def test_a_step_placed_on_the_box_and_not_yet_begun_there_is_in_flight_to_its_minder(self):
+        #: T404 run A: the minder stopped the box 25 s after a step was placed on it, before the step reached it
+        log = Path(self.tmp.name) / "placed.jsonl"
+        now = time.time()
+        rows = [{"t": now - 20, "op": "place", "operation": "a", "chosen": "NEBIUS_0", "box": "nebius"},
+                {"t": now - 40, "op": "place", "operation": "b", "chosen": "NEBIUS_0", "box": "nebius"},
+                {"t": now - 30, "op": "done", "operation": "b", "scheduler": "NEBIUS_0", "outcome": "result"},
+                {"t": now - 10, "op": "place", "operation": "c", "chosen": "NEBIUS_1", "box": "nebius"},
+                {"t": now - boxlog.PLACED_SECS - 5, "op": "place", "operation": "d", "chosen": "NEBIUS_0"}]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        watch = boxlog.HoldWatch(log)
+        #: a's place is open; b's done closed it; c is another box's; d is past PLACED_SECS (its done never came)
+        self.assertEqual(watch.placed("NEBIUS_0", now), 1)
+        self.assertEqual(watch.placed("NEBIUS_1", now), 1)
+        #: re-placed on another box: the first box's place is the re-place's, not the first's
+        with open(log, "a") as f:
+            f.write(json.dumps({"t": now - 5, "op": "done", "operation": "a", "scheduler": "NEBIUS_0", "outcome": "fault"}) + "\n")
+            f.write(json.dumps({"t": now - 4, "op": "place", "operation": "a", "chosen": "NEBIUS_1"}) + "\n")
+        self.assertEqual(watch.placed("NEBIUS_0", now), 0)
+        self.assertEqual(watch.placed("NEBIUS_1", now), 2)
+
+    def test_the_minder_keeps_a_box_up_while_a_step_placed_on_it_has_not_begun(self):
+        self.assertEqual(gpu.start(30), 0)
+        now = int(time.time())
+        #: idle far past its hold, no action on the box: a step was placed on it and has not begun there
+        self.ssh.return_value = mock.Mock(returncode=0, stdout=f"\n{now - 5000}\n\n{now}\n", stderr="")
+        polls = iter([1, 1, 0])
+        clock = iter(range(now, now + 10**6, 400))
+        with mock.patch.object(boxlog.HoldWatch, "placed", lambda self, scheduler, now=None: next(polls)), \
+                mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
+                mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.mind(), 0)
+        #: stopped only at the third look, once nothing was placed on it
+        self.assertIn(("stop", "vm-1"), self.fake.calls)
+        self.assertEqual(next(polls, "spent"), "spent")
+
     def test_a_start_past_the_ceiling_rents_nothing(self):
         self.book.write_text(json.dumps({"ceiling": 1.0, "sessions": []}))
         with self.assertRaises(SystemExit):

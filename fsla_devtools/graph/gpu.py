@@ -1201,7 +1201,10 @@ def mind(kind: str | None = None) -> int:
         idle = time.time() - max(since, marks["last"] or 0.0)
         #: a command's hold of none waits for an action that began after the ask (the box's first step is still to come)
         waiting = bool(asked and asked[0] == 0 and (marks["last"] or 0.0) < asked[1])
-        if not marks["busy"] and idle >= hold and not waiting:
+        #: A STEP PLACED ON THE BOX, NOT YET BEGUN THERE (T404, `boxlog.PLACED_SECS`): in flight, though the box shows no
+        #: action yet -- stopping the box under it sends it to another box and a cold start
+        placed = watch.placed(entry.get("scheduler", ""))
+        if not marks["busy"] and idle >= hold and not waiting and not placed:
             print(f"gpu: the {name} box {box} idle {idle:.0f} s, its hold {hold} s: "
                   f"{'stopping' if provider.stops else 'destroying'} it", flush=True)
             with host.file_lock(_lock(name), label="gpu mind"):
