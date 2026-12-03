@@ -826,6 +826,17 @@ KEY_PLACE = "@@BUILDBUDDY_KEY@@"
 STARTED = "/run/fsla-box/worker-started"
 
 
+def _worker_failed(done: subprocess.CompletedProcess) -> str:
+    """What a failed worker start says (T429: it said nothing but 'did not start' for an empty stderr): the ssh's exit
+    code (255 is ssh's own: the connection), its stdout and stderr, bounded, and the step the box's command reached
+    (its exit code: 9 the key's place, else the restart's)."""
+    step = {255: "the ssh connection (dropped or refused)", 9: "the config's key place (no tmpfs, or no key)"}.get(
+        done.returncode, "the box's command (config written, worker restart or its check)")
+    out, err = (done.stdout or "")[-600:].strip(), (done.stderr or "")[-600:].strip()
+    return (f"the worker did not start on the box: ssh exit {done.returncode} at {step}; "
+            f"stderr: {err or '(empty)'}; stdout: {out or '(empty)'}")
+
+
 def _worker_up(settings: dict, address: str, entry: dict, provider: object | None = None) -> None:
     """The worker's config on the box and the worker restarted on it; a config holding the providers' key
     (`router.direct`) goes to the box's memory, never its disk (`BOX_MEMORY_CONFIG`, `KEY_PLACE`)."""
@@ -855,7 +866,7 @@ def _worker_up(settings: dict, address: str, entry: dict, provider: object | Non
     done = ssh(settings, address, command, 120, stdin=stdin)
     del stdin
     if done.returncode:
-        raise SystemExit(f"the worker did not start on the box: {done.stderr[-600:]}")
+        raise SystemExit(_worker_failed(done))
 
 
 #: THE WARM-UP ON A BOX (fsla_devtools.graph.warmup): where its program is written, and how long it may take before the
