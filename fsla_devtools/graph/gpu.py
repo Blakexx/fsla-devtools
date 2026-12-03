@@ -1188,7 +1188,21 @@ def mind(kind: str | None = None) -> int:
                 #: the hold's time is running time, booked with the session; its share is named in the session
                 state["idle_secs"] = round(state.get("idle_secs", 0.0) + idle, 1)
                 write_state(state, name)
-            return stop(name) if provider.stops else destroy(name)
+            #: THE SCALER'S DOWN (T415): an extra box is destroyed at its idle hold's end, the provider's last is stopped
+            return stop(name) if provider.stops and not is_extra(name) else destroy(name)
+
+
+def is_extra(name: str) -> bool:
+    """Whether box `name` (`router.instance_name`) is an EXTRA box of its provider: another box of the entry's kind before
+    it holds a state, so the provider keeps that one (the last box is never destroyed for being idle; it is stopped).
+    Where no box before it exists it is the provider's first or only one."""
+    from fsla_devtools.graph import router
+
+    routing = router.settings()
+    kind = router.kind_of_name(name)
+    names = [e["name"] for e in (router.providers(routing) if routing else []) if e["kind"] == kind]
+    before = names[:names.index(name)] if name in names else []
+    return any(read_state(n) for n in before)
 
 
 def commanded(hold: int, asked: tuple[int, float] | None, bound: float | None = None) -> int:
@@ -1529,7 +1543,10 @@ def _end(settings: dict, provider: object, box: boxes.Box, state: dict) -> None:
         state["end"] = json.loads(reply)
 
 
-def destroy(kind: str | None = None) -> int:
+def destroy(kind: str | None = None, *, expired: str | None = None) -> int:
+    """Destroy the box. `expired` (the router's: T415) names why it is destroyed unasked -- it was stopped past its
+    entry's limit -- and then the box is destroyed only if, under the box's lock, it is still STOPPED (two reads): a
+    start that resumed it meanwhile wins."""
     from fsla_devtools.locks import host
 
     kind, settings, _, entry = _served(kind)
@@ -1538,6 +1555,12 @@ def destroy(kind: str | None = None) -> int:
     with host.file_lock(_lock(name), label="gpu destroy"):
         state = read_state(name)
         box = _box(state)
+        if expired:
+            seen = provider.status(box)
+            if not (seen.state == "STOPPED" and seen.verified and state.get("state") in ("stopped", "running")):
+                print(f"gpu: the {name} box {box.id} is no longer stopped ({seen.state}): not destroyed", flush=True)
+                return 1
+            state["destroyed_for"] = expired
         _log_egress(name, kind, settings, state, provider)
         _end(settings, provider, box, state)
         close_tunnel(state)
@@ -1584,11 +1607,13 @@ def _book_session(kind: str, settings: dict, provider: object, state: dict, box:
         **session_price(provider, running, minutes),
         **({"image": state["image"]} if state.get("image") else {}),
         **({"end": state["end"]} if state.get("end") else {}),
+        **({"destroyed_for": state["destroyed_for"]} if state.get("destroyed_for") else {}),
         **({"cold_starts": state["cold_starts"]} if state.get("cold_starts") else {}),
         **({"idle_minutes": round(state["idle_secs"] / 60, 1)} if state.get("idle_secs") else {}),
         **({"buildbuddy": state["buildbuddy"]} if state.get("buildbuddy") else {})})
     boxlog.event("end", kind, box.id, box.name, minutes=round(minutes, 1), running_minutes=round(running, 1),
-                 dollars=dollars, gone=gone)
+                 dollars=dollars, gone=gone, **({"by": "stopped_expiry", "reason": state["destroyed_for"]}
+                                                 if state.get("destroyed_for") else {}))
     print(f"gpu: the book {book.path}: {book.publish(f'{kind} box {box.id}: its session booked')}", file=sys.stderr)
     return minutes, running, dollars, book
 
