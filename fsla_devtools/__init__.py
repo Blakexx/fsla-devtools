@@ -15,7 +15,8 @@
 - `fsla_devtools.record`: the record of a build output, the program a `results_store` run target starts: each output
   stored unless its record already holds it.
 - `fsla_devtools.process`: a command stopped whole, profiler and measured process included.
-- `fsla_devtools.config`: the dev config reader, and the machine sections (`host`, `clock`, `store`) every repository shares.
+- `fsla_devtools.config`: the dev config reader, and the machine's files (`machine`, `agent`, `front_door`, `router`,
+  `clock`, `store`) every repository shares.
 - `fsla_devtools.locks`: the GPU lock, the quiet lock and file locks, the clock lock.
 - `fsla_devtools.graph`: the build graph's machinery -- the front door and the build's limit (`build_limit`), the
   environment's store builder, the bundle tag's export of another workspace's entries.

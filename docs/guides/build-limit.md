@@ -1,13 +1,13 @@
 # <a id="the-builds-limit"></a>The build's limit
 
-`host.build_limit` chooses how the machine's Bazel servers are held (`fsla_devtools.graph.build_limit`); it is set, never
+`machine.build_limit` chooses how the machine's Bazel servers are held (`fsla_devtools.graph.build_limit`); it is set, never
 detected.
 
-<a id="one-machine-memory-budget"></a>**ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`:
+<a id="one-machine-memory-budget"></a>**ONE MACHINE MEMORY BUDGET** (Blake, 2026-12-02): the machine's memory less THE HEADROOM (`machine.memory_headroom_gb`:
 the router and its supervisor, the host agent, the shells and agents driving the builds and the kernel; null an eighth
 of the memory, at least 2 GiB) is split into THE DESK'S ONE PART and the builds
 (`fsla_devtools.graph.build_limit.split`; Blake, 2026-12-02: the desk runs one worker, all its cores, one memory part,
-every card offered): `host.router.desk.memory_gb` (null a third of the budget, whole 256 MiB), the desk's worker's
+every card offered): `router.router.desk.memory_gb` (null a third of the budget, whole 256 MiB), the desk's worker's
 container, CPU and GPU actions alike, and the builds the rest; `gpu_memory_gb`, a card worker's part before the one
 worker, is an older pin's and never read. Every part is a ceiling the kernel holds (the container's `--memory`, the
 slice's MemoryMax), so the parts sum under the machine's memory and none can take another's: on 2026-12-02 the slice's
@@ -21,11 +21,11 @@ The builds' budget is sized from their part: the machine's CPUs less two, Memory
 GiB below it, the backstop above the throttle (on 2026-11-30 a cargo build of the NativeLink fork beside a dozen Bazel
 servers filled the desk's memory and swap, the router's start hung in its stores' metadata scan and every build failed
 for ~5 minutes). Their swap is capped too
-(`host.build_swap_gb`, MemorySwapMax; null a third of the machine's swap), so the builds never fill it: past
+(`front_door.build_swap_gb`, MemorySwapMax; null a third of the machine's swap), so the builds never fill it: past
 MemoryHigh they are throttled, and only a build is killed, past MemoryMax with its swap full -- never the router.
 
 - **"server"** (the default: a rented box, CI, a container -- one server building at a time). Each command's server is
-  told the budget (`--local_resources` cpu, memory, and `gpu` = `host.gpu_shared_slots`), and nothing is set up. A
+  told the budget (`--local_resources` cpu, memory, and `gpu` = `agent.gpu_shared_slots`), and nothing is set up. A
   command is refused while another server on the machine is busy with one (its output base's lock held), naming
   "machine"; the override says why, `BUILD_LIMIT_OVERRIDE="<why>"`. An idle server is never a refusal (a bundle
   is built by the front door before its workspace's server starts, never from inside a build).
@@ -80,7 +80,7 @@ sudo systemctl set-property user-$(id -u).slice MemoryLow=1024M
 sudo systemctl set-property user@$(id -u).service MemoryLow=1024M
 ```
 
-Then `"build_limit": "machine"` in the dev config's `host.json` and `bazel run //:dev_slice` in any repository: it writes
+Then `"build_limit": "machine"` in the dev config's `machine.json` and `bazel run //:dev_slice` in any repository: it writes
 `~/.config/systemd/user/fsla-build.slice` sized from the machine, and `fsla.slice` and `fsla-router.slice` holding the
 router's MemoryLow, reloads the user's manager and starts the slices (rewritten when the machine changes). The machine
 check (fsla's `bazel run //:check`) holds it: the memory budget's split (each part at least its floor: the builds a

@@ -134,9 +134,9 @@ class _Modal(unittest.TestCase):
 
 class Settings(_Modal):
     def test_the_router_takes_a_modal_entry_by_its_schema(self):
-        self.assertIsNone(router.invalid(config.machine("host.router")))
-        self.assertEqual([p["kind"] for p in router.providers(config.machine("host.router"))], ["modal"])
-        bad = {**config.machine("host.router"),
+        self.assertIsNone(router.invalid(config.machine("router.router")))
+        self.assertEqual([p["kind"] for p in router.providers(config.machine("router.router"))], ["modal"])
+        bad = {**config.machine("router.router"),
                "executors": [{"modal": self.settings(volumes="x"), "platforms": ["modal_h100"],
                               "reads": ["volume", "tier"], "writes": ["volume", "tier"]}]}
         self.assertIn("unknown ['volumes']", router.invalid(bad))
@@ -445,7 +445,7 @@ class End(unittest.TestCase):
 
 class Worker(_Modal):
     def test_the_worker_reads_its_disk_then_the_volume_then_the_router(self):
-        entry = router.providers(config.machine("host.router"))[0]
+        entry = router.providers(config.machine("router.router"))[0]
         stores = {s["name"]: s for s in gpu.worker_config(entry, box_modal.MOUNT)["stores"]}
         tiers = stores["BOX_CAS"]["fast_slow_union"]
         #: its disk a named store, which its own server serves too (the router's live copy of what it made)
@@ -581,7 +581,7 @@ class Sample(unittest.TestCase):
             config.reload()
             try:
                 settings = router.settings()
-                self.assertIsNone(router.invalid(config.machine("host.router")))
+                self.assertIsNone(router.invalid(config.machine("router.router")))
                 cfg = router.nativelink_config(settings)
             finally:
                 config.reload()
@@ -605,7 +605,7 @@ class Providers(_Modal):
         self.host([{"nebius": self.nebius(), "platforms": ["h100"]},
                    {"modal": self.settings(), "platforms": ["modal_h100", "modal_h100_exclusive"]}],
                   [BOX, SHARED, EXCLUSIVE])
-        self.assertIsNone(router.invalid(config.machine("host.router")))
+        self.assertIsNone(router.invalid(config.machine("router.router")))
         for kind, names in (("nebius", ["h100"]), ("modal", ["modal_h100", "modal_h100_exclusive"])):
             #: the rented box's start read its host agent's offer (Modal's sandbox has no agent)
             agent = {"ok": True, "offers": ["gpu_lock", "lock_clock"]} if kind == "nebius" else None

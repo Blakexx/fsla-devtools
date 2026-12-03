@@ -3,4 +3,4 @@
 {"pinned_at": "fd716916baef", "reviewed": true, "sha256": "8cb18082b60cc061", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
 {"pinned_at": "b2b9e8a45efb", "reviewed": true, "sha256": "c3e1547f1372e886", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "458af9df5b3b", "reviewed": true, "sha256": "3544977ef2b11b53", "target": "docs/specs/router/worker.md#the-one-worker"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/local/host.json"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/local/readers/router.json"}

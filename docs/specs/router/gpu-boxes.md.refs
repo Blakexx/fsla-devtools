@@ -12,5 +12,5 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/boxes.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/gpu.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/warmup.py"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/box/host.json"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/modal/host.json"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/box/readers/router.json"}
+{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "samples/dev-config/modal/readers/router.json"}

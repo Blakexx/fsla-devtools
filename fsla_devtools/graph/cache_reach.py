@@ -4,7 +4,7 @@ tiers each place a step can run reads and writes, the one source every store cha
 is derived from (`fsla_devtools.graph.router`, `fsla_devtools.graph.gpu`), the presence rule's (the NativeLink fork's
 `platform_router` `reach`), and placement's data-movement term (T118) reads.
 
-THE TIERS have names (`host.router`):
+THE TIERS have names (`router.router`):
 - SHARED tiers, the router's: each `cache` tier's `name` -- a directory on this machine (`{"name", "path", "size_gb"}`,
   fastest first) or BuildBuddy's cache (`{"name", "buildbuddy": {...}}`, last). The router reaches every one;
 - OWN tiers, an entry's alone (`OWN`): the desk's `disk` (Bazel's disk cache, which Bazel keeps itself), a Nebius
@@ -16,7 +16,7 @@ THE TIERS have names (`host.router`):
   so an output whose every tier of this machine was down when it was written is served by copying it from where it
   was made, never "Missing digest" while a live copy exists.
 
-THE ENTRIES, each `{"reads": [names], "writes": [names]}` (`host.router.desk`, and each executor entry beside its
+THE ENTRIES, each `{"reads": [names], "writes": [names]}` (`router.router.desk`, and each executor entry beside its
 `platforms`): `desk`, what Bazel on this machine reads and where its uploads land (the router's CAS and AC as Bazel
 sees them); `buildbuddy`, the BuildBuddy executor's (BuildBuddy's own cache alone); each provider kind's, its boxes'.
 Its reads are nearest first, its own tiers before the shared ones; it writes only tiers it reads. A provider writes a
@@ -27,7 +27,7 @@ read-only); the BuildBuddy executor reaches BuildBuddy's cache alone. The desk e
 THE DATA-MOVEMENT TERM (Blake, 2026-11-29: placement's data-movement cost reads the same table): what a step's inputs
 lack of an entry's reads is copied before it goes there (THE PRESENCE RULE, below), so placement weighs it -- the fork
 surveys each candidate's reach (its place request's `absent`: blobs and bytes) and the placer prices the copy at
-`copy_rate` (megabytes a second, `COPY_MB_S` unless `host.router.copy_mb_s` names a tier's) and BuildBuddy's transfer
+`copy_rate` (megabytes a second, `COPY_MB_S` unless `router.router.copy_mb_s` names a tier's) and BuildBuddy's transfer
 price (fsla_devtools.graph.placement).
 
 THE SHAPE (`table`), for every reader of it:
@@ -246,7 +246,7 @@ def health(name: str, backend: dict, start_down: bool = False) -> dict:
 
 
 #: THE DATA-MOVEMENT TERM'S RATES (Blake, 2026-11-29: placement's data-movement cost reads the reach table): the megabytes
-#: a second a copy into or out of a tier moves, by its kind, unless `host.router.copy_mb_s` names the tier's own -- a
+#: a second a copy into or out of a tier moves, by its kind, unless `router.router.copy_mb_s` names the tier's own -- a
 #: tier of this machine a local disk's, BuildBuddy's the home link's (a placeholder, as the time value is: set the
 #: machine's)
 COPY_MB_S = {LOCAL: 500.0, BUILDBUDDY: 10.0}

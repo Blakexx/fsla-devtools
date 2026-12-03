@@ -11,9 +11,9 @@ applies-to:
 
 One host agent a machine, serving every lock (Blake, 2026-11-29), owned here (`fsla_devtools.agent`; the process is
 `fsla_devtools/agent/server.py`, started on demand from the machine's pinned fsla-devtools -- `fsla_devtools.services`:
-the one pin, `host.router.devtools`'s checkout under the build cache, for the router and the host agent
+the one pin, `machine.devtools`'s checkout under the build cache, for the router and the host agent
 alike -- and its root-owned copy installed from that checkout): a small process offering a fixed list of operations over a unix socket in
-`host.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello {protocol}` (the
+`agent.agent_dir` (`/var/tmp/fsla-agent/agent.sock`), one JSON object a line each way -- `hello {protocol}` (the
 protocol the connection speaks, the protocols the agent speaks, root or not, the machine's cards by uuid and model, its
 offers), `gpu_lock {mode, card}` / `gpu_unlock {card}`, `quiet_lock {mode}` / `quiet_unlock`, `file_lock {name}` /
 `file_unlock {name}`, `memory_lock {pool, mb, budget_mb}` / `memory_unlock {pool}`, `lock_clock {mhz, card}` /
@@ -64,7 +64,7 @@ names, so a step asking another is refused naming the re-registration); none (th
 The level a step asks none for is its card's default, `clock.levels` by the model nvidia-smi names (handed to the agent
 as `--level`: the RTX 3080 Ti at 1665 MHz, the H100 SXM at 1980 MHz). **A platform grants `gpu_clock_lock` exactly when
 its machine's agent offers `lock_clock`**: this machine's own (`local`) from the running agent's offer (never
-`host.device_grants`, which refuses it); a providers' platform keeps the grant its need set declares, and the router
+`machine.device_grants`, which refuses it); a providers' platform keeps the grant its need set declares, and the router
 places a step that locks the clock only on a box whose agent offered `lock_clock` when its start read it (`bazel --gpu
 start`, its state's `agent`, [placement](../router/placement.md#placement)); a Modal sandbox's agent has no clock backend, and Modal withholds
 it.
@@ -72,7 +72,7 @@ it.
 **On a box** the agent is a system service (a Modal sandbox's setup starts it), its quiet lock held by every action.
 **On every machine that builds** -- a desk, CI -- the front door starts the agent on demand before every command and
 holds a connection to it for the command's whole run -- the Bazel it execs inherits the descriptor -- so the agent
-idles out only between commands (`host.agent_idle_secs` with no connection). It starts as root through one sudoers rule
+idles out only between commands (`agent.agent_idle_secs` with no connection). It starts as root through one sudoers rule
 naming only its installed copy, `/usr/local/sbin/fsla-host-agent` (a root-owned copy of `server.py`, so no file the user
 can write runs as root; under sudo it serves `/var/tmp/fsla-agent` alone, a directory root makes and refuses where another user
 made it, its socket the sudo user's with mode 0600, a peer of another user refused); without the rule (CI, where no

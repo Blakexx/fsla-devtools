@@ -1,5 +1,5 @@
 """The machine's execution platforms (`fsla_devtools.graph.platforms`): this machine's own from its devices, the remote
-GPU platforms from `host.gpu_platforms` while an executor is named, their order (Bazel's host platform first), each
+GPU platforms from `router.gpu_platforms` while an executor is named, their order (Bazel's host platform first), each
 one's exec properties (its pass's key), the need sets they serve, the repository the front door injects, and its
 vocabulary held to `//platforms`."""
 from __future__ import annotations
@@ -81,7 +81,7 @@ class Platforms(_Config):
         #: the clock lock is never declared: it is granted exactly when the host agent offers it
         self.host(devices=[CARD], device_grants=["gpu_clock_lock"])
         with self.assertRaisesRegex(SystemExit, "never declared"):
-            config.machine("host.device_grants")
+            config.machine("machine.device_grants")
         self.host(devices=[CARD])
         self.assertEqual(platforms.local([CARD], offered=["gpu_lock", "lock_clock"])["grants"],
                          ["gpu_exclusive", "gpu_clock_lock"])
@@ -99,20 +99,20 @@ class Platforms(_Config):
             with self.subTest(bad=bad):
                 self.host(devices=[CARD], device_grants=bad)
                 with self.assertRaises(SystemExit):
-                    config.machine("host.device_grants")
+                    config.machine("machine.device_grants")
         self.host(devices=[CARD], device_grants=["gpu_counters"])
-        self.assertEqual(config.machine("host.device_grants"), ["gpu_counters"])
+        self.assertEqual(config.machine("machine.device_grants"), ["gpu_counters"])
         self.host()
-        self.assertIsNone(config.machine("host.device_grants"))
+        self.assertIsNone(config.machine("machine.device_grants"))
         #: grants with no device: refused by the config's own read, as an empty list is not
         self.host(device_grants=["gpu_exclusive"])
         with self.assertRaises(SystemExit):
-            config.machine("host.device_grants")
+            config.machine("machine.device_grants")
         self.host(devices=[], device_grants=["gpu_exclusive"])
         with self.assertRaises(SystemExit):
-            config.machine("host.device_grants")
+            config.machine("machine.device_grants")
         self.host(devices=[], device_grants=[])
-        self.assertEqual(config.machine("host.device_grants"), [])
+        self.assertEqual(config.machine("machine.device_grants"), [])
 
     def test_a_remote_platform_is_registered_only_while_an_executor_is_named(self):
         self.host(gpu_platforms=[H100])
@@ -164,7 +164,7 @@ class Platforms(_Config):
                 self.assertIsNotNone(platforms.invalid([bad]))
                 self.host(gpu_platforms=[bad])
                 with self.assertRaises(SystemExit):
-                    config.machine("host.gpu_platforms")
+                    config.machine("router.gpu_platforms")
         self.assertIsNotNone(platforms.invalid([H100, H100]))
         self.assertIsNone(platforms.invalid([H100]))
         #: Bazel's reserved prefix, which it reads as its own resource manager's request even for a remote action
@@ -248,7 +248,7 @@ class Platforms(_Config):
         self.assertEqual(platforms.repository(self.root / "platforms", host), injected)
         #: this machine's backend is in it, with the locks' keys of the config it reads
         self.assertIn('name = "local_toolchain"', (injected / "BUILD.bazel").read_text())
-        own = json.loads((injected / "local_config" / "host.json").read_text())
+        own = json.loads((injected / "local_config" / "readers" / "agent.json").read_text())
         self.assertEqual(own["agent_dir"], str(self.root / "agent"))
         self.assertIn(platforms.LOCAL_TOOLCHAIN, next(line for line in lines if "--extra_toolchains=" in line))
         self.host(devices=[CARD], wsl_lib="/usr/lib/wsl/lib")
@@ -262,12 +262,12 @@ class Platforms(_Config):
         lines = platforms.rc_lines(self.root / "platforms", mounts={f"host:{self.root}/agent": "test"})
         self.assertFalse([line for line in lines if "served" in line])
         #: every machine's CPU tiers read its config as an input: the flag names its file in the injected repository
-        self.assertIn("common --@fsla_devtools//platforms:dev_config=@host_platforms//:local_config/host.json", lines)
+        self.assertIn("common --@fsla_devtools//platforms:dev_config=@host_platforms//:local_config/readers/agent.json", lines)
 
     def test_the_local_backend_hands_a_device_test_its_config_and_the_driver_s_directory(self):
         text = platforms.build_file(platforms.local([CARD]), [], "/usr/lib/wsl/lib")
         backend = text.split("gpu_backend(")[1].split("\n)\n")[0]
-        self.assertIn('config = "local_config/host.json"', backend)
+        self.assertIn('config = "local_config/readers/agent.json"', backend)
         self.assertIn('env = {"LD_LIBRARY_PATH": "/usr/lib/wsl/lib", "TRITON_LIBCUDA_PATH": "/usr/lib/wsl/lib"}', backend)
         #: no requirement: nothing takes it out of the sandbox; the platform's strategies keep it here
         self.assertNotIn("requirements", backend)
@@ -356,7 +356,7 @@ class Platforms(_Config):
     def test_the_real_allowlist_names_the_desk_s_wsl_driver_and_the_default_agent_directory_and_no_lock_directory(self):
         allow = json.loads((ROOT / "bazel" / "hermetic.json").read_text())["mounts"]
         for path in ("/usr/lib/wsl/lib", "/usr/lib/wsl/drivers", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia-uvm",
-                     config.MACHINE["host"]["agent_dir"].default):
+                     config.MACHINE["agent"]["agent_dir"].default):
             self.assertTrue(platforms.declared((path, path), allow), path)
         locks = "/tmp/fsla-locks"
         self.assertFalse(platforms.declared((locks, locks), allow))
@@ -525,9 +525,9 @@ class UnservedHint(_Config):
             text = platforms.unserved_hint(self.BAZEL)
         self.assertIn("serves sm_90a", text)
         self.assertIn("local (sm_86+gpu_exclusive)", text)
-        self.assertIn("host.gpu_platforms names: h100_shared", text)
+        self.assertIn("router.gpu_platforms names: h100_shared", text)
         self.assertIn("only while the router serves an executor", text)
-        self.assertIn("router executors (host.router.executors): none", text)
+        self.assertIn("router executors (router.router.executors): none", text)
         #: a provider's box is the router's to start, at dispatch: nothing to start by hand
         self.assertIn("starts its box on demand", text)
         self.assertNotIn("bazel --gpu start", text)
@@ -536,7 +536,7 @@ class UnservedHint(_Config):
         with mock.patch.object(devices, "configured", return_value=[]):
             text = platforms.unserved_hint(self.BAZEL)
         self.assertIn("this machine's platforms: none", text)
-        self.assertIn("host.gpu_platforms names: none", text)
+        self.assertIn("router.gpu_platforms names: none", text)
 
     def test_other_output_has_no_hint(self):
         self.assertIsNone(platforms.unserved_hint("ERROR: no such target //x:y\n"))

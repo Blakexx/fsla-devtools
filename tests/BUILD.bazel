@@ -156,6 +156,23 @@ tree_test(
 )
 
 tree_test(
+    name = "test_config_split",
+    size = "medium",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_config_split.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/agent:files",
+        "//fsla_devtools/disk:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/locks:files",
+        "//tests:test_config_split.py",
+        "//:tree",
+        "//pins:files",
+    ],
+    git = True,
+)
+
+tree_test(
     name = "test_devices",
     size = "medium",
     cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_devices.py"],
@@ -688,6 +705,7 @@ test_suite(
         ":test_bundle",
         ":test_cells",
         ":test_central_cells",
+        ":test_config_split",
         ":test_devices",
         ":test_diff",
         ":test_disk",

@@ -1419,7 +1419,7 @@ class Drain(_Placement):
         self.assertGreaterEqual(time.time() - began, 0.25)
 
 
-#: the desk's card, as `host.devices` names it, and a need set the stand-in box serves on the same architecture
+#: the desk's card, as `machine.devices` names it, and a need set the stand-in box serves on the same architecture
 CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680-1492-9fcd-4161-d9ef15b0f7bc", "driver": "610.88",
         "compute_cap": "8.6", "memory_mib": 12288}
 SM86 = {"name": "sm86", "arch": "sm_86", "backend": "executor", "grants": ["gpu_exclusive"],

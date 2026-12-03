@@ -26,7 +26,7 @@ dispatch ([placement](placement.md#placement)), from each provider's `price()` a
 and its book. A need set Modal cannot serve is the box's alone (`gpu_clock_lock`: Modal's GPUs lock no clock, and its
 VM runtime takes no GPU). Every provider's entry may also name `price_dph` (its price in place of its own) and `card`
 (the card model its boxes hold). A Nebius entry's settings,
-which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples/dev-config/box/host.json`):
+which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples/dev-config/box/readers/router.json`):
 
 | setting | what it is |
 |---|---|
@@ -135,7 +135,7 @@ own disk.
 
 <a id="the-warm-up"></a>**The warm-up** (`fsla_devtools.graph.warmup`, Blake, 2026-11-29: a provider warms its own cache at start). The
 extracted packages a step reads -- the lock's wheels, the CUDA toolkit, the host toolchain -- are gigabytes the
-provider can fetch from their origins itself, so they never cross the home link. The front door records each workspace's pinned archives (`warmup.record`, in `host.build_cache`'s `warm/`, rewritten when
+provider can fetch from their origins itself, so they never cross the home link. The front door records each workspace's pinned archives (`warmup.record`, in `machine.build_cache`'s `warm/`, rewritten when
 its locks change): the lock's wheels (each `pip.parse`'s requirements lock, its digests matched to URLs by the pip
 facts in MODULE.bazel.lock, the most specific wheel for CPython at the parse's `python_version` on linux x86_64, as
 rules_python selects it) and the archives of the fsla-devtools pins the MODULE.bazel names (the CUDA toolkit's
@@ -160,7 +160,7 @@ from their origins, 6,685 MB stored): the interpreter ~83 MB, fsla's own files ~
 
 **The page-cache read** (T390; T384: the first python action after 19 of 22 Nebius resumes took 230-250 s against 20-90 s later, the worker staging the environment's ~14 GB from the network disk's cold blocks, inferred). A cold start also starts, detached on the box just before the warm-up (`gpu.warm_read`), a read of every file under the box's CAS and layer to /dev/null (`find | ionice -c3 xargs -P4 cat`, at most `WARM_READ_SECS` = 600 s), so the first action's staging reads memory. It is never waited for, never fails a start, and a reused worker starts none.
 
-**Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/host.json`; measured 2026-11-29 in
+**Modal** (`fsla_devtools.graph.box_modal`; `samples/dev-config/modal/readers/router.json`; measured 2026-11-29 in
 fsla-scratch `workflows/c7074ef4/modal-provider-progress.md`). Its calls go through Modal's own client, run by that
 client's interpreter (`box_modal_sdk`), which reads its token from its own config. A box is a Modal Sandbox:
 - **the thin image**: the pinned devbox_base by its digest, openssh-server added without upgrading any of its
@@ -201,7 +201,7 @@ file lock (`.<book>.lock`), so two worktrees booking at once lose no session, an
 it and its directory synced. When `bazel --gpu destroy` books a session, the book is committed in the git checkout that
 holds it, found from the book's own absolute path (never the command's directory or a `GIT_*` variable: a booking made
 by a command running in another repository's worktree commits nowhere else; T344), that file alone, and pushed where
-that commit is the branch's only one ahead of its upstream; a book in no checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/host.json` (Modal by its
+that commit is the branch's only one ahead of its upstream; a book in no checkout is left as it is (`Book.publish`). Shown both ways in `samples/dev-config/modal/readers/router.json` (Modal by its
 ceiling, the box by its path).
 
 <a id="budget"></a>**The budget counts actual dollars** (Blake, 2026-12-02: "The budget should be actual dollars"). The book's
@@ -322,7 +322,7 @@ directory, `gpu.state_path`) names each provider's box, so
 a second start takes the same box, never a second one; a box its own guard stopped is resumed. A BOX IS ITS ROUTER'S
 (T52): the router's state directory is what makes a router one (its lock, its state, its placer, its desk), so a session's
 private router (a dev config and build cache of its own) and the machine's never see each other's boxes, and neither
-refuses the other's starts; a box recorded where an older devtools kept the state (`host.build_cache`'s `gpu/`,
+refuses the other's starts; a box recorded where an older devtools kept the state (`machine.build_cache`'s `gpu/`,
 `gpu.legacy_path`) refuses a start of its kind until that box is ended and its file removed.
 
 ### <a id="preemption"></a>Preemption

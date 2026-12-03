@@ -1,6 +1,6 @@
-"""THE CONTENTS CAP (2026-11-29): the front door trims the repo contents cache (`host.repo_contents_cache`)
-least recently used first to under `host.repo_contents_max_gb` (20) before a build, beside
-Bazel's own age bound (`--repo_contents_cache_gc_max_age`, `host.repo_contents_cache_gc_max_age`).
+"""THE CONTENTS CAP (2026-11-29): the front door trims the repo contents cache (`front_door.repo_contents_cache`)
+least recently used first to under `front_door.repo_contents_max_gb` (20) before a build, beside
+Bazel's own age bound (`--repo_contents_cache_gc_max_age`, `front_door.repo_contents_cache_gc_max_age`).
 
 An entry is `contents/<predeclared inputs hash>/<uuid>/` (the extracted repository) with its `<uuid>.recorded_inputs`
 beside it; Bazel touches the `.recorded_inputs` on every use, so its modification time is the entry's last use. Never
@@ -9,7 +9,7 @@ entries its repositories are extracted in, and a server is live when its `server
 process. An entry a server does not link to is safe to delete: the next fetch that needs it extracts it again.
 
 Cheap when nothing is due: a stamp's time is all a build reads, and the walk runs at most once an `EVERY`, under a lock
-a second trimmer does not wait for. Null `host.repo_contents_max_gb` trims nothing.
+a second trimmer does not wait for. Null `front_door.repo_contents_max_gb` trims nothing.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ GIB = 1024**3
 
 
 def _bazel() -> Path:
-    return Path(config.machine("host.build_cache")) / "bazel"
+    return Path(config.machine("machine.build_cache")) / "bazel"
 
 
 def _running(pid: int) -> bool:
@@ -171,7 +171,7 @@ def trim(contents: Path, max_gb: float, bases: list[Path]) -> tuple[int, int, in
 
 def trim_if_due(now: float | None = None) -> None:
     """The front door's cap: at most once an `EVERY`, under a lock nobody waits for, one line when it deleted any."""
-    cap = config.machine("host.repo_contents_max_gb")
+    cap = config.machine("front_door.repo_contents_max_gb")
     bazel = _bazel()
     contents = config.repo_contents_cache()
     stamp = bazel / "contents-trimmed.stamp"

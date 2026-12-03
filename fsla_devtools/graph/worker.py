@@ -324,7 +324,7 @@ def ensure_image(runtime=None) -> str:
     digest = layer_digest(files)
     tag = image_tag(digest)
     if not runtime.has_image(tag):
-        folder = Path(config.machine("host.build_cache")) / "worker" / f"layer-{digest[:16]}"
+        folder = Path(config.machine("machine.build_cache")) / "worker" / f"layer-{digest[:16]}"
         write_layer(folder, files)
         runtime.build(base_image(), folder, LAYER, tag)
     return tag

@@ -254,7 +254,7 @@ gpu_backend(name = "analysis_backend")
     parents = [":host"],
 ) for arch in ANALYSIS_ARCHS]
 
-#: THE DEV CONFIG A CPU TIER READS (tier.bzl): the front door sets this flag to `@host_platforms//:local_config/host.json`,
+#: THE DEV CONFIG A CPU TIER READS (tier.bzl): the front door sets this flag to `@host_platforms//:local_config/readers/agent.json`,
 #: the locks' keys of this machine's config, so a tier is keyed on them and reads no other; unset (a build by a commit's own
 #: pins), a tier reads the defaults
 label_flag(

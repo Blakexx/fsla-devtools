@@ -20,7 +20,7 @@ WORKER: the desk's one worker, all its cores, one memory part and every card ([t
 written in at setup, its releases in the sandbox's image). An action's key names the action environment's digest alone
 (its `container-image` property): the layer is the worker's, never the action's. The image is built where it is not
 (`worker.ensure_image`, `fsla-worker:<the layer's digest>`, the digest the base's, the releases' pins' and the files'),
-through THE CONTAINER RUNTIME (`fsla_devtools.graph.container`; `host.container_runtime`, `"docker"`, its one
+through THE CONTAINER RUNTIME (`fsla_devtools.graph.container`; `router.container_runtime`, `"docker"`, its one
 implementation; nothing else names a runtime's commands).
 
 THE CONTAINER IS ALWAYS HARDENED (amendment 2): its root filesystem read-only (a tmpfs at `/tmp` and `/run`), no
@@ -51,7 +51,7 @@ under linux-sandbox in a warm worker container starts in 9-19 ms, against 0.45-0
 
 **The desk worker's work directory is emptied when the worker starts** (T324; `worker_program.clear_work`, before NativeLink
 runs): a folder a killed or crashed action left is never collected otherwise, and piled up. Its store is bounded by
-`host.router.desk.work_gb` and evicts least recently used first ([where the caches live](../machine/disk.md#the-cache-tiers)).
+`router.router.desk.work_gb` and evicts least recently used first ([where the caches live](../machine/disk.md#the-cache-tiers)).
 
 ### <a id="the-directory-cache"></a>The directory cache
 
