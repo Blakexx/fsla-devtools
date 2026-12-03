@@ -89,7 +89,7 @@ def main(argv: list[str]) -> int:
     #: the action directory's birth (the launcher's `stat -c %W`, 0 where the filesystem keeps none): when the worker
     #: made it, before it staged the inputs into it
     births = [int(b) for b in a.birth.split()]
-    for up, birth in zip((".", "..", "../.."), births + [0] * 3):
+    for up, birth in zip((".", "..", "../.."), (births + [0] * 3)[:3], strict=True):
         record.setdefault("dirs", []).append({"path": os.path.realpath(up), "mtime": os.stat(up).st_mtime,
                                               "birth": birth or None})
     bundles = sorted(os.path.join(a.bundle, d) for d in os.listdir(a.bundle))

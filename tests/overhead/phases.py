@@ -69,11 +69,13 @@ def main(argv: list[str]) -> int:
     p.add_argument("--record", required=True)
     p.add_argument("--placements")
     a = p.parse_args(argv)
-    found = [s for s in spawns(open(a.log).read()) if s.get("mnemonic") == "OverheadProbe"]
+    with open(a.log) as f:
+        found = [s for s in spawns(f.read()) if s.get("mnemonic") == "OverheadProbe"]
     if not found:
         raise SystemExit(f"{a.log}: no OverheadProbe spawn")
     spawn = found[-1]
-    record = json.load(open(a.record))
+    with open(a.record) as f:
+        record = json.load(f)
     m = spawn.get("metrics", {})
     print(f"probe: runner {spawn.get('runner')}, cache hit {spawn.get('cacheHit')}, started {m.get('startTime')}, "
           f"total {_secs(m.get('totalTime')):.1f} s; box {record.get('host')} up {record.get('uptime_s', 0):.0f} s, "

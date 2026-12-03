@@ -1553,7 +1553,8 @@ class Lifecycle(_Box):
         self.assertEqual(watch.placed("NEBIUS_1", now), 1)
         #: re-placed on another box: the first box's place is the re-place's, not the first's
         with open(log, "a") as f:
-            f.write(json.dumps({"t": now - 5, "op": "done", "operation": "a", "scheduler": "NEBIUS_0", "outcome": "fault"}) + "\n")
+            f.write(json.dumps({"t": now - 5, "op": "done", "operation": "a", "scheduler": "NEBIUS_0",
+                                "outcome": "fault"}) + "\n")
             f.write(json.dumps({"t": now - 4, "op": "place", "operation": "a", "chosen": "NEBIUS_1"}) + "\n")
         self.assertEqual(watch.placed("NEBIUS_0", now), 0)
         self.assertEqual(watch.placed("NEBIUS_1", now), 2)
