@@ -193,6 +193,15 @@ is not checked again for 5 minutes). So a box's output, on this machine's tiers 
 BuildBuddy action reads it, and only that action's inputs go (T101's write-through of every box output, and the
 rewind without end it fixed -- 197 runs of the producer -- are both gone); a box that reads BuildBuddy reads what only
 BuildBuddy holds itself, read-only, on the tier's `providers_key_file` (`router.direct`), never through the router.
+**A refusal is the client's to answer** (T380: fsla's CI failed three ways on one commit, one of them 12 to 2,582 inputs in
+"no store that is up" while a tier blinked): the refusal is `FAILED_PRECONDITION` carrying one `MISSING` violation for each
+input (subject `blobs/[<digest function>/]<hash>/<size>`, the form Bazel's remote client uploads from; the fork's
+`ErrorContext::MissingDigests`; the fork's branch `t380-missing-inputs`, in the pinned release from the release after 1.9.0-fsla.8), so Bazel uploads the blobs the client still holds and retries the step, and a
+build fails only where the client holds none. A copy the presence rule makes that ends short or on a failure that may pass
+(`DATA_LOSS` "Slow store ended before the cache fill was complete", `UNAVAILABLE`, a deadline) is made again from its start,
+three attempts in all with 200 ms doubling between. On a failed CI run the transfer action prints the router's `health:`
+lines (each tier down, why, and when it answered again), the refusals, the failed copies and fills, the ends of
+`supervisor.log` and `drain.log`, and the size of the runner's ssd tier.
 
 <a id="the-desk-worker"></a>**The desk's worker** (Blake, 2026-12-02: the desk runs ONE worker -- all its cores, one memory
 part, every card offered; GPU actions serialize per card by the GPU lock and CPU actions share by the per-action memory
