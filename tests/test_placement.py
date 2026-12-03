@@ -1972,3 +1972,65 @@ class QuietHost(_Placement):
         self.assertEqual(router.routing_properties({"arch": "sm_90a", "grants": ["host_quiet"]}),
                          {"gpu_arch": "sm_90a", "host_quiet": "granted"})
         self.assertIn("sm_90a+host_quiet", platforms.served([{"arch": "sm_90a", "grants": ["host_quiet"]}]))
+
+
+class StartKinds(unittest.TestCase):
+    PIN = "pin-fsla11"
+
+    def sample(self, kind, secs, pin=PIN, **more):
+        return {"kind": kind, "secs": secs, "billed_secs": secs - 25, **({"pin": pin} if pin else {}), **more}
+
+    def test_each_start_kind_is_its_own_median_and_a_sample_under_another_pin_or_none_is_dropped(self):
+        resumes = [self.sample("resume_stopped", s) for s in (100, 110, 120)]
+        creates = [self.sample("from_image", s) for s in (200, 210, 220)]
+        rebuilds = [self.sample("from_image", s, rebuilt=True) for s in (500, 520, 540)]
+        mixed = [*creates, *resumes, *rebuilds]
+        self.assertEqual(placement.start_medians(mixed, "resume_stopped", False, self.PIN), (110, 85))
+        self.assertEqual(placement.start_medians(mixed, "from_image", False, self.PIN), (210, 185))
+        self.assertEqual(placement.start_medians(mixed, "from_image", True, self.PIN), (520, 495))
+        #: today's placements.jsonl shape: two resumes from before the label (fsla.10's 220 s of staging) and one under .11
+        old = [{"kind": "resume_stopped", "secs": 355.3, "billed_secs": 330.4, "new_environment": False},
+               {"kind": "resume_stopped", "secs": 320.9, "billed_secs": 295.0, "new_environment": False}]
+        self.assertIsNone(placement.start_medians([*old, resumes[0]], "resume_stopped", False, self.PIN))
+        self.assertIsNone(placement.start_medians([*old, *resumes[:2]], "resume_stopped", False, "pin-fsla12"))
+        self.assertIsNone(placement.start_medians(old, "resume_stopped", False, self.PIN))
+
+    def placer(self, state, samples, rebuild):
+        from types import SimpleNamespace
+        provider = SimpleNamespace(cold_start_secs=320)
+        book = SimpleNamespace(samples=lambda: samples)
+        placer = placement.Placer.__new__(placement.Placer)
+        with mock.patch("fsla_devtools.graph.gpu.rebuild_owed", return_value=rebuild), \
+                mock.patch("fsla_devtools.graph.gpu.worker_pin", return_value=self.PIN):
+            return placer._start_estimate({"kind": "nebius"}, provider, book, state)
+
+    def test_the_resume_the_create_and_the_rebuild_are_priced_apart_and_the_rebuild_where_it_would_be_triggered(self):
+        samples = [self.sample("resume_stopped", 100)] * 3 + [self.sample("from_image", 200)] * 3
+        stopped = {"state": "stopped"}
+        self.assertEqual(self.placer(stopped, samples, False), (100, 75, "resume_stopped"))
+        self.assertEqual(self.placer(None, samples, False), (200, 175, "from_image"))
+        #: no rebuild sample of its own: the plain create's wait and the measured rebuild (T414: 245 s)
+        self.assertEqual(self.placer(None, samples, True),
+                         (200 + placement.IMAGE_REBUILD_SECS, 175 + placement.IMAGE_REBUILD_SECS,
+                          "from_image with an image rebuild"))
+        rebuilt = [*samples, *[self.sample("from_image", 500, rebuilt=True)] * 3]
+        self.assertEqual(self.placer(None, rebuilt, True), (500, 475, "from_image with an image rebuild"))
+        #: the pin moved under them all: the declared start, plus the rebuild where one is owed
+        gone = [{**c, "pin": "other"} for c in samples]
+        self.assertEqual(self.placer(stopped, gone, False)[:2], (320, 320))
+        self.assertEqual(self.placer(None, gone, True)[:2], (320 + placement.IMAGE_REBUILD_SECS,) * 2)
+
+    def test_an_image_is_owed_a_rebuild_only_where_a_recorded_recipe_differs_from_the_recipe_now(self):
+        from fsla_devtools.graph import gpu
+        entry = {"kind": "nebius", "platforms": [{"name": "h100"}]}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(gpu, "state_path", lambda k=None: Path(tmp) / f"{k}.json"), \
+                mock.patch.object(gpu, "grants_of", return_value={"gpu"}):
+            now = gpu.recipe_digest_of({"gpu"})
+            self.assertFalse(gpu.rebuild_owed(entry, None))
+            gpu.note_image("nebius", "old")
+            self.assertTrue(gpu.rebuild_owed(entry, None))
+            self.assertTrue(gpu.rebuild_owed(entry, {"state": "stopped"}))
+            self.assertFalse(gpu.rebuild_owed(entry, {"state": "stopped", "recipe": now}))
+            gpu.note_image("nebius", now)
+            self.assertFalse(gpu.rebuild_owed(entry, None))
