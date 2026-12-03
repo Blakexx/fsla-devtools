@@ -1,7 +1,7 @@
 # Tests and the gate
 
 ```bash
-bazel test //:gate
+bazel test --config=gate //...
 ```
 
 The gate is ruff, its blank-line family, the tests, the declaration check, the Bazel release check, the doc
