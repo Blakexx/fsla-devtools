@@ -36,7 +36,27 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 | `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
 | `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
 | `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its cap price ($2.50 a GPU-hour, the most a running hour is counted at; $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
+| `max_boxes` | the boxes the entry runs at once (1; Blake, T401: "the same total time just on two boxes, that's fine"): the section below |
 | `billing_contract` | the billing contract whose FOCUS export reconciles the book ([placement](placement.md#placement)); none: the book is not reconciled |
+
+**More than one box of a provider** (`max_boxes`, T401; Blake: GPU steps that queued for one box's card -- clock-locked timed runs
+hold it whole -- may as well run on a second box, "the same total time, just on two boxes"). An entry naming `max_boxes: N` is N
+executors of its kind to the router (`router.providers`): the first named by the kind (`nebius`: its state, `gpu/nebius.json`, as
+before), the others `<kind>-2`, ... (`router.instance_name`), each its own VM, state file and logs, scheduler and worker API
+port (`NEBIUS_<n>`), `own_port`, tunnels and minder, and its own platform registration and file lock (`gpu._lock`), so a second
+box starts while the first does. They share the entry's settings, its book and its budget: every box's minutes are counted in the one
+book, and the steps placed on every box hold the one ceiling, the month's cap and the start's cap (`Placer._assess_box`); the
+price and the credits are read once. Each platform's route is placed among all of them. No other rule is added: the placer's cost
+of a cold box already weighs its start (the cold starts' median, ~5 min resumed, longer created) against the queue a busy box
+has (`Placer._queue`), so a GPU step whose wait for the busy box exceeds a box's start goes to a box that is not up and starts it
+on demand (`bazel --gpu --provider <kind>-2 start`, detached, for a GPU step alone), and a step whose wait is shorter queues; a
+box already starting is waited for and never started again, and no more than `max_boxes` exist. Each box stops by the same idle
+hold, its own minder's (`gpu.mind`: the hold from the cold starts, an idle box stopped, a box that ends itself booked). THE BOX
+AFFINITY (T391) binds a group to one executor and its box id: a group on the second box stays there, and is lost only with that
+box. `bazel --gpu status` lists each box, `--provider <kind>-2` names one, `bazel --gpu boxes` and the box watch list every
+box by its provider's id and name. Modal's entry takes the same key (each sandbox a box: a sandbox's start is the box's); the
+count is a ceiling on boxes the router runs, never a target. A change of `max_boxes` adds or drops executors, so the router
+restarts for it (a drained restart: [the router](router.md#the-router)).
 
 **The box's worker** is [the one worker](worker.md#the-one-worker) (`gpu.worker_spec`: the container `fsla-worker` of the one
 image, every GPU through CDI (`container.Spec.cdi`; A2, found on a box: a proc mount in a user namespace -- every
