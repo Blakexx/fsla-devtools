@@ -628,6 +628,11 @@ SSH_OPTIONS = ("-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o
                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15")
 
 
+#: A TUNNEL'S SSH SURVIVES A STALLED FLOW (T379): it pings every 15 s and is given 8 unanswered (two minutes) before it is
+#: dropped, not ssh's default 3 (45 s), which a busy home link's stall (an upload beside others' builds) can exceed
+TUNNEL_OPTIONS = ("-o", "ServerAliveCountMax=8", "-o", "TCPKeepAlive=yes")
+
+
 def _host_port(address: str) -> tuple[str, list[str]]:
     """A box's address, `host` or `host:port` (a box reached through its provider's TCP tunnel), as ssh takes it."""
     host, _, port = address.rpartition(":") if address.count(":") == 1 else (address, "", "")
@@ -670,7 +675,7 @@ def tunnel_argv(settings: dict, address: str, worker_port: int, box_port: int | 
     port) on the box's loopback; with `own_port`, the box's own disk (`BOX_OWN`) at that port on this machine's."""
     host, port = _host_port(address)
     own = ["-L", f"127.0.0.1:{own_port}:127.0.0.1:{BOX_OWN}"] if own_port else []
-    return ["ssh", "-i", settings["ssh_key"], *port, *SSH_OPTIONS, "-N", "-o", "ExitOnForwardFailure=yes",
+    return ["ssh", "-i", settings["ssh_key"], *port, *SSH_OPTIONS, *TUNNEL_OPTIONS, "-N", "-o", "ExitOnForwardFailure=yes",
             "-R", f"{box_port or worker_port}:127.0.0.1:{worker_port}", *own, f"root@{host}"]
 
 

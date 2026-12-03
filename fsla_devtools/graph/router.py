@@ -154,6 +154,35 @@ DESK_PORT_OFFSET = 9
 #: A PROVIDER'S OWN TIER AS THE ROUTER REACHES IT (`own_store`): its box's own disk, served by its worker's NativeLink on
 #: the box and forwarded to this machine by its first tunnel, at the router's port plus this plus its index
 OWN_PORT_OFFSET = 30
+#: A BOX'S UPLOAD TO THE ROUTER (T379, 2026-12-02: every output a GPU action uploaded failed -- "http2 KeepAliveTimedOut" in
+#: the worker's GrpcStore::write, the router's bytestream write ending "broken pipe" at 1-30 MB): the worker's blobs cross
+#: an ssh tunnel (one TCP flow carried 9-11 MB/s at 77 ms, fsla-scratch cold-inputs-progress.md) into the router's server,
+#: whose HTTP/2 receive windows were hyper's default, 64 KiB a stream and a connection: a stream moves at most a window
+#: a round trip -- 64 KiB / 0.2 s = 0.3 MB/s, 45 MB in 2.5 minutes and 350 MB in 20 -- so a worker's upload sat for
+#: minutes on a flow any stall of the home link (others' builds uploading beside it) could outlast its ping's timeout.
+#: A window of this many MiB a stream (the ssh channel's own window is 2 MiB, so a stream is bound by that, ~10 MB/s at
+#: 0.2 s) moves a blob at the tunnel's rate; a connection's is 4 times it
+UPLOAD_STREAM_WINDOW_MIB = 8
+#: a box's server pings its worker this often and gives it this long to answer (a tunnel's flow may stall a while)
+UPLOAD_PING_SECS, UPLOAD_PING_TIMEOUT_SECS = 15, 120
+#: the rate a tunnel's one flow is counted to carry an upload at, MB/s (measured 9-11 at 77 ms; the least, with margin)
+UPLOAD_MB_S = 8
+
+
+def largest_upload_mb(seconds: float) -> float:
+    """The largest output a box's action can upload in `seconds` at `UPLOAD_MB_S` (one stream of one flow: a blob is one)."""
+    return seconds * UPLOAD_MB_S
+
+
+def upload_listener(address: str) -> dict:
+    """A listener a box's worker uploads to through its tunnels (`UPLOAD_STREAM_WINDOW_MIB`)."""
+    window = UPLOAD_STREAM_WINDOW_MIB * 1024 * 1024
+    return {"http": {"socket_address": address, "advanced_http": {
+        "http2_keep_alive_interval": UPLOAD_PING_SECS, "experimental_http2_keep_alive_timeout": UPLOAD_PING_TIMEOUT_SECS,
+        "experimental_http2_initial_stream_window_size": window,
+        "experimental_http2_initial_connection_window_size": 4 * window}}}
+
+
 #: the AC's local tier (on the slowest tier of this machine, behind its health state), and BuildBuddy's AC behind a
 #: completeness check and its health state
 LOCAL_AC = "LOCAL_AC"
@@ -1021,7 +1050,7 @@ def nativelink_config(router: dict) -> dict:
                 CLOCK_MHZ: "ignore", MEMORY: "ignore"},
                 **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
-                            "listener": {"http": {"socket_address": f"127.0.0.1:{box['worker_port']}"}},
+                            "listener": upload_listener(f"127.0.0.1:{box['worker_port']}"),
                             "services": {"worker_api": {"scheduler": box["scheduler"]},
                                          "cas": [{"instance_name": "", "cas_store": box_cas}],
                                          "ac": [{"instance_name": "", "ac_store": LOCAL_AC}],
