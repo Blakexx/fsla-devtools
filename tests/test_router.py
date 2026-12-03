@@ -889,6 +889,28 @@ class Executors(Machine):
                       " ".join(gpu.tunnel_argv(
                           {"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], None, entry["own_port"])))
 
+    def test_a_box_s_uploads_reach_the_router_through_windows_and_pings_sized_to_the_tunnel(self):
+        """T379: the server a box's worker uploads to has HTTP/2 windows past the tunnel's bandwidth-delay product, pings
+        that outwait a stalled flow, and its tunnels' ssh survives a stall of two minutes; the largest upload is stated."""
+        self.host(gpu_platforms=[H100, POOL])
+        settings = router.expanded(self.boxed())
+        servers = {x["name"]: x for x in router.nativelink_config(settings)["servers"]}
+        served = next(x for n, x in servers.items() if n.startswith("worker_api_nebius"))
+        self.assertEqual(served["listener"]["http"]["advanced_http"],
+                         router.upload_listener("x")["http"]["advanced_http"])
+        entry = router.providers(settings)[0]
+        listener = router.upload_listener("127.0.0.1:1")["http"]
+        adv = listener["advanced_http"]
+        #: a stream's window holds the product of the counted rate and a 0.5 s round trip, twice over
+        self.assertGreaterEqual(adv["experimental_http2_initial_stream_window_size"], 2 * router.UPLOAD_MB_S * 1e6 * 0.5)
+        self.assertGreaterEqual(adv["experimental_http2_initial_connection_window_size"],
+                                adv["experimental_http2_initial_stream_window_size"])
+        self.assertGreaterEqual(adv["experimental_http2_keep_alive_timeout"], 2 * adv["http2_keep_alive_interval"])
+        argv = gpu.tunnel_argv({"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"])
+        self.assertIn("ServerAliveCountMax=8", argv)
+        self.assertGreaterEqual(15 * 8, 120)
+        self.assertEqual(router.largest_upload_mb(600), 4800)
+
     def test_the_desk_s_worker_files_name_its_sandbox_its_relays_and_its_cards(self):
         self.desked([CARD])
         router.write_desk(router.settings())

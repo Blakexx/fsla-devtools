@@ -318,3 +318,11 @@ for real faults. No preemption rate is priced into the router's cost.
 
 Blake (2026-12-01): "Why do we have to manually kill the box, why can't we like tell the router the box timeout or
 something and override the default per command".
+
+THE UPLOAD PATH (T379, 2026-12-02: every output a GPU action uploaded failed, `KeepAliveTimedOut` in the worker's `GrpcStore::write`,
+the router's bytestream write ending "broken pipe" at 1-30 MB): a worker's output crosses its relay and an ssh tunnel into
+the router's worker-API server, whose HTTP/2 receive windows were hyper's 64 KiB, so a stream moved ~0.3 MB/s at the tunnel's
+round trip and sat minutes on a flow a stall of the home link outlasted. That server now has 8 MiB stream and 32 MiB connection
+windows and pings of 15 s with a 120 s timeout (`router.upload_listener`), the tunnels' ssh a two-minute `ServerAlive` budget
+(`gpu.TUNNEL_OPTIONS`), and a blob is counted to move at `router.UPLOAD_MB_S` = 8 MB/s: the largest output an action uploads in
+its time is `router.largest_upload_mb` (600 s: 4,800 MB). The worker's own client keepalive is the fork's, not configurable.
