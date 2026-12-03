@@ -15,7 +15,7 @@ and kept by content in the machine's BUNDLE CACHE (`fsla_devtools.graph.bundle`)
 tag only reads it:
 
 ```python
-environment.bundle(name = "reference", commit = SHA, remote = "https://github.com/Blakexx/fsla.git",
+environment.bundle(name = "reference", commit = SHA, remote = "https://github.com/fsla-org/fsla.git",
                    environment = "reference_env")
 environment.bundle(name = "candidate", worktree_env = "FSLA_CANDIDATE", environment = "candidate_env")
 ```

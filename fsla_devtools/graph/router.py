@@ -274,7 +274,7 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 #: own: NativeLink's config is then the machine config's alone. Moving the router to newer code is a machine config edit;
 #: a front door whose own code is the owner's runs it in-process. Unset (a test's or a scratch dev config), each front
 #: door runs its own, as before
-REMOTE = "https://github.com/Blakexx/fsla-devtools.git"
+REMOTE = "https://github.com/fsla-org/fsla-devtools.git"
 #: THE HAND-OFF'S MARK: set by `ensure` in the one child it hands the start to (the owner's `router start`), naming the
 #: owner it handed to, and taken out of the environment by that child's own `ensure` as it reads it -- so nothing the
 #: router starts (its supervisor, the placer, a box's start, the minder) ever inherits it (T337, 2026-12-02: it leaked
