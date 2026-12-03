@@ -49,10 +49,18 @@ def _bundle_impl(rctx):
         args += ["--commit", rctx.attr.commit]
         what = "commit %s of %s" % (rctx.attr.commit, rctx.attr.remote)
     else:
-        checkout = rctx.getenv(rctx.attr.worktree_env)
-        if checkout:
-            args += ["--checkout", checkout]
-        what = "the checkout its pointer names (`%s`)" % rctx.attr.worktree_env
+        named = rctx.getenv(rctx.attr.worktree_env)
+        if rctx.attr.remote and not named:
+            #: a baseline run names none: the front door resolved the remote's `ref` when it wrote the pointer
+            args += ["--pointed"]
+            what = "the head of %s of %s, as the front door resolved it" % (rctx.attr.ref, rctx.attr.remote)
+        elif rctx.attr.remote and len(named) == 40 and not named.strip("0123456789abcdef"):
+            args += ["--commit", named]
+            what = "commit %s of %s (`%s`)" % (named, rctx.attr.remote, rctx.attr.worktree_env)
+        else:
+            if named:
+                args += ["--checkout", named]
+            what = "the checkout its pointer names (`%s`)" % rctx.attr.worktree_env
     rctx.report_progress("reading bundle %s" % name)
     read = rctx.execute(args, quiet = True)
     if read.return_code != 0:
@@ -76,8 +84,12 @@ BUNDLE_ATTRS = {
     "python": INTERPRETER_ATTR,
     "commit": attr.string(doc = "the commit built, fetched from `remote` into the bundle cache's checkouts"),
     "remote": attr.string(doc = "the repository the commit is fetched from"),
+    "ref": attr.string(default = "master", doc = "with `worktree_env` and `remote`: the branch of `remote` whose head " +
+                                                  "is the bundle when a run names none"),
     "worktree_env": attr.string(doc = "or a local checkout, built in place: the repository environment variable a " +
-                                      "run names it by (`--repo_env=NAME=PATH`), since a module names no machine path"),
+                                      "run names it by (`--repo_env=NAME=PATH`), since a module names no machine path. " +
+                                      "With `remote`, the variable names a checkout (a path) or a commit of `remote` " +
+                                      "(a full sha), and a run naming none is the head of `ref`"),
     "packages": attr.string_list(default = ["//measure:all"], doc = "the target patterns whose timing entries, clock " +
                                                                     "readers and diff sides are exported"),
     "environment": attr.string(mandatory = True, doc = "the `python` tag that composes this bundle's environment from " +

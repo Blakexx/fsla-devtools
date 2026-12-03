@@ -18,12 +18,22 @@ tag only reads it:
 environment.bundle(name = "reference", commit = SHA, remote = "https://github.com/fsla-org/fsla.git",
                    environment = "reference_env")
 environment.bundle(name = "candidate", worktree_env = "FSLA_CANDIDATE", environment = "candidate_env")
+environment.bundle(name = "baseline", worktree_env = "FSLA_BASELINE", remote = "https://github.com/fsla-org/fsla.git",
+                   ref = "master", environment = "baseline_env")
 ```
+
+A tag with a `commit` is a pinned commit; a tag with a `worktree_env` is named by each run: a checkout (`PATH`), and,
+with a `remote`, a BASELINE -- the variable a full commit sha of `remote` (a checkout's path as well), and, the run
+naming none, the head of the remote's `ref` as it is when the command runs (`git ls-remote`, resolved by the front door,
+which writes the pointer; the repository rule reads that pointer). A baseline is never pinned in a module, so no pin
+is moved to release.
 
 ```sh
 bazel --bundle candidate PATH      # build the candidate's bundle from the checkout at PATH, and point this checkout at it
-bazel --bundle reference           # build the reference commit's
+bazel --bundle reference           # build the pinned commit's
+bazel --bundle baseline [PATH|SHA] # a baseline's: a checkout's, a commit's, or the remote ref's head
 bazel build //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the candidate's bundle first, then measures
+bazel build //measure:session --repo_env=FSLA_CANDIDATE=PATH --repo_env=FSLA_BASELINE=SHA_OR_PATH
 ```
 
 **The build** (the front door's `--bundle NAME [PATH]`). A commit is checked out once under the cache

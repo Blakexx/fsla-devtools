@@ -40,6 +40,13 @@ environment.bundle(
     packages = ["//measure:all", "//tests:sides"],
     remote = "https://example.org/fsla.git",
 )
+environment.bundle(
+    name = "baseline",
+    environment = "baseline_env",
+    ref = "main",
+    remote = "https://example.org/fsla.git",
+    worktree_env = "FSLA_BASELINE",
+)
 '''
 
 
@@ -230,20 +237,22 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/h"})
 
     def test_a_module_s_bundle_tags_are_read_with_their_packages(self):
-        candidate, reference = bundle.tags(MODULE)
+        candidate, reference, baseline = bundle.tags(MODULE)
         self.assertEqual(candidate, {"name": "candidate", "environment": "candidate_env",
                                      "worktree_env": "FSLA_CANDIDATE", "packages": ["//measure:all"]})
         self.assertEqual(reference["commit"], "abc")
         self.assertEqual(reference["packages"], ["//measure:all", "//tests:sides"])
+        self.assertEqual(baseline["ref"], "main")
 
     def test_the_pre_step_builds_the_named_checkout_and_a_commit_on_its_first_miss(self):
         with tempfile.TemporaryDirectory() as tmp:
             workspace, cache = Path(tmp) / "bench", Path(tmp) / "bundles"
             workspace.mkdir()
             (workspace / "MODULE.bazel").write_text(MODULE)
-            with mock.patch.object(bundle, "build") as build:
+            with mock.patch.object(bundle, "build") as build, \
+                    mock.patch.object(bundle, "resolve", return_value=("commit", "e" * 40)):
                 bundle.first(workspace, ["//measure:session"], cache, 30)
-                self.assertEqual([c.kwargs.get("commit") for c in build.call_args_list], ["abc"])
+                self.assertEqual([c.kwargs.get("commit") for c in build.call_args_list], ["abc", "e" * 40])
                 build.reset_mock()
                 (cache / ("d" * 64)).mkdir(parents=True)
                 (cache / ("d" * 64) / "manifest.json").write_text("{}")
@@ -251,8 +260,32 @@ class FrontDoor(unittest.TestCase):
                 (workspace / ".bazel/bundles/reference.json").write_text(json.dumps({"commit": "abc",
                                                                                       "digest": "d" * 64}))
                 bundle.first(workspace, ["--repo_env=FSLA_CANDIDATE=/c", "//measure:session"], cache, 30)
-                self.assertEqual([(c.args[1], c.kwargs.get("checkout")) for c in build.call_args_list],
-                                 [("candidate", Path("/c"))])
+                self.assertEqual([(c.args[1], c.kwargs.get("checkout")) for c in build.call_args_list
+                                  if c.args[1] == "candidate"], [("candidate", Path("/c"))])
+
+    def test_a_baseline_is_the_named_commit_or_checkout_and_else_the_remote_s_ref_head(self):
+        sha = "a" * 40
+        self.assertEqual(bundle.resolve(sha, "r", "master"), ("commit", sha))
+        self.assertEqual(bundle.resolve("/w/fsla", "r", "master"), ("checkout", "/w/fsla"))
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = repository(Path(tmp) / "remote")
+            git(remote, "branch", "-m", "trunk")
+            head = git(remote, "rev-parse", "HEAD")
+            self.assertEqual(bundle.resolve(None, str(remote), "trunk"), ("commit", head))
+            with self.assertRaises(bundle.Refused):
+                bundle.resolve(None, str(remote), "nope")
+
+    def test_a_baseline_with_no_name_is_read_from_the_pointer_the_front_door_wrote_never_a_checkout_s(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, out, pointer = Path(tmp) / "c", Path(tmp) / "o", Path(tmp) / "p.json"
+            digest = bundle.put(cache, {}, {}, json.dumps({"files": {}, "packages": []}).encode())
+            point = {"digest": digest, "commit": "f" * 40, "diff_sha256": None, "checkout": None}
+            pointer.write_text(json.dumps(point))
+            out.mkdir()
+            self.assertEqual(bundle.read("baseline", pointer, cache, out, pointed=True)["commit"], "f" * 40)
+            pointer.write_text(json.dumps(point | {"checkout": "/w"}))
+            with self.assertRaises(bundle.Refused):
+                bundle.read("baseline", pointer, cache, out, pointed=True)
 
 
 if __name__ == "__main__":
