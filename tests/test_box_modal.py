@@ -423,6 +423,13 @@ class End(unittest.TestCase):
             done = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=60)
             self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1])["evicted"], 0, done.stderr)
 
+    def test_the_restart_waits_for_nativelink_and_says_what_the_log_holds_when_it_never_comes(self):
+        #: T429: the check was `sleep 1; [ -n pid ]`, a silent exit 1 when a slow sandbox's worker had not spawned nativelink
+        text = box_modal.setup_script({"idle_hold_secs": 420, "cache_max_gb": 50}, "/var/lib/fsla-box")
+        self.assertNotIn('sleep 1; [ -n "$(pid)" ]', text)
+        self.assertIn("seq 75); do [ -n \"$(pid)\" ] && exit 0", text)
+        self.assertIn("tail -n 15 /var/log/fsla-box-worker.log >&2; exit 1", text)
+
     def test_the_setup_writes_the_sandbox_s_programs_with_its_settings(self):
         text = box_modal.setup_script({"idle_hold_secs": 420, "cache_max_gb": 50}, "/var/lib/fsla-box")
         for program in ("fsla-box-worker", "fsla-box-idle", "fsla-box-end"):
