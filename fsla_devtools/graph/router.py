@@ -732,6 +732,20 @@ def _match(props: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in props.items() if k not in CONSUMABLE}
 
 
+#: the boxes a provider entry runs at once where it names no `max_boxes`
+MAX_BOXES = 1
+
+
+def instance_name(kind: str, box_index: int) -> str:
+    """A provider entry's box `box_index` (0 first): the kind itself, else `<kind>-<n>` (n from 2); its state's name."""
+    return kind if box_index == 0 else f"{kind}-{box_index + 1}"
+
+
+def kind_of_name(name: str) -> str:
+    """The provider kind of a box's name (`instance_name`)."""
+    return name.rsplit("-", 1)[0] if name.rsplit("-", 1)[-1].isdigit() else name
+
+
 def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dict]:
     """Each provider entry as the router serves it, in the entries' order: `kind`, `settings`, `platforms` (the
     `host.gpu_platforms` entries it serves, each with `properties`: its exec properties and the routing ones),
@@ -748,7 +762,6 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
         kind = kind_of(e)
         if kind not in PROVIDERS:
             continue
-        index = len(out)
         served = []
         cpu = HOST_PLATFORM in e["platforms"]
         if cpu:
@@ -776,12 +789,19 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
                 raise SystemExit(f"platform {name!r}: {counts} are consumable resources, each a count, got "
                                  f"{ {k: props[k] for k in counts} }")
             served.append({"name": name, "properties": props})
-        out.append({"kind": kind, "settings": {k: v for k, v in e[kind].items() if k != "sandbox"},
-                    "sandbox": list(e[kind].get("sandbox", PROVIDER_SANDBOX[kind])), "platforms": served,
-                    "scheduler": f"{kind.upper()}_{index}",
-                    "worker_port": router["port"] + WORKER_PORT_OFFSET + index, "buildbuddy": direct(router, kind),
-                    "reach": cache_reach.entry_reach(router, kind), "cpu": cpu,
-                    "own_port": router["port"] + OWN_PORT_OFFSET + index})
+        #: UP TO `max_boxes` BOXES AT ONCE (T401): the entry is that many executors of one kind, each its own box --
+        #: its state, tunnels and worker API port, its scheduler (the placer's candidates for each platform) -- the first
+        #: named by the kind (its state file is the kind's, as before), the others `<kind>-2`, ...; they share the
+        #: entry's settings, book and budget
+        for box_index in range(int(e[kind].get("max_boxes", MAX_BOXES))):
+            index = len(out)
+            out.append({"kind": kind, "name": instance_name(kind, box_index),
+                        "settings": {k: v for k, v in e[kind].items() if k != "sandbox"},
+                        "sandbox": list(e[kind].get("sandbox", PROVIDER_SANDBOX[kind])), "platforms": served,
+                        "scheduler": f"{kind.upper()}_{index}",
+                        "worker_port": router["port"] + WORKER_PORT_OFFSET + index, "buildbuddy": direct(router, kind),
+                        "reach": cache_reach.entry_reach(router, kind), "cpu": cpu,
+                        "own_port": router["port"] + OWN_PORT_OFFSET + index})
     #: each provider's platform once, with every scheduler serving it (its placed route's candidates)
     every: dict[str, tuple[tuple[str, ...], dict]] = {}
     for e in out:
@@ -1000,9 +1020,9 @@ def nativelink_config(router: dict) -> dict:
     #: EVERY LIVE COPY, OWN TIERS TOO (T114's open finding, ruled by the presence rule): a provider's box's own disk,
     #: reached through its box while it is up, and the desk executor's working store, each read-only and last -- an
     #: output whose every tier of this machine was down when it was written is served from where it was made
-    own = [own_store(b["kind"]) for b in boxes]
+    own = [own_store(b["name"]) for b in boxes]
     for b in boxes:
-        stores.append({"name": own_store(b["kind"]), **cache_reach.health(f"{b['kind']} own", {"grpc": {
+        stores.append({"name": own_store(b["name"]), **cache_reach.health(f"{b['name']} own", {"grpc": {
             "instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{b['own_port']}"}], "store_type": "cas"}},
             start_down=True)})
     #: each desk worker's own disk, served by its worker through its relay (`desk_workers`), joining once it is up
@@ -1027,7 +1047,8 @@ def nativelink_config(router: dict) -> dict:
     if bb and bb_name in desk["reads"]:
         ac_tiers.append(({"ref_store": {"name": BUILDBUDDY_AC}}, bb_name in desk["writes"], False))
     stores.append({"name": "AC", **cache_reach.chain(ac_tiers)})
-    for box in boxes:
+    #: one served CAS a provider kind, whatever the boxes (`max_boxes`) of its entry
+    for box in {b["kind"]: b for b in reversed(boxes)}.values():
         stores.append({"name": served_cas(box["kind"]), **cache_reach.router_chain(router, box["kind"])})
     services: dict[str, Any] = {"cas": [{"instance_name": "", "cas_store": "CAS"}],
                                 "ac": [{"instance_name": "", "ac_store": "AC"}],
@@ -1041,8 +1062,14 @@ def nativelink_config(router: dict) -> dict:
         placed = routes(router)
         schedulers = {**({"buildbuddy": BUILDBUDDY_SCHEDULER} if bb else {}),
                       **({cache_reach.DESK: DESK_SCHEDULER} if desk_runs(router) else {}),
-                      **{box["kind"]: box["scheduler"] for box in boxes}}
+                      **{box["kind"]: box["scheduler"] for box in reversed(boxes)}}
         reach = cache_reach.presence(router, schedulers)
+        #: a provider entry's every box reads and copies as its entry does (`max_boxes`)
+        by_kind = {box["kind"]: box["scheduler"] for box in reversed(boxes)}
+        for box in boxes:
+            if box["scheduler"] in by_kind.values() or by_kind[box["kind"]] not in reach["children"]:
+                continue
+            reach["children"][box["scheduler"]] = reach["children"][by_kind[box["kind"]]]
         out["schedulers"] = [{"name": ROUTER, "platform_router": {
             "routes": placed, **({"default_scheduler": BUILDBUDDY_SCHEDULER} if bb else {}),
             "child_timeout_s": CHILD_TIMEOUT_SECS, "reach": reach,
