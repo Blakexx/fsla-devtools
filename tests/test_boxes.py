@@ -1224,9 +1224,8 @@ class Lifecycle(_Box):
         worker = next(i for i, c in enumerate(commands) if gpu.BOX_CONFIG in c)
         #: the store loads what is on the box's disk at the worker's start: the warm-up comes first
         self.assertLess(warmed, worker)
-        #: the page-cache read starts with the warm-up, in parallel with it and the worker's boot, never waited for
-        read = commands.index(gpu.warm_read_command())
-        self.assertLess(read, warmed)
+        #: NO PAGE-CACHE READ (T404): the box's disk is the ceiling a read of the whole CAS would share with the staging
+        self.assertFalse([c for c in commands if "xargs" in c and "cat >/dev/null" in c])
         self.assertIn("warm_store.py", self.ssh.call_args_list[warmed].kwargs["stdin"])
         start = gpu.read_state()["start"]
         self.assertEqual(start["warm"]["fetched"], 1)
@@ -1238,29 +1237,6 @@ class Lifecycle(_Box):
         before = len(self.ssh.call_args_list)
         self.assertEqual(gpu.start(30), 0)
         self.assertNotIn("bash -s", [c.args[2] for c in self.ssh.call_args_list[before:]])
-        self.assertNotIn(gpu.warm_read_command(), [c.args[2] for c in self.ssh.call_args_list[before:]])
-
-    def test_the_page_cache_read_returns_at_once_reads_every_file_and_is_bounded(self):
-        with tempfile.TemporaryDirectory() as d:
-            for sub in ("cas/d2", "layer/bin"):
-                os.makedirs(f"{d}/{sub}")
-            for name in ("cas/d2/a", "cas/d2/b c", "layer/bin/x"):
-                with open(f"{d}/{name}", "wb") as f:
-                    f.write(b"x" * 1000)
-            command = gpu.warm_read_command(d, f"{d}/layer", secs=30, jobs=2)
-            self.assertIn("timeout 30", command)
-            self.assertIn("-P 2", command)
-            began = time.time()
-            done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=20)
-            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
-            self.assertLess(time.time() - began, 5)
-            #: a box with neither folder: still exit 0, nothing printed
-            gone = subprocess.run(["bash", "-c", gpu.warm_read_command("/nonexistent-t390", "/nonexistent-t390")],
-                                  capture_output=True, text=True, timeout=20)
-            self.assertEqual((gone.returncode, gone.stderr), (0, ""))
-            #: its read command alone, run in the foreground, reads every file and exits 0
-            read = command.split("sh -c '")[1].split("' >/dev/null 2>&1 </dev/null")[0]
-            self.assertEqual(subprocess.run(["sh", "-c", read], timeout=20).returncode, 0)
 
     def test_the_start_reads_the_box_s_host_agent_s_offer_which_the_placer_reads_for_a_clock_step(self):
         from fsla_devtools import agent
