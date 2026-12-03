@@ -90,7 +90,7 @@ class SessionCase(unittest.TestCase):
         config.reload()
 
     def config(self, host: dict, clock: dict | None = None) -> None:
-        (self.tmp / "config" / "host.json").write_text(json.dumps(host))
+        config.write(host, self.tmp / "config")
         if clock is not None:
             (self.tmp / "config" / "clock.json").write_text(json.dumps(clock))
         config.reload()

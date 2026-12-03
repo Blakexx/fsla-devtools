@@ -6,7 +6,6 @@ worktree tool would free, and its override says why."""
 from __future__ import annotations
 
 import io
-import json
 import os
 import shutil
 import subprocess
@@ -55,9 +54,9 @@ class Machine(unittest.TestCase):
 
     def host(self, keys: dict) -> None:
         (self.root / "config").mkdir(exist_ok=True)
-        (self.root / "config" / "host.json").write_text(json.dumps({
+        config.write({
             "repositories": [str(self.a), str(self.b)], "worktree_cap": 3, "agent_dir": fake_agent.locks_agent(self),
-            "bazel_output_roots": [str(self.outputs)], **keys}))
+            "bazel_output_roots": [str(self.outputs)], **keys}, self.root / "config")
         config.reload()
 
     def repo(self, name: str) -> Path:
@@ -477,9 +476,9 @@ class Downloads(unittest.TestCase):
         self._tmp.cleanup()
 
     def write_host(self, keys: dict) -> None:
-        (self.root / "config" / "host.json").write_text(json.dumps(
+        config.write(
             {"build_cache": str(self.root / "cache"), "repository_cache": str(self.root / "cache" / "bazel" / "repository"),
-             **keys}))
+             **keys}, self.root / "config")
         config.reload()
 
     def download(self, digest: str, days: float | None, kind: str = "sha256") -> Path:
@@ -555,10 +554,10 @@ class Contents(unittest.TestCase):
         self._tmp.cleanup()
 
     def write_host(self, keys: dict) -> None:
-        (self.root / "config" / "host.json").write_text(json.dumps(
+        config.write(
             {"build_cache": str(self.root / "cache"), "repository_cache": str(self.root / "cache" / "bazel" / "repository"),
              "repo_contents_cache": str(self.root / "cache" / "bazel" / "repository" / "contents"),
-             "bazel_output_roots": [str(self.outputs)], **keys}))
+             "bazel_output_roots": [str(self.outputs)], **keys}, self.root / "config")
         config.reload()
 
     def entry(self, name: str, days_ago: float, blocks: int = 1) -> Path:

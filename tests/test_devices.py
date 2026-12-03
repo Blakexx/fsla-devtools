@@ -31,7 +31,7 @@ class Devices(unittest.TestCase):
         self.tmp.cleanup()
 
     def host(self, value):
-        Path(self.tmp.name, "host.json").write_text(json.dumps({"devices": value}))
+        config.write({"devices": value}, Path(self.tmp.name))
         config.reload()
 
     def test_the_key_takes_devices_and_refuses_a_malformed_one(self):

@@ -64,7 +64,7 @@ class Limit(unittest.TestCase):
     def mode(self, which: str, **host) -> None:
         root = self.tmp / f"config-{which}"
         root.mkdir(exist_ok=True)
-        (root / "host.json").write_text(json.dumps({"build_limit": which, "gpu_shared_slots": 2, **host}))
+        config.write({"build_limit": which, "gpu_shared_slots": 2, **host}, root)
         os.environ[config.POINTER] = str(root)
         config.reload()
 

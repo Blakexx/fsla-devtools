@@ -70,7 +70,7 @@ class Configured(unittest.TestCase):
         root = self.tmp / f"config{len(list(self.tmp.glob('config*')))}"
         root.mkdir()
         for section, values in sections.items():
-            #: a reader's file is in `readers/`; `host` is the legacy file every pre-split reader read whole
+            #: a reader's file is in `readers/`
             where = root / config.SPLIT_DIR if section in config.OWNERS else root
             where.mkdir(exist_ok=True)
             (where / f"{section}.json").write_text(json.dumps(values))
@@ -252,8 +252,8 @@ class Reader(Configured):
         self.assertIn("machine", self.read(env, config.MACHINE, owns_directory=False))
         with self.assertRaises(SystemExit):
             self.read(env, config.MACHINE, owns_directory=True)
-        #: the legacy file is declared, and `readers/` is not looked into: the file of a later reader is its own
-        env = self.env(host={}, agent={})
+        #: `readers/` is not looked into: the file of a later reader is its own
+        env = self.env(agent={})
         (Path(env[config.POINTER]) / "readers" / "a_later_reader.json").write_text('{"any": 1}')
         self.read(env, config.MACHINE, owns_directory=True)
 
@@ -277,80 +277,25 @@ class Reader(Configured):
             config.reload()
             os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
 
-    def test_the_legacy_file_is_read_key_by_key_until_a_reader_has_its_own(self):
-        env = self.env(host={"nice": False, "disk_cache": "/x/disk", "remote_jobs": 7, "router": {
-            "cache": [{"name": "ssd", "path": "/x/ssd", "size_gb": 10}], "desk": {"reads": ["ssd"], "writes": ["ssd"]},
-            "devtools": "a" * 40}})
-        read = self.read(env, config.MACHINE, owns_directory=True)
-        legacy = str(Path(env[config.POINTER]) / "host.json")
-        self.assertEqual(read["agent"]["nice"], (False, legacy))
-        self.assertEqual(read["front_door"]["disk_cache"], ("/x/disk", legacy))
-        self.assertEqual(read["router"]["remote_jobs"], (7, legacy))
-        #: the owner commit it kept inside the router is the machine's `devtools`
-        self.assertEqual(read["machine"]["devtools"], ("a" * 40, legacy))
-        #: a reader with a file of its own reads it, not the legacy file
-        (Path(env[config.POINTER]) / "readers").mkdir()
-        (Path(env[config.POINTER]) / "readers" / "agent.json").write_text(json.dumps({"nice": True}))
-        read = self.read(env, config.MACHINE, owns_directory=True)
-        self.assertEqual(read["agent"]["nice"][0], True)
-        self.assertEqual(read["front_door"]["disk_cache"], ("/x/disk", legacy))
-        #: a key no reader declares is refused in the legacy file as it was
-        with self.assertRaises(SystemExit):
-            self.read(self.env(host={"gpu_slots": 3}), config.MACHINE, owns_directory=False)
-
-    def test_the_migration_writes_each_readers_file_and_leaves_the_legacy_one_as_it_is(self):
-        host = {"nice": False, "disk_cache": "/x/disk", "remote_jobs": 7, "build_cache": "/x/cache", "agent_dir": "/x/agent",
-                "router": {"cache": [{"name": "ssd", "path": "/x/ssd", "size_gb": 10}],
-                           "desk": {"reads": ["ssd"], "writes": ["ssd"]}, "devtools": "b" * 40}}
-        env = self.env(host=host)
-        root = Path(env[config.POINTER])
-        before = self.read(env, config.MACHINE, owns_directory=True)
-        legacy_bytes = (root / "host.json").read_bytes()
+    def test_a_leftover_host_json_is_refused_by_name_and_read_by_no_reader(self):
+        #: T413: the single file every reader read whole before the split is retired; a directory that still holds one
+        #: fails every reader, naming the file, instead of running on settings nothing reads
+        env = self.env(agent={"nice": False})
+        (Path(env[config.POINTER]) / "host.json").write_text(json.dumps({"nice": True}))
+        for owns in (True, False):
+            with self.assertRaises(SystemExit) as refused:
+                self.read(env, config.MACHINE, owns_directory=owns)
+            self.assertIn("host.json", str(refused.exception))
+            self.assertIn("retired", str(refused.exception))
         saved = os.environ.get(config.POINTER)
         os.environ[config.POINTER] = env[config.POINTER]
         try:
-            self.assertIn("dry run", config.migrate(dry_run=True)[0])
-            self.assertFalse((root / "readers").exists())
-            config.migrate()
-            #: each key is in its reader's file and nowhere else; the owner commit left the router's value
-            files = {p.stem: json.loads(p.read_text()) for p in (root / "readers").glob("*.json")}
-            self.assertEqual(sorted(files), ["agent", "front_door", "machine", "router"])
-            self.assertEqual(files["agent"], {"agent_dir": "/x/agent", "nice": False})
-            self.assertEqual(files["front_door"], {"disk_cache": "/x/disk"})
-            self.assertEqual(files["machine"], {"build_cache": "/x/cache", "devtools": "b" * 40})
-            self.assertEqual(sorted(files["router"]), ["remote_jobs", "router"])
-            self.assertNotIn("devtools", files["router"]["router"])
-            #: the legacy file is byte for byte as it was, with a copy beside it, so a pre-split reader reads it as before
-            self.assertEqual((root / "host.json").read_bytes(), legacy_bytes)
-            self.assertEqual((root / "host.json.pre-split").read_bytes(), legacy_bytes)
-            self.assertEqual([p.name for p in root.glob("*.json")], ["host.json"])
-            #: the values every reader sees are what they were
-            after = self.read(env, config.MACHINE, owns_directory=True)
-            values = {s: {k: v[0] for k, v in keys.items()} for s, keys in before.items()}
-            values["router"]["router"] = {k: v for k, v in values["router"]["router"].items() if k != "devtools"}
-            self.assertEqual({s: {k: v[0] for k, v in keys.items()} for s, keys in after.items()}, values)
-            #: once only
+            config.reload()
             with self.assertRaises(SystemExit):
-                config.migrate()
+                config.machine("agent.nice")
         finally:
             config.reload()
             os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
-
-    def test_a_pre_split_reader_is_not_stranded_by_the_new_files(self):
-        #: what every earlier devtools did: its `*.json` glob, strict on its sections' keys, and the whole `host.json`
-        env = self.env(host={"nice": False, "disk_cache": "/x/disk"})
-        root = Path(env[config.POINTER])
-        saved = os.environ.get(config.POINTER)
-        os.environ[config.POINTER] = env[config.POINTER]
-        try:
-            config.migrate()
-            (root / "readers" / "router.json").write_text(json.dumps({"a_later_router_only_key": 1}))
-        finally:
-            config.reload()
-            os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
-        declared = {"host", "clock", "store", "toolchain", "workspace"}
-        self.assertEqual([p.name for p in root.glob("*.json") if p.stem not in declared], [])
-        self.assertEqual(sorted(json.loads((root / "host.json").read_text())), ["disk_cache", "nice"])
 
     def test_the_router_s_keys_are_asked_of_its_owner_by_any_other_code_and_read_by_the_owner_itself(self):
         env = self.env(router={"remote_jobs": 33})

@@ -8,8 +8,8 @@ key takes the declared default.
 `MACHINE` is the part every FSLA repository shares, ONE FILE A READER (T406; `OWNERS`, in `readers/`): `machine` (the
 coordinates the router and the front door share), `agent` (the host agent and its lock clients), `front_door` and
 `router`, the clock's levels (`clock`) and the measurements store (`store`) -- and `machine(key)` reads the one file its
-key names, and no other. The legacy `host.json` every pre-split reader read whole is still read, key by key, where a
-section has no file of its own, until `python -m fsla_devtools.config migrate` has written them. A repository with
+key names, and no other. The single `host.json` every reader read whole before T406 is gone (T413): a directory that
+still holds one is refused by name (`RETIRED`). A repository with
 sections of its own reads its whole schema with `read(schema, owns_directory=True)`, which also refuses a file no
 section declares (fsla's `tools/dev_config.py`).
 
@@ -268,8 +268,9 @@ _NEW = {"devtools": Key("commit?", None, "the fsla-devtools commit the machine's
                         "Null: each service runs the code that starts it")}
 assert sorted(k for keys in OWNERS.values() for k in keys) == sorted({*_HOST, *_NEW}), "every key has one owner"
 
-#: the legacy file the split replaces (see `read`): readable by the new code while a pin before the split exists
-LEGACY = "host"
+#: the file the split replaced (T406) and T413 retired: never read, and refused by name where it is found, so a machine
+#: that still has one is told to remove it instead of running on settings nothing reads any more
+RETIRED = "host.json"
 #: the files the router's own code reads (`router`'s, the coordinates it shares and the agent's)
 ROUTER_FILES = ("router", "machine", "agent")
 SPLIT_DIR = "readers"
@@ -365,50 +366,32 @@ def split_dir() -> Path:
 
 
 def file(section: str) -> Path:
-    """The file a section is read from now, for a message: its own under `readers/` where there is one, else the legacy
-    `host.json` where that holds the section's keys (the pre-split layout), else the file it would be written to."""
-    own, legacy = split_dir() / f"{section}.json", directory() / f"{LEGACY}.json"
-    if section in OWNERS and not own.exists() and legacy.exists():
-        return legacy
-    return own if section in OWNERS else directory() / f"{section}.json"
+    """The file a section is read from, for a message: its own under `readers/`, else the file it would be written to."""
+    return split_dir() / f"{section}.json" if section in OWNERS else directory() / f"{section}.json"
 
 
-def _legacy_doc(section: str) -> dict | None:
-    """The part of the legacy `host.json` a split section owns, or None where there is no such file. The file is read
-    by every section, tolerantly of the keys other sections own (a pre-split reader validated them) but refusing a key no
-    section declares -- the same typo check -- and `devtools` is the owner commit it kept inside the router."""
-    path = directory() / f"{LEGACY}.json"
-    if not path.exists():
-        return None
-    host = json.loads(path.read_text())
-    known = {k for names in OWNERS.values() for k in names} - set(_NEW)
-    unknown = sorted(set(host) - known)
-    if unknown:
-        raise SystemExit(f"{path}: undeclared key(s) {unknown}; declared: {sorted(known)}")
-    doc = {k: v for k, v in host.items() if k in OWNERS[section]}
-    if section == "machine" and isinstance(host.get("router"), dict) and host["router"].get("devtools"):
-        doc["devtools"] = host["router"]["devtools"]
-    return doc
+def _refuse_retired() -> None:
+    """A `host.json` in the directory is refused by name: nothing reads it, and ignoring it would leave a machine's
+    settings looking in force (a stale `build_limit`, a router's tiers) while the readers took the defaults."""
+    old = directory() / RETIRED
+    if old.exists():
+        raise SystemExit(f"{old}: retired (T413), no reader reads it; its keys are in {split_dir()}/<file>.json "
+                         f"({', '.join(f'{k}.json' for k in OWNERS)}, by `OWNERS`): move them there and remove it")
 
 
-def _section_doc(section: str) -> tuple[dict, str, bool]:
-    """`(the section's keys as its file holds them, the file's path or "default", whether it is the legacy file's)`."""
-    if section not in OWNERS:
-        path = directory() / f"{section}.json"
-        return (json.loads(path.read_text()) if path.exists() else {}), str(path), False
-    own = split_dir() / f"{section}.json"
-    if own.exists():
-        return json.loads(own.read_text()), str(own), False
-    legacy = _legacy_doc(section)
-    return (legacy, str(directory() / f"{LEGACY}.json"), True) if legacy is not None else ({}, str(own), False)
+def _section_doc(section: str) -> tuple[dict, str]:
+    """`(the section's keys as its file holds them, the file's path)`; no file is no keys."""
+    _refuse_retired()
+    path = file(section)
+    return (json.loads(path.read_text()) if path.exists() else {}), str(path)
 
 
 def _read_section(section: str, keys: dict[str, Key]) -> dict[str, tuple[Any, str]]:
-    doc, path, legacy = _section_doc(section)
+    doc, path = _section_doc(section)
     unknown = sorted(set(doc) - set(keys))
     if unknown:
         raise SystemExit(f"{path}: undeclared key(s) {unknown}; declared: {sorted(keys)}")
-    if section == "router" and not legacy and isinstance(doc.get("router"), dict) and "devtools" in doc["router"]:
+    if section == "router" and isinstance(doc.get("router"), dict) and "devtools" in doc["router"]:
         raise SystemExit(f"{path}: router.devtools moved to machine.json's devtools (the commit every machine "
                          "service runs from)")
     out = {name: (_check(section, name, key, doc[name]), path) if name in doc
@@ -424,13 +407,14 @@ def _read_section(section: str, keys: dict[str, Key]) -> dict[str, tuple[Any, st
 
 def read(schema: dict[str, dict[str, Key]], *, owns_directory: bool) -> dict[str, dict[str, tuple[Any, str]]]:
     """Every section's every key as `(value, source)`: the file it was read from, or "default". `owns_directory`: the
-    schema declares every file the directory may hold, so an undeclared one is refused (the legacy `host.json` is
-    allowed, and `readers/` is not looked into: each reader's file there is its own reader's)."""
+    schema declares every file the directory may hold, so an undeclared one is refused (`readers/` is not looked
+    into: each reader's file there is its own reader's)."""
     root = directory()
+    _refuse_retired()
     if owns_directory and root.exists():
         #: `readers/` is no business of the directory's owner: a reader of a later commit has a file there that this one
         #: must not refuse
-        stray = sorted(p.name for p in root.glob("*.json") if p.stem not in schema and p.stem != LEGACY)
+        stray = sorted(p.name for p in root.glob("*.json") if p.stem not in schema)
         if stray:
             raise SystemExit(f"{root}: undeclared config file(s) {stray}; declared: {sorted(schema)}")
     return {section: _read_section(section, keys) for section, keys in schema.items()}
@@ -443,7 +427,7 @@ def _router_facts() -> dict[str, Any] | None:
     """THE ROUTER'S FILE IS THE ROUTER'S OWNER'S TO READ (T406): the code of any other commit -- a front door, a
     repository's check -- may predate a key the file holds, so it never reads that file and asks the owner's code
     (`python -m fsla_devtools.config facts router` in the owner's checkout, `machine.devtools`) for the router's values.
-    None where this process reads them itself: no `readers/router.json` yet (the legacy file, read by every reader), no
+    None where this process reads them itself: no `readers/router.json` yet no
     owner named, or an owner whose code is this process's."""
     if not (split_dir() / "router.json").exists():
         return None
@@ -501,63 +485,53 @@ def reload() -> None:
     _cache.clear()
 
 
-# -- the migration and the owner's facts --------------------------------------------------------------------------------
+# -- writing and reading the files whole (a test's, a tool's) -----------------------------------------------------------
 
 
-def split_legacy(host: dict, *, devtools: str | None = None) -> dict[str, dict]:
-    """The per-reader files' contents from a legacy `host.json`'s: each key to the file that owns it, and the router's
-    owner commit out of the router's value and into `machine.devtools` (`devtools` where given)."""
-    known = {k for names in OWNERS.values() for k in names} - set(_NEW)
-    unknown = sorted(set(host) - known)
+def split(keys: dict) -> dict[str, dict]:
+    """The files' contents for a machine config given as one flat dict of keys: each key to the file that owns it (a
+    key no file owns is refused; the owner commit `router.devtools` goes to `machine.devtools`, the machine's). What a test
+    of one reader writes into a directory, and `merged` reads back."""
+    owned = {k for names in OWNERS.values() for k in names}
+    unknown = sorted(set(keys) - owned)
     if unknown:
-        raise SystemExit(f"host.json: undeclared key(s) {unknown}; declared: {sorted(known)}")
-    files = {section: {k: v for k, v in host.items() if k in names} for section, names in OWNERS.items()}
+        raise SystemExit(f"undeclared key(s) {unknown}; declared: {sorted(owned)}")
+    files = {section: {k: v for k, v in keys.items() if k in names} for section, names in OWNERS.items()}
     router = files["router"].get("router")
-    owner = router.pop("devtools", None) if isinstance(router, dict) else None
-    commit = devtools or owner
-    if commit:
-        files["machine"]["devtools"] = commit
+    if isinstance(router, dict) and "devtools" in router:
+        files["router"]["router"] = {k: v for k, v in router.items() if k != "devtools"}
+        files["machine"]["devtools"] = router["devtools"]
     return {section: doc for section, doc in files.items() if doc}
 
 
-def migrate(*, devtools: str | None = None, dry_run: bool = False) -> list[str]:
-    """THE ONE-SHOT MIGRATION (T406): writes `readers/<file>.json` for each reader from the legacy `host.json`, which
-    is left as it is (a copy is kept beside it as `host.json.pre-split`; it is deleted afterwards, every repository
-    being repinned by then). Refuses where `readers/` holds a file already, and checks what it wrote by
-    reading it back through the strict readers. Returns what it did, a line each."""
-    root, legacy = directory(), directory() / f"{LEGACY}.json"
-    if not legacy.exists():
-        raise SystemExit(f"{legacy} does not exist: nothing to migrate")
-    held = sorted((root / SPLIT_DIR).glob("*.json"))
-    if held:
-        raise SystemExit(f"{root / SPLIT_DIR} holds {[p.name for p in held]} already: migrated once, edit them there")
-    files = split_legacy(json.loads(legacy.read_text()), devtools=devtools)
-    lines = [f"{SPLIT_DIR}/{section}.json: {sorted(doc)}" for section, doc in files.items()]
-    if dry_run:
-        return ["(dry run, nothing written)", *lines]
-    backup = root / f"{LEGACY}.json.pre-split"
-    if not backup.exists():
-        backup.write_bytes(legacy.read_bytes())
-    (root / SPLIT_DIR).mkdir(exist_ok=True)
-    for section, doc in files.items():
-        (root / SPLIT_DIR / f"{section}.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+def write(keys: dict, root: Path | None = None) -> None:
+    """`keys` (see `split`) as the files of `root`'s `readers/` (the config directory by default), every file there
+    replaced and none left over; the cache is forgotten."""
+    where = (root or directory()) / SPLIT_DIR
+    where.mkdir(parents=True, exist_ok=True)
+    for old in where.glob("*.json"):
+        old.unlink()
+    for section, doc in split(keys).items():
+        (where / f"{section}.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
     reload()
-    for section, keys in MACHINE.items():  # what was written reads back under every reader's strict schema
-        _read_section(section, keys)
-    return [f"backed up {legacy.name} as {backup.name}", *lines]
+
+
+def merged(root: Path | None = None) -> dict:
+    """The keys of every file of `root`'s `readers/`, as one flat dict (what `write` took)."""
+    out: dict = {}
+    for path in sorted(((root or directory()) / SPLIT_DIR).glob("*.json")):
+        out.update(json.loads(path.read_text()))
+    return out
+
+
+# -- the owner's facts ---------------------------------------------------------------------------------------------
 
 
 def main(argv: list[str]) -> int:
     """`facts router`: the router's keys as this checkout's code reads them, as JSON on stdout (a front door's question
-    to the router's owner); `migrate [--devtools COMMIT] [--dry-run]`: the one-shot migration."""
+    to the router's owner)."""
     if argv[:2] == ["facts", "router"]:
         print(json.dumps({k: v[0] for k, v in _read_section("router", MACHINE["router"]).items()}, sort_keys=True))
-        return 0
-    if argv[:1] == ["migrate"]:
-        rest = argv[1:]
-        owner = rest[rest.index("--devtools") + 1] if "--devtools" in rest else None
-        for line in migrate(devtools=owner, dry_run="--dry-run" in rest):
-            print(line)
         return 0
     print(main.__doc__, file=sys.stderr)
     return 2
@@ -567,6 +541,5 @@ if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 
 
-__all__ = ["LEGACY", "MACHINE", "OWNERS", "POINTER", "ROUTER_FILES", "SPLIT_DIR", "Key", "directory",
-           "file", "machine", "migrate", "read", "reload", "repo_contents_cache", "repository_cache", "split_dir",
-           "split_legacy"]
+__all__ = ["MACHINE", "OWNERS", "POINTER", "RETIRED", "ROUTER_FILES", "SPLIT_DIR", "Key", "directory", "file",
+           "machine", "merged", "read", "reload", "repo_contents_cache", "repository_cache", "split", "split_dir", "write"]

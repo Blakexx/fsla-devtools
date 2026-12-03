@@ -121,7 +121,7 @@ class _Modal(unittest.TestCase):
                  "router": declared({"port": 50351, "cache": [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors}),
                  "gpu_platforms": gpu_platforms or [SHARED, EXCLUSIVE]}
-        (self.root / "host.json").write_text(json.dumps(value))
+        config.write(value, self.root)
         config.reload()
 
     def provider(self, **more) -> box_modal.Modal:

@@ -56,8 +56,8 @@ class AgentCase(unittest.TestCase):
     def env(self, host: dict | None = None, clock: dict | None = None) -> dict:
         where = self.root / f"config{len(list(self.root.glob('config*')))}"
         where.mkdir()
-        (where / "host.json").write_text(json.dumps({"agent_dir": str(self.root / "agent"), "nice": False,
-                                                     "scratch": str(self.root / "scratch")} | (host or {})))
+        config.write({"agent_dir": str(self.root / "agent"), "nice": False,
+                                                     "scratch": str(self.root / "scratch")} | (host or {}), where)
         if clock is not None:
             (where / "clock.json").write_text(json.dumps(clock))
         return fake_agent.env_for(where)

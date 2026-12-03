@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class _Config(unittest.TestCase):
-    """A dev config of its own, `host.json` written by `host`."""
+    """A dev config of its own, its files written by `host`."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -44,9 +44,9 @@ class _Config(unittest.TestCase):
         #: the host agent's directory is the test's own, where no agent answers unless the test starts one; the router a
         #: desk that runs no step (a cache-only router, so this machine's platform holds its device: `routed_cards`)
         #: unless the test names its own
-        (self.root / "host.json").write_text(json.dumps({"build_cache": str(self.root / "cache"),
+        config.write({"build_cache": str(self.root / "cache"),
                                                          "agent_dir": str(self.root / "agent"),
-                                                         "router": self.desk_idle(), **keys}))
+                                                         "router": self.desk_idle(), **keys}, self.root)
         config.reload()
 
     def desk_idle(self, executors: bool = False) -> dict:

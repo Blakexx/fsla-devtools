@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import os
 import tempfile
 import unittest
@@ -22,8 +21,8 @@ class Machine(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         self.tools, self.link = self.root / "tools", self.root / "bin" / "bazel"
         (self.root / "config").mkdir()
-        (self.root / "config" / "host.json").write_text(json.dumps({"tools_dir": str(self.tools),
-                                                                    "bazel": str(self.link)}))
+        config.write({"tools_dir": str(self.tools),
+                                                                    "bazel": str(self.link)}, self.root / "config")
         patcher = mock.patch.dict(os.environ, {config.POINTER: str(self.root / "config")})
         patcher.start()
         self.addCleanup(patcher.stop)

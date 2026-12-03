@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from fsla_devtools import config
 from fsla_devtools.graph import front_door
 
 STUB = front_door.CHECKOUT / "bazel" / "bazel"
@@ -73,7 +74,7 @@ class Stub(unittest.TestCase):
         self.config = self.root / "config"
         self.config.mkdir()
         self.cache = self.root / "cache"
-        (self.config / "host.json").write_text(json.dumps({"build_cache": str(self.cache)}))
+        config.write({"build_cache": str(self.cache)}, self.config)
 
     def tearDown(self):
         for folder, _folders, _files in os.walk(self.root):

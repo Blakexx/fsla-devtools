@@ -70,7 +70,7 @@ class _Box(unittest.TestCase):
                  "router": declared({"port": 50151, "cache": cache or [{"path": str(self.root / "tier"), "size_gb": 4}],
                             "executors": executors}),
                  "gpu_platforms": [SHARED, EXCLUSIVE], **keys}
-        (self.root / "host.json").write_text(json.dumps(value))
+        config.write(value, self.root)
         config.reload()
 
 
@@ -1046,11 +1046,18 @@ class Lifecycle(_Box):
         carries no mark."""
         from fsla_devtools.graph import front_door, placement
 
-        doc = json.loads((self.root / "host.json").read_text())
+        doc = config.merged(self.root)
         #: the machine config names an owner that is neither this code nor the workspace's (the pin moved on)
         doc["router"]["devtools"] = "7ac74d4aba1a0918f502687bfc2f86c21fc3d237"
-        (self.root / "host.json").write_text(json.dumps(doc))
+        config.write(doc, self.root)
         config.reload()
+        #: the owner's checkout, as the stub makes one (its code is asked for the router's values)
+        import shutil
+
+        tree = Path(config.machine("machine.build_cache")) / "devtools" / doc["router"]["devtools"]
+        for part in ("fsla_devtools", "bazel", "pins"):
+            shutil.copytree(front_door.CHECKOUT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
+        (tree.parent / f"{tree.name}.complete").touch()
         stale = {router.OWNER_RUN: "a3267c4ef822772fb00c0cc4344794794192ed5a"}
         #: the placer's spawn of the start: the router's code, no mark, whatever the router's own environment held
         with mock.patch.dict(os.environ, stale), mock.patch.object(placement.subprocess, "Popen") as popen:
