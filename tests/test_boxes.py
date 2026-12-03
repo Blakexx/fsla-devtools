@@ -1051,13 +1051,6 @@ class Lifecycle(_Box):
         doc["router"]["devtools"] = "7ac74d4aba1a0918f502687bfc2f86c21fc3d237"
         config.write(doc, self.root)
         config.reload()
-        #: the owner's checkout, as the stub makes one (its code is asked for the router's values)
-        import shutil
-
-        tree = Path(config.machine("machine.build_cache")) / "devtools" / doc["router"]["devtools"]
-        for part in ("fsla_devtools", "bazel", "pins"):
-            shutil.copytree(front_door.CHECKOUT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
-        (tree.parent / f"{tree.name}.complete").touch()
         stale = {router.OWNER_RUN: "a3267c4ef822772fb00c0cc4344794794192ed5a"}
         #: the placer's spawn of the start: the router's code, no mark, whatever the router's own environment held
         with mock.patch.dict(os.environ, stale), mock.patch.object(placement.subprocess, "Popen") as popen:
@@ -1068,7 +1061,8 @@ class Lifecycle(_Box):
         self.assertEqual(env["PYTHONPATH"], str(front_door.CHECKOUT))
         self.assertEqual(popen.call_args.args[0][1:4], ["-m", "fsla_devtools.graph.gpu", "--provider"])
         #: the start itself, under the mark and the moved owner: the box starts, and no router start runs in it
-        with mock.patch.dict(os.environ, stale):
+        #: (the owner's checkout is not fetched here: the router's values are read from the file by this code)
+        with mock.patch.dict(os.environ, stale), mock.patch.object(config, "_router_facts", return_value=None):
             self.assertEqual(gpu.start(30, "nebius", 600, "4193c781f633"), 0)
         self.ensure.assert_not_called()
         self.assertEqual([c[0] for c in self.fake.calls], ["start"])
