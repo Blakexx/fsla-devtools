@@ -331,5 +331,5 @@ windows are 2 MiB a stream and 2 MiB a connection, the queue a ping waits behind
 measured rate), with pings of 15 s and a 120 s timeout (`router.upload_listener`); the worker's own client pings every
 30 s with a 60 s timeout on each endpoint (`gpu.WORKER_PING_SECS`, `gpu.WORKER_PING_TIMEOUT_SECS`); the tunnels' ssh has
 a two-minute `ServerAlive` budget (`gpu.TUNNEL_OPTIONS`). A blob is one stream of one flow, counted at `router.UPLOAD_MB_S`
-= 0.3 MB/s: the largest output an action uploads in its time is `router.largest_upload_mb` (600 s, the worker's upload
-limit: 180 MB).
+= 2.5 MB/s (0.3 MB/s under CUBIC, T393; the box sends with BBR and fq, `gpu.net_step`, T396): the largest output an action uploads in its time is `router.largest_upload_mb` (600 s, the worker's upload
+limit: 1500 MB).
