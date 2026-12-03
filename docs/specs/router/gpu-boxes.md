@@ -34,6 +34,7 @@ which the router holds to the provider's schema (`box_nebius.SETTINGS`; `samples
 | `image`, `policy`, `project`, `subnet` | the image family the box boots from (the project's own: the prepared image), the spot pricing policy, where the box lives |
 | `book`, `ceiling`, `log` | the spend book (`{"ceiling", "billed"?, "sessions"}`, every session in actual dollars: [the budget](#budget); by default `books/nebius.json` in the dev config's directory, made with `ceiling`: the spend book, below) and the API log |
 | `idle_secs`, `idle_max_secs` | every provider's: the idle hold in place of its cold starts' median, and its most (600 s): the idle hold, below |
+| `stopped_keep_secs` | every provider's: how long its last box stays stopped before the router ends it (21600 s): [the scaler's down](#stopped-lifetime) |
 | `ssh_key` | the key root on the box takes (its `.pub` goes into cloud-init) |
 | `platform`, `preset`, `disk_gib`, `max_dph`, `disk_dph`, `minutes`, `cli` | the box's shape (`gpu-h100-sxm`, `1gpu-16vcpu-200gb`, 100 GiB), its cap price ($2.50 a GPU-hour, the most a running hour is counted at; $0.02 the disk), a start's cap, its absolute end (720 min, 12 hours: both idle guards proven on a real box, 2026-11-29 -- the minder stopping the idle box at its hold, and, the desk gone mid-session, the box powering itself off at its own; a start by hand books its whole cap as its worst case, so a book under $30 of headroom names a shorter `minutes`), the CLI |
 | `max_boxes` | the boxes the entry runs at once (1; Blake, T401: "the same total time just on two boxes, that's fine"): the section below |
@@ -359,3 +360,20 @@ measured rate), with pings of 15 s and a 120 s timeout (`router.upload_listener`
 a two-minute `ServerAlive` budget (`gpu.TUNNEL_OPTIONS`). A blob is one stream of one flow, counted at `router.UPLOAD_MB_S`
 = 2.5 MB/s (0.3 MB/s under CUBIC, T393; the box sends with BBR and fq, `gpu.net_step`, T396): the largest output an action uploads in its time is `router.largest_upload_mb` (600 s, the worker's upload
 limit: 1500 MB).
+
+### <a id="stopped-lifetime"></a>The scaler's down
+
+A box's lifetime is the router's alone (Blake, 2026-12-03, T415). Scale-up is T401's (`max_boxes`: another box where steps
+wait on a busy one longer than a box starts). Scale-down has no timer: when a box's idle hold ends (the minder's check) it is DESTROYED if it is an extra box -- another box of its provider's entry, earlier in the
+entry's order, holds a state (`gpu.is_extra`) -- and STOPPED if it is the provider's first or only one. The provider's last
+box is therefore never destroyed for being idle: it stops (a running box lives to its lifetime, `minutes`, 12 hours, and is retired as ever), and the next demand resumes it or creates from the image. A box already stopped and extra (a spare left by a
+burst) is destroyed by the same rule at the router's next poll (`boxpoll.expired`, every 60 s). The provider's last box,
+once STOPPED longer than `stopped_keep_secs` (21600 s, 6 hours), is ended too, by the same destroy; a running box is never
+ended by it and lives to its lifetime cap. The number: a stopped Nebius VM bills its 100 GiB disk, $0.02 an hour; a new VM
+in place of a resume costs about 3 minutes of a running hour ($2.50 at the cap) for its create-to-worker time and its cold
+first action, about $0.12 and the wait, so the disk costs as much as one create's extra after 6 hours. Stopped since its
+`stop` event in the box log, else (its guard powered it off; an image saved from it) since the poll first saw it so. The poll's destroy is `gpu.destroy` with
+`expired`: under the box's lock, only while two reads of the provider still say STOPPED (a start that resumed it meanwhile
+wins); it books the session (`destroyed_for`), writes the `end` (`by` `stopped_expiry`), and leaves the box's image, a
+family's resource of its own, untouched. A box no state names is never destroyed. `bazel --gpu boxes` shows how long a
+stopped box has been stopped.

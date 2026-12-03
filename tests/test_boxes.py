@@ -1117,17 +1117,17 @@ class Lifecycle(_Box):
         with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
                 mock.patch.object(gpu, "close_tunnel"):
             self.assertEqual(gpu.mind("nebius-2"), 0)
-        self.assertIn(("stop", "vm-2"), self.fake.calls)
-        self.assertNotIn(("stop", "vm-1"), self.fake.calls)
-        self.assertEqual((gpu.read_state("nebius-2")["state"], gpu.read_state("nebius")["state"]), ("stopped", "running"))
-        #: the first box ends alone too, its session booked into the entry's one book beside the second's
+        #: THE SCALER'S DOWN (T415): the extra box, its idle hold ended, is destroyed, never stopped; the first is not
+        self.assertIn(("destroy", "vm-2"), self.fake.calls)
+        self.assertNotIn(("stop", "vm-2"), self.fake.calls)
+        self.assertNotIn(("destroy", "vm-1"), self.fake.calls)
+        self.assertEqual((gpu.read_state("nebius-2"), gpu.read_state("nebius")["state"]), (None, "running"))
+        #: the first box, now the provider's last, is stopped at its hold, its session booked beside the second's
         with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
                 mock.patch.object(gpu, "close_tunnel"):
             self.assertEqual(gpu.mind("nebius"), 0)
         self.assertIn(("stop", "vm-1"), self.fake.calls)
-        with mock.patch.object(gpu, "close_tunnel"):
-            self.assertEqual(gpu.destroy("nebius-2"), 0)
-        self.assertIsNone(gpu.read_state("nebius-2"))
+        self.assertNotIn(("destroy", "vm-1"), self.fake.calls)
         self.assertEqual(gpu.read_state("nebius")["state"], "stopped")
         self.assertEqual(len(json.loads(self.book.read_text())["sessions"]), 1)
 
@@ -1974,6 +1974,112 @@ class Poll(unittest.TestCase):
                 self.assertEqual(poll.once(), [])
                 self.assertEqual(poll.once(), [])
         self.assertEqual((good.asked, bad.asked), (2, 2))
+
+    def test_a_stopped_extra_box_is_due_and_the_last_only_past_its_keep_and_a_running_or_unheld_never(self):
+        from fsla_devtools.graph import boxpoll
+
+        t = self.T
+        records = [{"t": t, "op": "box", "event": "start", "provider": "nebius", "box": "a", "name": "n"},
+                   {"t": t + 10, "op": "box", "event": "stop", "provider": "nebius", "box": "a", "dollars": 1.0}]
+        listed = {"nebius": [{"id": "a", "state": "STOPPED"}, {"id": "b", "state": "STOPPED"},
+                             {"id": "c", "state": "RUNNING"}, {"id": "stray", "state": "STOPPED"}],
+                  "modal": None}
+        holders = {"a": "nebius", "b": "nebius-2", "c": "nebius-3", "stray": None}
+        seen = {}
+
+        def run(now, keep=21600):
+            return boxpoll.expired(records, listed, now, holder=lambda k, b: holders[b],
+                                   extra=lambda k, n: n != "nebius", keep=lambda k: keep, seen=seen)
+        #: the extra box at once; the last ("a", stopped at t+10) only after 6 hours; "c" runs, "stray" is no state's
+        self.assertEqual(run(t + 100), [("nebius", "b", "nebius-2")])
+        self.assertEqual(run(t + 21610), [("nebius", "b", "nebius-2")])
+        self.assertEqual(run(t + 21611), [("nebius", "a", "nebius"), ("nebius", "b", "nebius-2")])
+        self.assertEqual(run(t + 10 ** 6, keep=None), [("nebius", "b", "nebius-2")])
+        listed["nebius"] = [{"id": "a", "state": "RUNNING"}]
+        run(t + 10 ** 6)
+        self.assertEqual(seen, {})
+
+    def test_an_extra_box_is_one_with_another_box_before_it(self):
+        from fsla_devtools.graph import router
+
+        entries = [{"kind": "nebius", "name": n} for n in ("nebius", "nebius-2", "nebius-3")]
+        states = {"nebius": None, "nebius-2": {"box": {}}, "nebius-3": {"box": {}}}
+        with mock.patch.object(router, "settings", return_value={"router": 1}), mock.patch.object(router, "providers",
+                                                                                         return_value=entries), \
+                mock.patch.object(gpu, "read_state", side_effect=lambda n=None: states.get(n)):
+            #: the first holds no state (retired): the second is the provider's first box now, the third an extra
+            self.assertEqual([gpu.is_extra(n) for n in ("nebius", "nebius-2", "nebius-3")], [False, False, True])
+            states["nebius"] = {"box": {}}
+            self.assertTrue(gpu.is_extra("nebius-2"))
+
+    def test_the_poll_destroys_a_stopped_extra_box_and_the_last_past_its_keep_and_a_failing_destroy_is_tried_again(self):
+        from fsla_devtools.graph import boxpoll, router
+
+        class Provider:
+            def listing(self):
+                return [{"id": "a", "name": "n-a", "state": "STOPPED"}, {"id": "b", "name": "n-b", "state": "STOPPED"}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "placements.jsonl"
+            log.write_text("")
+            poll = boxpoll.BoxPoll(["nebius"])
+            poll.cache["nebius"] = ({"stopped_keep_secs": 100}, Provider())
+            asked = []
+            poll.destroyer = lambda name, expired=None: asked.append((name, expired)) or (1 if len(asked) == 1 else 0)
+            states = {"nebius": {"box": {"id": "a"}}, "nebius-2": {"box": {"id": "b"}}}
+            entries = [{"kind": "nebius", "name": "nebius"}, {"kind": "nebius", "name": "nebius-2"}]
+            with mock.patch.object(boxlog, "path", return_value=log), \
+                    mock.patch.object(gpu, "read_state", side_effect=lambda n=None: states.get(n)), \
+                    mock.patch.object(router, "settings", return_value={"router": 1}), \
+                    mock.patch.object(router, "providers", return_value=entries), \
+                    mock.patch.object(boxpoll.BoxPoll, "names", return_value=["nebius", "nebius-2"]):
+                poll.once(now=2000.0)
+                poll.once(now=2060.0)
+                #: the last box (stopped, first seen at 2000) goes only past its keep
+                poll.once(now=2200.0)
+        self.assertEqual([a[0] for a in asked][:2], ["nebius-2", "nebius-2"])
+        self.assertEqual([a[0] for a in asked][2:], ["nebius", "nebius-2"])
+
+    def test_destroying_an_expired_box_books_it_with_its_reason_and_spares_one_resumed_meanwhile(self):
+        class Prov:
+            stops = True
+            ends_at_cap = False
+
+            def __init__(self, state):
+                self.state, self.destroyed = state, 0
+
+            def status(self, box):
+                return boxes.Status(self.state, None, True)
+
+            def destroy(self, box):
+                self.destroyed += 1
+                return True
+
+            def cost(self, running, minutes):
+                return 1.0
+
+        box = boxes.Box(kind="nebius", id="a", name="n-a", created=time.time() - 7200).to_json()
+        state = {"state": "stopped", "box": box}
+        events = []
+        for seen, calls, code in (("RUNNING", 0, 1), ("STOPPED", 1, 0)):
+            prov = Prov(seen)
+            with mock.patch.object(gpu, "_served", return_value=("nebius", {}, [], {"name": "nebius"})), \
+                    mock.patch.object(gpu, "priced_provider", return_value=prov), \
+                    mock.patch.object(gpu, "read_state", return_value=dict(state)), \
+                    mock.patch.object(gpu, "write_state"), mock.patch.object(gpu, "close_tunnel"), \
+                    mock.patch.object(gpu, "_log_egress"), mock.patch.object(gpu, "_end"), \
+                    mock.patch.object(gpu.boxes, "book") as book, \
+                    mock.patch.object(boxlog, "event", side_effect=lambda *a, **k: events.append((a, k))):
+                self.assertEqual(gpu.destroy("nebius", expired="stopped 99 s"), code)
+                self.assertEqual(prov.destroyed, calls)
+        ended = [k for a, k in events if a[0] == "end"]
+        self.assertEqual([(k["by"], k["reason"]) for k in ended], [("stopped_expiry", "stopped 99 s")])
+        self.assertEqual(book.return_value.record.call_args.args[0]["destroyed_for"], "stopped 99 s")
+
+    def test_the_last_boxs_stopped_keep_defaults_to_six_hours(self):
+        schema = boxes.schemas()["nebius"]
+        filled = boxes.filled(schema, {k: "x" for k, v in schema.items() if v.default is None and not v.kind.endswith("?")})
+        self.assertEqual(filled["stopped_keep_secs"], 21600)
 
     def test_a_box_started_for_a_step_with_no_command_is_named_for_the_router_not_a_hand(self):
         from fsla_devtools.graph import placement

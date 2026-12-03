@@ -196,6 +196,16 @@ HOLD_SETTINGS = {
                          "(the budget left and the box's lifetime still bound it)"),
     "idle_max_secs": Setting("int", 600, "the idle hold's most, in seconds (its least is 30)"),
 }
+#: THE LAST BOX'S KEEP (T415, Blake 2026-12-03): the router ends a provider's last box once it has been STOPPED longer than
+#: this (a running box is never ended by it: it lives to its lifetime, `minutes`). A stopped Nebius VM bills its 100 GiB
+#: disk, $0.02 an hour; a new VM in place of a resume costs about 3 minutes of a running hour ($2.50 at the cap) for its
+#: create-to-worker time and its cold first action, about $0.12 and the wait: the disk costs that after 6 hours, so the
+#: box is kept stopped 6 hours (an evening's gap between bursts) and ended after
+STOPPED_SETTINGS = {
+    "stopped_keep_secs": Setting("int", 21600, "the seconds a provider's last box stays stopped before the router ends it "
+                                 "(6 hours: its disk's cost equals one create's extra minutes); a running box is never "
+                                 "ended by it"),
+}
 #: THE BOOK'S SETTINGS, every provider's: its path (`book`, by default `books/<kind>.json` in the dev config's directory)
 #: and the ceiling a book made on first use starts with (`ceiling`): a start without a ceiling is refused
 BOOK_SETTINGS = {
@@ -412,7 +422,7 @@ def _modules() -> dict:
 
 def schemas() -> dict[str, dict[str, Setting]]:
     """Each provider kind's settings, with every provider's idle hold's (`HOLD_SETTINGS`)."""
-    return {kind: settings | HOLD_SETTINGS | BOOK_SETTINGS | PLACEMENT_SETTINGS
+    return {kind: settings | HOLD_SETTINGS | STOPPED_SETTINGS | BOOK_SETTINGS | PLACEMENT_SETTINGS
             for kind, (settings, _) in _modules().items()}
 
 
@@ -764,7 +774,8 @@ def arm_watchdog(script: str, seconds: int, log: Path) -> int:
 
 __all__ = ["BOOK_SETTINGS", "COLD_STARTS", "DEADLINE", "DEADLINE_BIN", "END_FILE", "END_MARGIN_SECS", "HOLD_FILE",
            "HOLD_MIN_SECS", "HOLD_SAMPLES", "HOLD_SETTINGS", "IDLE_GUARD", "IDLE_MARGIN_SECS", "PLACEMENT_SETTINGS",
-           "START_KINDS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book", "Box", "Price", "Provider",
+           "START_KINDS", "STOPPED_SETTINGS", "STEP_ENV", "STEP_TIMEOUT", "WORKER", "Billed", "Book", "Box", "Price",
+           "Provider",
            "Setting", "Status", "arm_watchdog", "attribute", "book", "box_end", "by_month", "deadline_script",
            "end_line", "filled", "hold", "idle_guard", "invalid_settings", "labelled", "median", "provider", "reprice",
            "schemas", "step_run", "withheld", "box_name"]
