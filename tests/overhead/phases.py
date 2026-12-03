@@ -8,7 +8,9 @@ router's placements (`placements.jsonl`: the placer's decision, a box started fo
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import re
 import sys
 
 
@@ -63,11 +65,41 @@ def phases(spawn: dict, record: dict) -> list[tuple[str, float]]:
     return rows
 
 
+def modal_start(text: str, before: float) -> dict | None:
+    """The Modal provider's cold start the minder logged last before `before` (epoch seconds): the line
+    `the modal box's cold start {...}` of minder-modal.log (T416). None where the run began on a sandbox already up."""
+    found = None
+    for line in text.splitlines():
+        m = re.search(r"cold start (\{.*\})", line)
+        if not m:
+            continue
+        try:
+            cold = ast.literal_eval(m.group(1))
+        except (ValueError, SyntaxError):
+            continue
+        if cold.get("asked", 0) <= before:
+            found = cold
+    return found
+
+
+def modal_phases(cold: dict) -> list[tuple[str, float]]:
+    """Modal's own phases of a cold start, seconds, from its stamps: the ask to billing (the sandbox create, and the
+    Volume's warm-up of `warm_secs` inside it), billing to the worker registered, the registered worker to the first
+    step begun (its input staging from the Volume into the sandbox's disk, the action's queue)."""
+    return [
+        ("modal: ask -> sandbox billing (create + warm-up sandbox if archives missing)", cold["billing_begins"] - cold["asked"]),
+        ("  of which the Volume warm-up (markers read, or the warm-up sandbox)", cold.get("warm_secs", 0.0)),
+        ("modal: billing -> worker registered (boot, sshd, setup script, tunnel)", cold["worker_ready"] - cold["billing_begins"]),
+        ("modal: worker registered -> first step begun", cold["first_step"] - cold["worker_ready"]),
+    ]
+
+
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--log", required=True)
     p.add_argument("--record", required=True)
     p.add_argument("--placements")
+    p.add_argument("--modal-log", help="minder-modal.log: adds Modal's own cold-start phases (T416)")
     a = p.parse_args(argv)
     with open(a.log) as f:
         found = [s for s in spawns(f.read()) if s.get("mnemonic") == "OverheadProbe"]
@@ -89,6 +121,17 @@ def main(argv: list[str]) -> int:
     for w in record["workers"]:
         if "error" in w:
             print(f"  worker failed (exit {w['exit']}): {w['error'][-400:]}")
+    if a.modal_log:
+        with open(a.modal_log) as f:
+            cold = modal_start(f.read(), record["t0"])
+        # only a start inside this run's window is this run's
+        if cold and record["t0"] - cold["asked"] < _secs(m.get("totalTime")) + 60:
+            for name, secs in modal_phases(cold):
+                print(f"  {secs:8.1f} s  {name}")
+            print(f"  modal start: {cold.get('secs')} s, billed {cold.get('billed_secs')} s, "
+                  f"new environment {cold.get('new_environment')}")
+        else:
+            print("  modal: no cold start in this run's window (a sandbox already up)")
     if a.placements:
         began = record["t0"] - _secs(m.get("totalTime")) - 600
         with open(a.placements) as f:

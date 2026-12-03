@@ -33,4 +33,14 @@ overhead_probe(
     venv = VENV,
 )
 
+#: the same probe where Modal serves it (T416): no clock lock, so a Modal sandbox's exclusive H100 or the box takes it, the
+#: placer's cost choosing (Modal first while its estimate is lower); `phases.py --modal` adds Modal's own phases
+overhead_probe(
+    name = "probe_modal",
+    bundle = ":bundles",
+    needs = ["sm_90a", "gpu_exclusive"],
+    probe = "probe.py",
+    venv = VENV,
+)
+
 tree_part()
