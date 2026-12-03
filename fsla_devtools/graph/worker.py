@@ -81,6 +81,22 @@ NEEDS_ENV = {"FSLA_GPU_ARCH": {"property": "gpu_arch"}, "FSLA_GPU_EXCLUSIVE": {"
 OWN_PORT = 50082
 HEALTH_PORT = 50081
 
+#: THE WORKER'S DIRECTORY CACHE (T157; NativeLink's `directory_cache`, every worker's one config): each input directory -- the
+#: venv, a tree artifact -- is laid out once per REAPI `Directory` digest under `<state>/directory_cache` (the work
+#: directory's sibling, so one filesystem) and hardlinked into each action's directory, not walked and linked file by
+#: file again; `experimental_subtree_caching` keys every subdirectory by its own digest, so a changed input leaves the
+#: venv's subtrees reused. Bounded by size, least recently used evicted first, entries counted at `DIRECTORY_CACHE_ENTRIES`;
+#: a cached file is a hardlink of the worker's CAS file, so the bound is the most the cache pins beyond the CAS's own
+#: bound. Not `experimental_readonly_input_mounts` (it needs NativeLink's own namespaces; ours are linux-sandbox's).
+DIRECTORY_CACHE_ENTRIES = 20000
+
+
+def directory_cache(root: str, gb: int) -> dict:
+    """The `directory_cache` of a worker whose state folder is `root`, bounded at `gb` GiB (at least 1)."""
+    return {"max_entries": DIRECTORY_CACHE_ENTRIES, "max_size_bytes": max(1, int(gb)) * 1024**3,
+            "cache_root": f"{root}/directory_cache", "experimental_subtree_caching": True}
+
+
 GROUP = r"""#!/bin/bash
 # THE ACTION'S PROCESS GROUP (fsla_devtools.graph.worker.GROUP): CMD in a session and process group of its own, every
 # process of it killed at its end -- whatever ended it, a signal to this one included; CMD's exit code

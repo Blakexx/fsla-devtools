@@ -818,6 +818,12 @@ class Executors(Machine):
         self.assertEqual((local["cas_fast_slow_store"], local["max_inflight_tasks"]), ("WORKER_CAS", 3))
         self.assertEqual(local["entrypoint"], "/opt/fsla-worker/bin/fsla-action")
         self.assertEqual(local["upload_action_result"], {"ac_store": "ROUTER_AC"})
+        #: T157: the directory cache, subtree-keyed, beside the work directory, bounded at half the store's work_gb
+        gib = 1024**3
+        self.assertEqual(local["directory_cache"], {
+            "max_entries": 20000, "max_size_bytes": router.settings()["desk"]["work_gb"] // 2 * gib,
+            "cache_root": f"{router.WORKER_STATE}/directory_cache", "experimental_subtree_caching": True})
+        self.assertEqual(os.path.dirname(local["directory_cache"]["cache_root"]), os.path.dirname(local["work_directory"]))
         #: its server: the worker API, the desk's CAS and the router's AC, which the worker dials through its relay
         servers = {x["name"]: x["services"] for x in cfg["servers"]}
         self.assertEqual(servers["worker_api_desk"]["cas"], [{"instance_name": "", "cas_store": "CAS"}])

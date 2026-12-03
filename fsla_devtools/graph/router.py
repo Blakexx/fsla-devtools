@@ -1173,6 +1173,8 @@ def desk_worker_config(router: dict, w: dict) -> dict:
             "cas_fast_slow_store": "WORKER_CAS",
             "upload_action_result": {"ac_store": "ROUTER_AC"},
             "work_directory": f"{WORKER_STATE}/work",
+            #: the venv laid out once per digest: half the CAS's bound again, on the same disk (worker.directory_cache)
+            "directory_cache": worker.directory_cache(WORKER_STATE, max(1, router["desk"]["work_gb"] // 2)),
             "entrypoint": f"{worker.LAYER}/bin/fsla-action",
             "max_action_timeout_s": DESK_MAX_STEP_SECS,
             "max_inflight_tasks": w["inflight"],
