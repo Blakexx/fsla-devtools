@@ -9,7 +9,7 @@ The database is rebuilt incrementally: a sample file whose size or modification 
 one dropped. It refuses a sample of a format it does not know.
 
 WHERE IT LIVES: no checkout holds a derived file. A query's database is a CACHE of the machine, `results/<12 hex of the
-records directory's resolved path>/index.sqlite` under the dev config's `host.build_cache` (fsla_devtools.config), one
+records directory's resolved path>/index.sqlite` under the dev config's `machine.build_cache` (fsla_devtools.config), one
 per records directory: it must survive between runs (the incremental rebuild is the point, and a full rebuild reads
 every record), and it is wipeable (the next index rebuilds it whole), which is what that directory is for. A database
 named by `db` is written there instead: the data repository's `//:index`, a build output.
@@ -39,7 +39,7 @@ CREATE INDEX IF NOT EXISTS samples_by_label ON samples(label, utc);
 def cache_dir() -> Path:
     from fsla_devtools.config import machine
 
-    return Path(machine("host.build_cache")) / "results"
+    return Path(machine("machine.build_cache")) / "results"
 
 
 def default_db(root: Path) -> Path:

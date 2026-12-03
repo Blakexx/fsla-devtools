@@ -18,11 +18,13 @@ description, and the bundle the entries import from -- and the program run on it
 - As its device action runs it (`--action DIR`), it writes its output and its sample directory into DIR -- semantics
   naming what ran, provenance each bundle's commit -- and stores nothing; the store step stores that sample at the
   session's label, once.
-- Each round of a session is an action of its own (a manifest of one round, its sample directory its output), and the
-  rounds are assembled into the session's one sample (`fsla_devtools.timing.rounds`): the samples' rounds are the
-  actions' order, each round names its run, box, clock and seed, a member's `pooled` is over every round and `by_round`
-  holds each round's, a member failing in a round fails in the session, and a round of another session or another card
-  is refused. A round rerun gives the same assembled record in everything but its own run, box and times.
+- The primitive is one action of rounds x reps (a one-action session's record has no assembly and no `per_action`); a
+  session split over k actions (`actions = k`: each a manifest of its rounds from its `first_round`) is assembled into
+  the session's one sample (`fsla_devtools.timing.rounds`): the samples' rounds are the actions' order and pool across
+  them (k = 2 pools 8 rounds of 4 each), each action names its run, box, clock and seed, a member's `pooled` is over every
+  round and `by_round` holds each round's, a member failing in an action fails in the session, and an action of another
+  session or another card, or rounds with a gap, is refused. An action rerun gives the same assembled record in
+  everything but its own run, box and times.
 `python -m unittest tests.test_session`"""
 from __future__ import annotations
 
@@ -241,10 +243,11 @@ class Session(SessionCase):
 
 class Rounds(SessionCase):
     def one_round(self, name: str, entries: list, at: int, host: str = "box-a", processes: int = 2,
-                  box: str | None = "GPU-a") -> Path:
-        """A round action's sample directory: the session program on a manifest of one round, as its action runs it."""
+                  box: str | None = "GPU-a", rounds: int = 1) -> Path:
+        """An action's sample directory: the session program on a manifest of `rounds` rounds from round `at`, as its
+        action runs it."""
         path = f"_main/measure/{name}.session.json"
-        manifest = {**self.manifest(entries, processes=processes), "rounds": 1, "first_round": at}
+        manifest = {**self.manifest(entries, processes=processes), "rounds": rounds, "first_round": at}
         (self.runfiles / path).write_text(json.dumps(manifest))
         out = self.tmp / "rounds" / name
         done = subprocess.run([sys.executable, "-m", "fsla_devtools.timing.session", "--runfiles", str(self.runfiles),
@@ -272,11 +275,11 @@ class Rounds(SessionCase):
         self.assertEqual((doc["rounds"], doc["reps"], doc["processes_per_bundle"], doc["run"]), (3, 3, 2, "run-all"))
         self.assertEqual(sorted({s["round"] for s in doc["samples"]}), [0, 1, 2])
         self.assertEqual(len(doc["samples"]), 3 * 2 * 3)
-        self.assertEqual([r["host"] for r in doc["per_round"]], ["box-0", "box-1", "box-0"])
-        self.assertEqual(len({r["run"] for r in doc["per_round"]}), 3)
-        self.assertEqual(len({r["seed"] for r in doc["per_round"]}), 3, "each round draws its own order")
-        self.assertEqual(doc["clock"]["before"], doc["per_round"][0]["clock"]["before"])
-        self.assertAlmostEqual(doc["split"]["wall_s"], sum(r["split"]["wall_s"] for r in doc["per_round"]), places=6)
+        self.assertEqual([r["host"] for r in doc["per_action"]], ["box-0", "box-1", "box-0"])
+        self.assertEqual(len({r["run"] for r in doc["per_action"]}), 3)
+        self.assertEqual(len({r["seed"] for r in doc["per_action"]}), 3, "each round draws its own order")
+        self.assertEqual(doc["clock"]["before"], doc["per_action"][0]["clock"]["before"])
+        self.assertAlmostEqual(doc["split"]["wall_s"], sum(r["split"]["wall_s"] for r in doc["per_action"]), places=6)
         fast = {m["owner"]: m for m in doc["members"]}["//measure:fast"]
         self.assertEqual(fast["pooled"], {"ms": 4.0, "processes": [4.0, 4.0], "calls": [5, 4], "spread_ms": 0.0})
         self.assertEqual([b["ms"] for b in fast["by_round"]], [4.0, 4.0, 4.0])
@@ -286,10 +289,30 @@ class Rounds(SessionCase):
                          (3, "run-all", "session.json", True))
         self.assertEqual((sample["provenance"]["host"], sample["provenance"]["hosts"]),
                          ("box-0+box-1", ["box-0", "box-1", "box-0"]))
-        self.assertEqual((sample["provenance"]["box"], doc["box"], [r["box"] for r in doc["per_round"]]),
+        self.assertEqual((sample["provenance"]["box"], doc["box"], [r["box"] for r in doc["per_action"]]),
                          ("GPU-a", "GPU-a", ["GPU-a"] * 3))
 
-    def test_a_round_rerun_gives_the_same_assembled_record_but_for_its_own_run_box_and_times(self):
+    def test_a_session_split_over_two_actions_pools_eight_rounds_and_one_action_is_the_primitive_s_record(self):
+        from fsla_devtools.timing import rounds
+
+        entries = [self.entry("fast", "fixed", params={"ms": 0.5}), self.entry("slow", "fixed", params={"ms": 2.0})]
+        halves = [self.one_round(f"k{i}", entries, 4 * i, rounds=4) for i in range(2)]
+        doc = rounds.assemble(halves, self.tmp / "k2", run="run-k2")
+        self.assertEqual((doc["rounds"], doc["reps"]), (8, 3))
+        self.assertEqual(sorted({s["round"] for s in doc["samples"]}), list(range(8)))
+        self.assertEqual(len(doc["samples"]), 8 * 2 * 3)
+        self.assertEqual([(r["first_round"], r["rounds"]) for r in doc["per_action"]], [(0, 4), (4, 4)])
+        fast = {m["owner"]: m for m in doc["members"]}["//measure:fast"]
+        self.assertEqual(len(fast["by_round"]), 8)
+        self.assertEqual(sum(sum(b["calls"]) for b in fast["by_round"]), sum(fast["pooled"]["calls"]))
+        #: k = 1 is the primitive's one action: 8 rounds in it, no assembly, no per-action list
+        whole = self.one_round("k1", entries, 0, rounds=8)
+        record = json.loads((whole / "session.json").read_text())
+        self.assertEqual((record["rounds"], sorted({s["round"] for s in record["samples"]})), (8, list(range(8))))
+        self.assertNotIn("per_action", record)
+        self.assertNotIn("by_round", record["members"][0])
+
+    def test_an_action_rerun_gives_the_same_assembled_record_but_for_its_own_run_box_and_times(self):
         from fsla_devtools.timing import rounds
 
         entries = [self.entry("fast", "fixed", params={"ms": 0.5})]
@@ -303,9 +326,9 @@ class Rounds(SessionCase):
             return members, sorted((s["round"], s["rep"], s["member"], s["process"], s["ms"]) for s in doc["samples"])
 
         self.assertEqual(stable(first), stable(second))
-        self.assertEqual([r["host"] for r in second["per_round"]], ["box-a", "box-z", "box-a"])
-        self.assertEqual(second["per_round"][1]["run"], json.loads((again / "sample.json").read_text())["run"])
-        self.assertNotEqual(second["per_round"][1]["run"], first["per_round"][1]["run"])
+        self.assertEqual([r["host"] for r in second["per_action"]], ["box-a", "box-z", "box-a"])
+        self.assertEqual(second["per_action"][1]["run"], json.loads((again / "sample.json").read_text())["run"])
+        self.assertNotEqual(second["per_action"][1]["run"], first["per_action"][1]["run"])
 
     def test_a_member_that_failed_in_a_round_fails_the_session_naming_the_round(self):
         from fsla_devtools.timing import rounds
@@ -320,7 +343,7 @@ class Rounds(SessionCase):
         (bad / "session.json").write_text(json.dumps(broken))
         made = rounds.assemble([good, bad], self.tmp / "failed")
         (member,) = made["members"]
-        self.assertEqual((member["status"], member["error"]), ("failed", "round 1: no kernel"))
+        self.assertEqual((member["status"], member["error"]), ("failed", "action 1: no kernel"))
         self.assertNotIn("pooled", member)
 
     def test_rounds_of_another_session_another_card_or_more_than_one_round_are_refused(self):
@@ -354,13 +377,13 @@ class Rounds(SessionCase):
 
         other_card = copy("card", edit("sample.json", lambda b: b["semantics"]["machine"]["devices"][0].update(name="H200")))
         other_entry = copy("entry", edit("sample.json", lambda b: b["semantics"]["entries"][0].update(params={"ms": 9})))
-        two = copy("two", edit("session.json", lambda b: b.update(rounds=2)))
-        with self.assertRaisesRegex(rounds.Disagree, "round 1 is not of the session round 0 is"):
+        gap = copy("gap", edit("session.json", lambda b: b.update(first_round=2)))
+        with self.assertRaisesRegex(rounds.Disagree, "action 1 is not of the session action 0 is"):
             rounds.assemble([good, other_card], self.tmp / "o1")
-        with self.assertRaisesRegex(rounds.Disagree, "round 1 is not of the session round 0 is"):
+        with self.assertRaisesRegex(rounds.Disagree, "action 1 is not of the session action 0 is"):
             rounds.assemble([good, other_entry], self.tmp / "o2")
-        with self.assertRaisesRegex(rounds.Disagree, "round 1 .* timed 2 rounds"):
-            rounds.assemble([good, two], self.tmp / "o3")
+        with self.assertRaisesRegex(rounds.Disagree, "action 1 .* times 1 rounds from round 2, .* from round 1"):
+            rounds.assemble([good, gap], self.tmp / "o3")
         #: another driver on the same card is the same session, and the round names it
         driver = copy("driver", edit("sample.json", lambda b: b["semantics"]["machine"]["devices"][0].update(driver="999")))
         rounds.assemble([good, driver], self.tmp / "o4")
@@ -371,7 +394,7 @@ class Rounds(SessionCase):
         entries = [self.entry("fast", "fixed", params={"ms": 1.0})]
         parts = [self.one_round("m0", entries, 0, box="GPU-old"), self.one_round("m1", entries, 1, box="GPU-old"),
                  self.one_round("m2", entries, 2, box="GPU-new")]
-        with self.assertRaisesRegex(rounds.Disagree, "round 0 on GPU-old, round 1 on GPU-old, round 2 on GPU-new"):
+        with self.assertRaisesRegex(rounds.Disagree, "action 0 on GPU-old, action 1 on GPU-old, action 2 on GPU-new"):
             rounds.assemble(parts, self.tmp / "mixed")
         self.assertFalse((self.tmp / "mixed" / "sample.json").exists(), "nothing is assembled")
         #: the refusal names the session by the marker the front door reads (T394), the CLI printing it on stderr
@@ -393,7 +416,7 @@ class Rounds(SessionCase):
 
         entries = [self.entry("fast", "fixed", params={"ms": 1.0})]
         parts = [self.one_round("u0", entries, 0, box=None), self.one_round("u1", entries, 1, box=None)]
-        with self.assertRaisesRegex(rounds.Disagree, "round 0 on no named box") as caught:
+        with self.assertRaisesRegex(rounds.Disagree, "action 0 on no named box") as caught:
             rounds.assemble(parts, self.tmp / "unnamed")
         self.assertNotIsInstance(caught.exception, rounds.MixedBoxes, "a round naming no box is no lost box: no rerun")
 

@@ -21,19 +21,19 @@ in-flight call failed `Exit 34: UNAVAILABLE: io exception`): one call retries fo
 restart killed runs again. It covers a transient loss of the router's endpoint; a router down longer, and an action that
 fails by its exit code, still fail, and a refusal the router gives at dispatch takes as long to surface. The rc also writes `build --nobuild_runfile_links`: `bazel build` writes each
 target's runfiles manifest and no tree of links; `bazel run` and `bazel test` create the tree for what they run. Never run
-a built program by its `bazel-bin` path (its runfiles tree is not there). `host.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
+a built program by its `bazel-bin` path (its runfiles tree is not there). `router.remote_upload` (bool, default true): false writes `build --noremote_upload_local_results`, so a local build reads the
 remote cache and does not upload its results (remote execution is unaffected), for a cache whose monthly transfer is
 bounded. No key reaches Bazel: the router holds every key a remote takes ([the router](../router/router.md#the-router)), so no
 repository, rc, command line or Bazel process holds one.
 
-The machine has ONE build path (Blake, 2026-11-29: one development path, the router every developer runs), `host.remote`
+The machine has ONE build path (Blake, 2026-11-29: one development path, the router every developer runs), `router.remote`
 `"router"`: every command through NativeLink on this machine ([below](../router/router.md#the-router)), every action on its workers. The
 default machine config is LOCAL-ONLY, no account: one cache tier under `~/.cache/fsla/nativelink` and the desk's own
-workers (`config.ROUTER_DEFAULT`, the sample `samples/dev-config/local/host.json`). The plain local path -- local Bazel
+workers (`config.ROUTER_DEFAULT`, the sample `samples/dev-config/local/readers/router.json`). The plain local path -- local Bazel
 in the hermetic sandbox and its shell layer -- and the direct executor (`host.remote_executor`, `host.buildbuddy_key_file`)
 are gone; a config naming them is refused.
 
-| `host` key | default | the machine rc writes |
+| `router.json` key | default | the machine rc writes |
 |---|---|---|
 | `remote_jobs` | 80 | `--jobs`: the actions in flight, the router's workers' cores; this machine's own actions stay within the build's limit (`--local_resources`) |
 | `remote_exec_properties` | the action environment's image alone, `{"container-image": "docker://<devbox_base>@sha256:<digest>"}` | `--remote_default_exec_properties=<key>=<value>`, one a property: Bazel's host platform as every executor sees it -- its image the pinned devbox_base (glibc 2.35, above the pinned host toolchain's 2.28 floor), the image every worker runs an action in and BuildBuddy runs a CPU action in, so a result is one wherever it ran |

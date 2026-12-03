@@ -43,7 +43,7 @@ candidate the blobs and bytes its reads lack, `absent` in the place request, and
    **healthy** (the key file present, no failed start in the last 10 minutes unless its box is warm since -- a start
    that stopped at an unprepared image, then `bazel --gpu prepare` and a start by hand -- a tier it reads up);
 2. **the cost** of each (Blake: "we are always billing for my time rate, and then sometimes billing the providers rate,
-   and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
+   and just pick the smallest"): the time value (`router.gpu_time_value_dph`, dollars an hour of waiting, default 30 --
    a placeholder: set what your time is worth) times the expected time to the result -- the queue's wait on that
    executor (until the slots the step asks free, its GPU slots or a CPU slot -- on the desk's worker a CPU slot, or the
    GPU slots of the serving card that frees first, each card's its own, the GPU lock's shared holders, all of them for
@@ -77,7 +77,7 @@ as full and other steps go elsewhere; the host agent's quiet lock is the machine
 entrypoint holds the quiet lock (`fsla-host-agent hold`, `boxes.QUIET_HOLD`), exclusive for a step that needs
 `host_quiet` (`FSLA_HOST_QUIET`, the worker's environment from the property) and shared for every other.
 
-**The settings follow the machine config**: the placer looks at `host.json` at most every half second and, where it
+**The settings follow the machine config**: the placer looks at the router's file (`readers/router.json`) at most every half second and, where it
 changed, reads it again (`Placer.reload`: whole first, a config it refuses leaving the one in use) -- a provider's
 prices, caps and book, BuildBuddy's plan, the desk's slots, the time value -- with no restart of the router; an
 executor added or dropped is NativeLink's config, which restarts the router. The socket's ops are `place`, `check`, `done`, `drain` and `reap` (`{"op": "drain", "on": true|false}`: the restart's drain, [the restart](router.md#the-restart), holds new steps and counts `reserved`).

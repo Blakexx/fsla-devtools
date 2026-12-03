@@ -37,7 +37,7 @@ H100 = {"name": "h100", "arch": "sm_90a", "backend": "executor",
         "exec_properties": {"Pool": "h100", "gpu_slots": "1"}}
 POOL = {"name": "a100", "arch": "sm_90a", "backend": "executor", "exec_properties": {"Pool": "bb-a100"}}
 DIRECT = "dummy-direct-key-9876543210"
-#: the desk's card as `host.devices` names it
+#: the desk's card as `machine.devices` names it
 CARD = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-2c48d680-1492-9fcd-4161-d9ef15b0f7bc", "driver": "610.88",
         "compute_cap": "8.6", "memory_mib": 12288}
 #: a Modal sandbox's settings beside its key file (fsla_devtools.graph.box_modal.SETTINGS' required ones)
@@ -172,11 +172,11 @@ class Schema(Machine):
     def test_the_dev_config_refuses_a_malformed_router_and_the_two_paths_at_once(self):
         self.host(remote="router", router={"cache": [], "desk": {"reads": [], "writes": []}})
         with self.assertRaises(SystemExit) as refused:
-            config.machine("host.router")
+            config.machine("router.router")
         self.assertIn("cache is a list of tiers", str(refused.exception))
         self.host(remote="router", router=None)
         with self.assertRaises(SystemExit) as refused:
-            config.machine("host.router")
+            config.machine("router.router")
         self.assertIn("may not be null", str(refused.exception))
         #: the plain path and the direct executor are gone
         self.host(remote="local")
@@ -185,7 +185,7 @@ class Schema(Machine):
         self.assertIn("the plain local path is gone", str(refused.exception))
         self.host(remote_executor="grpcs://remote.buildbuddy.io")
         with self.assertRaises(SystemExit) as refused:
-            config.machine("host.remote")
+            config.machine("router.remote")
         self.assertIn("undeclared key(s) ['remote_executor']", str(refused.exception))
 
 
@@ -380,6 +380,11 @@ class NativeLinkConfig(Machine):
         self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},
                          {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_timeout_retries": 0})
         self.assertEqual(schedulers["NEBIUS_0"]["simple"]["no_worker_action_timeout_s"], router.NO_WORKER_SECS)
+        #: a cancel reaches the box (T402): its scheduler retires a queued action and kills a running one 20 s after
+        #: its client's last refresh, not NativeLink's 60 s, which let a box start an action after its Bazel was killed;
+        #: it must outlast the 10 s refresh of an attached client
+        self.assertEqual(schedulers["NEBIUS_0"]["simple"]["client_action_timeout_s"], router.CLIENT_GONE_SECS)
+        self.assertGreater(router.CLIENT_GONE_SECS, 10)
         workers = cfg["servers"][1]
         self.assertEqual(workers["listener"]["http"]["socket_address"], "127.0.0.1:50210")
         #: the boxes' server: the worker API, the tiers of this machine its entry reads as their CAS (never
@@ -585,7 +590,7 @@ class Check(Machine):
         nebius = {"nebius": {**NEBIUS, "key_file": str(self.key)}, "platforms": ["h100"]}
         self.host(remote="router", router=self.boxed(executors=[*self.routed()["executors"], nebius]))
         failing = " | ".join(self.failing())
-        self.assertIn("which host.gpu_platforms does not declare", failing)
+        self.assertIn("which router.gpu_platforms does not declare", failing)
         self.assertIn("['h100'] this machine does not declare", failing)
 
     def test_the_executors_row_names_the_default_and_each_provider_s_workers(self):
@@ -988,7 +993,7 @@ class Executors(Machine):
         self.assertIn(f"FSLA_CARDS={CARD['uuid']}:sm_86:rtx_3080_ti\n", env)
         self.assertIn("FSLA_GPU_CAPACITY=2\n", env)
         relays = json.loads((folder / "etc" / "relays.json").read_text())
-        agent = config.machine("host.agent_dir")
+        agent = config.machine("agent.agent_dir")
         self.assertEqual(relays, {"sock": router.WORKER_STATE + "/sock", "dial": [router.DEFAULT_PORT + 9],
                                   "expose": {"50082": router.DEFAULT_PORT + router.DESK_OWN_OFFSET},
                                   "agent": {"listen": "/run/fsla-agent-door/agent.sock",
@@ -1115,7 +1120,7 @@ OWNER = "0123456789abcdef0123456789abcdef01234567"
 
 
 class Owner(Machine):
-    """THE ROUTER'S OWNER (`host.router.devtools`, T52): every front door starts the router from the owner commit's
+    """THE ROUTER'S OWNER (`machine.devtools`, T52): every front door starts the router from the owner commit's
     checkout, so NativeLink's config is the machine config's alone and no workspace's pin restarts it; and THE DIRECT
     VIEW: a commit built by its own pins whose devtools would refuse the router's keys reads the machine config without
     them, on the path before the router."""

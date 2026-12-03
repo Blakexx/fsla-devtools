@@ -121,6 +121,16 @@ device_session(
     venv = VENV,
 )
 
+#: A SESSION SPLIT OVER TWO ACTIONS (`actions = 2`: four rounds each, one box): its programs are built (the gate)
+device_session(
+    name = "session_split",
+    actions = 2,
+    clock = ":clock",
+    entries = [":fixed"],
+    needs = NEEDS,
+    venv = VENV,
+)
+
 device_session(
     name = "pooled",
     clock = ":clock",

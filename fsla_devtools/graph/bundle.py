@@ -22,7 +22,7 @@ and its runfiles), `bazel build` builds them, and the bundle is:
   `<cache>/<sha256 of manifest.json>`, written whole through a rename, so a bundle built twice is stored once.
 
 It then writes the workspace's POINTER, `.bazel/bundles/<name>.json`: the digest and the source it was built from (the
-commit, the diff's digest, the checkout or the remote), and bounds the cache (oldest first, to `host.bundles_max_gb`).
+commit, the diff's digest, the checkout or the remote), and bounds the cache (oldest first, to `front_door.bundles_max_gb`).
 
 THE READ (`read`, the repository rule's). It refuses, naming the command that builds the bundle, when there is no
 pointer, when the pointer's source is not the tag's commit or the checkout as it is now (its HEAD and diff), and when

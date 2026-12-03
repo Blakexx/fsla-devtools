@@ -2,7 +2,7 @@
 what starts a worker's long-lived container of the one image (fsla_devtools.graph.worker) -- on the desk (its CPU
 worker and one a card, `fsla_devtools.graph.router`) and on a box (`fsla_devtools.graph.gpu`) -- and the one place that
 names a runtime's commands: nothing else in fsla-devtools names Docker. The machine config names the runtime
-(`host.container_runtime`); Docker is its only implementation (`RUNTIMES`).
+(`router.container_runtime`); Docker is its only implementation (`RUNTIMES`).
 
 A WORKER'S CONTAINER (`Spec`) is always hardened (amendment 2): its root filesystem read-only (`--read-only`, a tmpfs at
 /tmp and /run), no network but its loopback (the router reached through the relays' sockets, a mount:
@@ -190,8 +190,8 @@ DEFAULT = "docker"
 
 
 def runtime(name: str | None = None) -> Docker:
-    """The machine's runtime (`host.container_runtime`), or the one `name`s."""
-    name = name or config.machine("host.container_runtime")
+    """The machine's runtime (`router.container_runtime`), or the one `name`s."""
+    name = name or config.machine("router.container_runtime")
     if name not in RUNTIMES:
-        raise SystemExit(f"host.container_runtime is one of {sorted(RUNTIMES)}, got {name!r}")
+        raise SystemExit(f"router.container_runtime is one of {sorted(RUNTIMES)}, got {name!r}")
     return RUNTIMES[name]()

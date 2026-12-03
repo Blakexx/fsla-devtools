@@ -56,7 +56,10 @@ runs:
         else:
             router = {"cache": [ssd], "desk": {"reads": ["ssd"], "writes": ["ssd"], "platforms": ["host"], "sandbox": []},
                       "executors": []}
+        #: the router's own file (T406: one file a reader, docs/specs/router/router.md#configuration)
         host = {"router": router,
                 "remote_exec_properties": {"OSFamily": "Linux", "container-image": f"docker://{pin['image']}@{pin['digest']}"}}
-        (Path.home() / ".config/fsla/host.json").write_text(json.dumps(host))
+        readers = Path.home() / ".config/fsla/readers"
+        readers.mkdir(parents=True, exist_ok=True)
+        (readers / "router.json").write_text(json.dumps(host))
         PY

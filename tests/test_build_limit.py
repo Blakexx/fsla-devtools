@@ -104,7 +104,7 @@ class Budget(Limit):
         self.mode("machine", memory_headroom_gb=2)
         parts = bl.split(meminfo=self.meminfo)
         self.assertEqual((parts.headroom_mb, parts.workers), (2048, {"desk": (24000 - 2048) // 3 // 256 * 256}))
-        self.assertIn("host.memory_headroom_gb", parts.text())
+        self.assertIn("machine.memory_headroom_gb", parts.text())
         #: two cards and an older pin's card part: the one worker's part is the desk's alone, every card in it
         desk = {"desk": {"platforms": ["host"], "memory_gb": 8, "gpu_memory_gb": 6, "gpu_cpus": 4}}
         card = {"name": "NVIDIA GeForce RTX 3080 Ti", "uuid": "GPU-a", "driver": "610.88", "compute_cap": "8.6",
@@ -113,7 +113,7 @@ class Budget(Limit):
         parts = bl.split(desk, meminfo=self.meminfo)
         self.assertEqual(parts.workers, {"desk": 8192})
         self.assertEqual(parts.builds_mb, 24000 - 2048 - 8192)
-        self.assertIn("the desk's worker 8192M (host.router.desk.memory_gb)", parts.text())
+        self.assertIn("the desk's worker 8192M (router.router.desk.memory_gb)", parts.text())
         self.assertNotIn("gpu", parts.text())
         self.assertEqual(bl.split({"desk": {"platforms": ["host"]}}, meminfo=self.meminfo).workers,
                          {"desk": (24000 - 2048) // 3 // 256 * 256})
@@ -131,7 +131,7 @@ class Budget(Limit):
         rows = bl.checks(parts=greedy)
         self.assertEqual(len(rows), 1)
         self.assertFalse(rows[0][0])
-        self.assertIn("host.memory_headroom_gb", rows[0][2])
+        self.assertIn("machine.memory_headroom_gb", rows[0][2])
 
     def test_a_stated_swap_cap_is_the_builds_never_past_the_machines_swap(self):
         self.mode("machine", build_swap_gb=1.5)
@@ -323,7 +323,7 @@ class Checks(Limit):
         (group / "memory.max").write_text(f"{b.max_mb * 1024 * 1024}\n")
         (what, fix), = self.red(bl.checks(**paths))
         self.assertIn("the headroom outside the memory budget (512M) covers the router's MemoryLow", what)
-        self.assertIn("host.memory_headroom_gb at least 1", fix)
+        self.assertIn("machine.memory_headroom_gb at least 1", fix)
 
     def test_the_router_units_and_their_memory_low_name_dev_slice(self):
         paths = self.machine()

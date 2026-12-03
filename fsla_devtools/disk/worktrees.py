@@ -1,5 +1,5 @@
-"""THE WORKTREE CAP: the machine holds at most `host.worktree_cap` live linked worktrees across its FSLA repositories
-(`host.repositories`) together, and a worktree leaves with its Bazel output base.
+"""THE WORKTREE CAP: the machine holds at most `front_door.worktree_cap` live linked worktrees across its FSLA repositories
+(`front_door.repositories`) together, and a worktree leaves with its Bazel output base.
 
 A linked worktree costs its checkout and, once built, its Bazel output base (2-4 GB in fsla), which Bazel keeps under
 the output user root after the checkout is gone. So creating one past the cap is refused, naming the ones that can go
@@ -38,7 +38,7 @@ from pathlib import Path
 
 from fsla_devtools import config
 
-#: THE FSLA REPOSITORIES, by the name their `origin` ends in: the checkouts the cap counts when `host.repositories` is
+#: THE FSLA REPOSITORIES, by the name their `origin` ends in: the checkouts the cap counts when `front_door.repositories` is
 #: null (a checkout's folder may have any name; its remote names the repository)
 NAMES = ("fsla", "fsla-devtools", "warpline", "fsla-results", "fsla-bench", "fsla_paper")
 #: the fsla-devtools checkout this module runs from, beside whose main checkout the repositories are found for a caller
@@ -81,11 +81,11 @@ def discover(beside: Path) -> list[Path]:
 
 
 def repositories(workspace: Path | None = None) -> list[Path]:
-    """The machine's repositories: `host.repositories`, else those beside the main checkout of `workspace` -- the
+    """The machine's repositories: `front_door.repositories`, else those beside the main checkout of `workspace` -- the
     checkout the front door runs for -- or, for a caller that names none, of the fsla-devtools checkout this module runs
     from. A repository's front door runs fsla-devtools from its pinned commit's checkout under the build cache
     (bazel/bazel), which is beside no repository, so the workspace is what places them."""
-    configured = config.machine("host.repositories")
+    configured = config.machine("front_door.repositories")
     if configured is not None:
         return [Path(p) for p in configured]
     main = main_checkout(workspace or CHECKOUT)
@@ -142,7 +142,7 @@ def linked(repository: Path) -> list[Worktree]:
     folder is gone (git's `prunable`)."""
     listing = _out(repository, "worktree", "list", "--porcelain")
     if listing is None:
-        raise SystemExit(f"{repository}: not a git checkout (host.repositories names it)")
+        raise SystemExit(f"{repository}: not a git checkout (front_door.repositories names it)")
     entries = [dict(line.split(" ", 1) if " " in line else (line, "") for line in block.splitlines())
                for block in listing.split("\n\n") if block.strip()]
     defaults = default_branches(repository)
@@ -164,8 +164,8 @@ def census(workspace: Path | None = None) -> list[Worktree]:
 
 
 def output_roots() -> list[Path]:
-    """The Bazel output user roots: `host.bazel_output_roots`, else Bazel's default for this user."""
-    configured = config.machine("host.bazel_output_roots")
+    """The Bazel output user roots: `front_door.bazel_output_roots`, else Bazel's default for this user."""
+    configured = config.machine("front_door.bazel_output_roots")
     if configured is not None:
         return [Path(p) for p in configured]
     return [Path.home() / ".cache" / "bazel" / f"_bazel_{getpass.getuser()}"]
@@ -214,7 +214,7 @@ REMOVE = "bazel --worktree remove"
 def cap_refusal(live: list[Worktree], cap: int) -> str:
     removable = [t for t in live if t.removable]
     lines = [f"refusing: the machine holds {len(live)} live linked worktrees across its repositories, at its cap of {cap} "
-             f"(host.worktree_cap)."]
+             f"(front_door.worktree_cap)."]
     if removable:
         lines.append(f"The clean, merged ones, oldest first -- remove one with `{REMOVE}` run in it, or "
                      f"`{REMOVE} <path>` from any checkout:")
@@ -340,10 +340,10 @@ def add(workspace: Path, path: Path, commit: str, branch: str | None = None) -> 
     known = {p.resolve() for p in repositories(workspace)}
     if repository.resolve() not in known:
         raise SystemExit(f"refusing: {repository} is not one of the machine's repositories, whose worktrees the cap "
-                         f"counts ({sorted(map(str, known))}); host.repositories names it")
+                         f"counts ({sorted(map(str, known))}); front_door.repositories names it")
     with host.file_lock("worktrees", label=f"worktree add {path}"):
         live = census(workspace)
-        cap = config.machine("host.worktree_cap")
+        cap = config.machine("front_door.worktree_cap")
         if len(live) >= cap:
             raise SystemExit(cap_refusal(live, cap))
         subprocess.run(["git", "-C", str(repository), "worktree", "add", *(["-b", branch] if branch else []),
@@ -420,7 +420,7 @@ def main(argv: list[str], workspace: Path) -> int:
         live = census(workspace)
         for tree in live:
             print(describe(tree))
-        print(f"{len(live)} live linked worktrees, cap {config.machine('host.worktree_cap')} (host.worktree_cap); "
+        print(f"{len(live)} live linked worktrees, cap {config.machine('front_door.worktree_cap')} (front_door.worktree_cap); "
               f"{sum(t.removable for t in live)} clean and merged")
         return 0
     if a.action == "add":

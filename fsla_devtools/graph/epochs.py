@@ -7,7 +7,7 @@ the same build finds them again. So the build is re-run with the session's round
 - the front door (`fsla_devtools.graph.front_door`) reads it from the build's stderr, bumps THE EPOCH of that key in the
   workspace's epoch file (`bump`) and runs the build again, at most `RESTARTS` times; every later build of the workspace
   carries the epochs (`ENV`, as `--action_env`, which only a rule that reads `ctx.configuration.default_shell_env` sees);
-- a session's round actions (bazel/private/build/session.bzl) read their own key's epoch, from epoch 1 on, into their
+- a split session's actions (bazel/private/build/session.bzl) read their own key's epoch, from epoch 1 on, into their
   environment (`ROUND_ENV`), so exactly that session's rounds -- all of them, together -- get a new action key (no cache,
   local or remote, serves the old box's results) and their fresh results are cached under it. An epoch 0 key adds nothing,
   so a session never refused is keyed as it always was.

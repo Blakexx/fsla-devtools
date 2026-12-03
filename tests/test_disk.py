@@ -149,7 +149,7 @@ class Cap(Machine):
         other = self.repo("other")
         with self.assertRaises(SystemExit) as refused:
             worktrees.add(other, self.root / "worktrees" / "x", "master")
-        self.assertIn("host.repositories", str(refused.exception))
+        self.assertIn("front_door.repositories", str(refused.exception))
 
     def test_unnamed_the_repositories_are_the_checkouts_beside_whose_origin_is_an_fsla_repository(self):
         beside = self.root / "beside"
@@ -413,7 +413,7 @@ class Floor(Machine):
             floor.hold("build", free=free)
         text = str(refused.exception)
         self.assertIn("refusing bazel build", text)
-        self.assertIn("30 GiB (host.free_floor_gb)", text)
+        self.assertIn("30 GiB (front_door.free_floor_gb)", text)
         self.assertIn(f"{self.root / 'wsl'}", text)
         self.assertIn("12.5 GiB free  BELOW THE FLOOR", text)
         self.assertIn("80.0 GiB free", text)

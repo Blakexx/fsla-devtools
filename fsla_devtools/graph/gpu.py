@@ -2,7 +2,7 @@
 (fsla_devtools.graph.boxes) whose NativeLink worker serves that provider's GPU platforms,
 `bazel --gpu start|status|stop|destroy|image|prepare|ssh`.
 
-The router serves each provider entry (`host.router`'s `{"<kind>": {settings}, "platforms": [names], "reads": [tiers],
+The router serves each provider entry (`router.router`'s `{"<kind>": {settings}, "platforms": [names], "reads": [tiers],
 "writes": [tiers]}`) as a simple scheduler and one server on 127.0.0.1 at `worker_port` (the router's port + 10 + the
 entry's index): the worker API, the tiers of this machine the entry reads as the boxes' CAS, and the router's AC
 (fsla_devtools.graph.router: `providers`, `worker_properties`, the contract this module writes the worker from; the
@@ -73,7 +73,7 @@ booked price -- passes the ceiling (or the provider's own caps, `limits`); a sta
 provider's watchdog ends the box at `minutes`, and the box holds its own `shutdown -h` at the same cap; `stop` keeps
 its disk where the provider bills a stopped box for its disk alone, and `start` resumes it; `destroy` books the
 session. One box a provider entry: `--provider KIND` names one, by default the router's first; each has its state
-(`host.build_cache`'s `gpu/<kind>.json`), which the router's placement reads (a box up is a warm worker).
+(`machine.build_cache`'s `gpu/<kind>.json`), which the router's placement reads (a box up is a warm worker).
 """
 from __future__ import annotations
 
@@ -144,8 +144,8 @@ def provider_entry(routing: dict | None) -> dict | None:
 
 
 def grants_of(names: list[str]) -> set[str]:
-    """The grants of the `host.gpu_platforms` entries named."""
-    return {g for p in config.machine("host.gpu_platforms") or [] if p["name"] in names for g in p.get("grants", [])}
+    """The grants of the `router.gpu_platforms` entries named."""
+    return {g for p in config.machine("router.gpu_platforms") or [] if p["name"] in names for g in p.get("grants", [])}
 
 
 def tunnel_ports(provider: dict) -> list[int]:
@@ -446,7 +446,7 @@ def prepare_script(grants: set[str]) -> str:
     from fsla_devtools import agent
 
     argv = " ".join([str(agent.INSTALLED), "serve", "--idle-secs", "0", "--gpu-slots",
-                     str(config.MACHINE["host"]["gpu_shared_slots"].default),
+                     str(config.MACHINE["agent"]["gpu_shared_slots"].default),
                      *(f'"--level={card}={mhz}"' for card, mhz in sorted(config.LEVELS.items()))])
     #: THE HOST AGENT ON EVERY BOX (Blake, 2026-11-29: one host agent serves every lock, on every machine that builds):
     #: the quiet lock every action's entrypoint holds (`boxes.QUIET_HOLD`), and the clock lock where the platforms grant
@@ -599,9 +599,9 @@ def state_path(kind: str | None = None) -> Path:
 
 
 def legacy_path(kind: str | None = None) -> Path:
-    """Where a box's state was before it was its router's (`host.build_cache`'s `gpu/<kind>.json`): read by no router,
+    """Where a box's state was before it was its router's (`machine.build_cache`'s `gpu/<kind>.json`): read by no router,
     so a box recorded there is one an older devtools started, and a start refuses while it is (`start`)."""
-    return Path(config.machine("host.build_cache")) / "gpu" / f"{_kind(kind)}.json"
+    return Path(config.machine("machine.build_cache")) / "gpu" / f"{_kind(kind)}.json"
 
 
 #: the state of the one box a machine had before a provider entry held one each, in the older place (`legacy_record`)
@@ -796,7 +796,7 @@ def _served(kind: str | None = None) -> tuple[str, dict, list[str], dict]:
     routing = router.settings()
     found = [e for e in (router.providers(routing) if routing else []) if kind in (None, e["kind"], e["name"])]
     if not found:
-        raise SystemExit(f"bazel --gpu: host.router serves no {kind or 'box'} provider "
+        raise SystemExit(f"bazel --gpu: router.router serves no {kind or 'box'} provider "
                          "(docs/specs/router/gpu-boxes.md#gpu-boxes)")
     entry = found[0]
     kind = entry["kind"]

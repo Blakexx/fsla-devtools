@@ -14,7 +14,7 @@ action is. It counts nothing: how much CPU and memory the builds take is the bui
 cross.
 
 **REENTRANT BY CONSTRUCTION**: a hold sets `FSLA_QUIET_HELD` in the process environment; a nested `quiet()` that finds
-it set is a no-op. `host.locks_trace` prints every hold and release.
+it set is a no-op. `agent.locks_trace` prints every hold and release.
 
 **FILE LOCKS.** A handful of the machine's own tools write ONE shared file of the machine from potentially-concurrent
 invocations (the router's and a GPU box's state, the worktree census, a workspace's Bazel server start):
@@ -38,14 +38,14 @@ QUIET_MARKER = "FSLA_QUIET_HELD"
 
 
 def trace(msg: str) -> None:
-    if machine("host.locks_trace"):
+    if machine("agent.locks_trace"):
         print(f"[locks pid={os.getpid()}] {msg}", file=sys.stderr, flush=True)
 
 
 def lower_priority(who: str) -> None:
-    """A process lowers its own CPU and IO priority (`host.nice`); children it starts inherit both. The CLI's command
+    """A process lowers its own CPU and IO priority (`agent.nice`); children it starts inherit both. The CLI's command
     does."""
-    if not machine("host.nice"):
+    if not machine("agent.nice"):
         return
     with contextlib.suppress(OSError):
         os.nice(10)
@@ -133,8 +133,8 @@ def _main(argv: list[str]) -> int:
     """`python -m fsla_devtools.locks.host [--exclusive] -- <command...>`
 
     A CPU-heavy command that is not a Bazel action (a census compile, a clang-tidy translation unit run by hand) as an
-    action runs: under the quiet lock shared (`--exclusive`: alone, as a quiet step), niced (`host.nice`), and, where
-    `host.build_limit` is "machine", inside the build's slice (`fsla_devtools.graph.build_limit.in_slice`).
+    action runs: under the quiet lock shared (`--exclusive`: alone, as a quiet step), niced (`agent.nice`), and, where
+    `machine.build_limit` is "machine", inside the build's slice (`fsla_devtools.graph.build_limit.in_slice`).
     """
     import argparse
 

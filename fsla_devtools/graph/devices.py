@@ -1,4 +1,4 @@
-"""THE MACHINE'S DEVICES, chosen in the dev config and never detected by the graph (`host.devices`, as `host.build_limit`
+"""THE MACHINE'S DEVICES, chosen in the dev config and never detected by the graph (`machine.devices`, as `machine.build_limit`
 is): each device's name, UUID, driver, compute capability and memory. The front door hands them to the graph
 (`--repo_env=FSLA_HOST_DEVICES=<json>`), and the `host_gpu` repository writes the identity every instrument and diff
 side on the device is keyed on from that alone; this machine's execution platform carries them as its `gpu_devices`
@@ -27,7 +27,7 @@ VARIABLE = "FSLA_HOST_DEVICES"
 
 def configured() -> list[dict]:
     """The config's devices, `[]` where it names none."""
-    return config.machine("host.devices") or []
+    return config.machine("machine.devices") or []
 
 
 def encoded(devices: list[dict]) -> str:
@@ -60,14 +60,14 @@ def detected() -> list[dict] | str:
 def checks(found: list[dict] | str | None = None) -> list[tuple[bool, str, str]]:
     """The machine check's row: the config's devices are the machine's. `found` stands in for nvidia-smi in a test."""
     want, found = configured(), detected() if found is None else found
-    where = config.directory() / "host.json"
+    where = config.file("machine")
     if isinstance(found, str):
         #: a machine with no driver: a config naming no device holds; one naming devices cannot be checked here
-        return [(not want, f"host.devices: {len(want)} configured; the machine's cannot be read ({found})",
+        return [(not want, f"machine.devices: {len(want)} configured; the machine's cannot be read ({found})",
                  "" if not want else f"run the check where the driver is, or set \"devices\": [] in {where}")]
     ok = want == found
     line = json.dumps(found)
-    return [(ok, f"host.devices names the machine's {len(found)} device(s)" + ("" if ok else f" (it names {len(want)}: "
+    return [(ok, f"machine.devices names the machine's {len(found)} device(s)" + ("" if ok else f" (it names {len(want)}: "
              f"{', '.join(d['name'] + ' ' + d['uuid'] for d in want) or 'none'})"),
              "" if ok else f"set \"devices\": {line} in {where}")]
 

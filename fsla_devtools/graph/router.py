@@ -1,11 +1,11 @@
 """THE ROUTER: the one build path (Blake, 2026-11-29: one development path, the router every developer runs), NativeLink
 on this machine as the one endpoint every Bazel command speaks to (docs/specs/router/router.md#the-router); the default machine
 config is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). The front door starts it when a command needs it
-(`ensure`), configures it from the dev config's `host.router`, points Bazel at it (`--remote_cache`, and
+(`ensure`), configures it from the dev config's `router.router`, points Bazel at it (`--remote_cache`, and
 `--remote_executor` where it serves an executor); once started it stays up (THE ROUTER STAYS UP, below).
 
 - THE RELEASE is pinned (`pins/nativelink_pin.json`): our fork's (Blake, 2026-11-29), upstream v1.9.0 plus the
-  `platform_router` scheduler, installed by `fsla_devtools.pinned` under `host.tools_dir`.
+  `platform_router` scheduler, installed by `fsla_devtools.pinned` under `machine.tools_dir`.
 - THE CONFIG is generated (`nativelink_config`): every store chain from THE REACH TABLE (fsla_devtools.graph.cache_reach:
   each entry -- the desk, BuildBuddy, each provider -- reads its tiers nearest first and writes some of them; each tier
   behind its health state); the executors, routed to by each action's platform (THE ROUTES, below). A credential is a key
@@ -14,11 +14,11 @@ config is local-only, the desk's own workers alone (`config.ROUTER_DEFAULT`). Th
   command line, the process list or a log, and Bazel holds none; NativeLink's output is scrubbed of the keys and of
   header values before it is logged.
 - ONE PER MACHINE: a supervisor process (`serve`) owns NativeLink; the router's file lock serializes a start, a stop and
-  a check of its state (`state.json` under `host.build_cache`'s `router/`); a start waits for NativeLink's health
+  a check of its state (`state.json` under `machine.build_cache`'s `router/`); a start waits for NativeLink's health
   (`/status`) answered by the NativeLink it started -- the process listening on its port, never another router's
   that holds the port (`listener`) -- and refuses naming the port's holder. What the supervisor runs is part of what a
   restart answers (`running_code`): a config that changed, a NativeLink release, the desk's image or workers'
-  settings, or the code itself -- the commit of the router's owner (`host.router.devtools`; the checkout's own HEAD commit,
+  settings, or the code itself -- the commit of the router's owner (`machine.devtools`; the checkout's own HEAD commit,
   never its uncommitted edits, where no owner is named) -- restarts it
   at the next command's `ensure`, so a moved owner pin runs the new code there.
 - THE ROUTER STAYS UP (Blake, 2026-11-30): no idle stop -- a command's first need starts it, a config that changed or a
@@ -34,13 +34,13 @@ THE ROUTES (Blake, 2026-11-29: NativeLink gets a platform-routing scheduler in o
 scheduler is the fork's `platform_router`, which sends each action, by its platform properties, to a named child:
 - THE CPU ROUTE (Blake, 2026-11-29: every executor is a provider offering the platforms it runs), where more than one
   executor runs Bazel's host platform (`placed`: the desk executor, `desk_runs`; BuildBuddy; each provider naming
-  "host"): its properties (`host.remote_exec_properties`) placed among them;
+  "host"): its properties (`router.remote_exec_properties`) placed among them;
 - THE DESK'S ONE WORKER (Blake, 2026-12-02: the desk runs one worker -- all its cores, one memory part, every card
   offered; amends 2026-11-29's worker a card), where the desk runs steps: one simple scheduler (`DESK_SCHEDULER`) and one
-  worker in one long-lived container of the one image (`desk_workers`) holding every card of `host.devices`
+  worker in one long-lived container of the one image (`desk_workers`) holding every card of `machine.devices`
   (`desk_gpus`), every GPU route's candidate first and the CPU route's; a GPU step holds the host agent's GPU lock of
   a card that serves it and runs pinned to that card (fsla_devtools.graph.worker), so GPU steps serialize per card by
-  the lock and CPU steps share the worker by their memory needs; each card kind's need sets no `host.gpu_platforms`
+  the lock and CPU steps share the worker by their memory needs; each card kind's need sets no `router.gpu_platforms`
   entry declares are platforms too (`desk_platforms`);
 - the BuildBuddy entry's grpc scheduler, the default: every action no route takes -- Bazel's host platform where
   BuildBuddy alone runs it, and a GPU platform the entry serves as a BuildBuddy pool; with no BuildBuddy entry the
@@ -139,7 +139,7 @@ AFFINITY = "box_affinity"
 MEMORY = needs.MEMORY
 #: THE ROUTING PROPERTIES of a need set beside its architecture and grants: the image its actions run in (a provider's
 #: platform: the pinned devbox_base every box runs its actions in, `box_image`) and its card model, where a measurement
-#: names one (a `host.gpu_platforms` entry's `card`; served only by a provider entry whose `card` is the same)
+#: names one (a `router.gpu_platforms` entry's `card`; served only by a provider entry whose `card` is the same)
 IMAGE_PROPERTY = platforms.ROUTING_IMAGE
 CARD_PROPERTY = platforms.ROUTING_CARD
 #: A PROVIDER'S SCHEDULER RETRIES AS LITTLE AS IT CAN: the router's placement places an attempt that ended without a result
@@ -151,6 +151,12 @@ PROVIDER_RETRIES = {"max_job_retries": 1, "max_worker_loss_retries": 1, "max_tim
 #: a step waits this long in a provider's queue with no worker connected before its attempt ends (the placer's check
 #: ends it sooner where the provider's start failed): longer than any cold start
 NO_WORKER_SECS = 1800
+#: A CANCEL REACHES THE BOX (T402, 2026-12-03): an executor's scheduler judges an operation abandoned once no client has
+#: refreshed it for this long (NativeLink's `client_action_timeout_s`; the router's watcher refreshes every 10 s while
+#: Bazel's Execute stream is open): a queued action is then retired before any worker takes it, a running one killed
+#: on its worker. NativeLink's default, 60 s, let a box start an action 8 s after its client was killed (T386 round 4,
+#: 2026-12-02 22:24) and its sweep of the queue waits up to twice that; 20 s outlasts a Bazel retry's reconnect
+CLIENT_GONE_SECS = 20
 #: a provider's worker API: the router's port plus this plus the provider entry's index among the providers
 WORKER_PORT_OFFSET = 10
 #: the desk executor's worker API (`desk_worker`): the router's port plus this
@@ -266,7 +272,7 @@ class StartWatch:
 LOCK = "router"
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-#: THE ROUTER'S OWNER (`host.router.devtools`; T52, 2026-11-29: one router config for every repository): the router is
+#: THE ROUTER'S OWNER (`machine.devtools`; T52, 2026-11-29: one router config for every repository): the router is
 #: one process a machine that every workspace's front door shares, and its config, supervisor, placer and desk scripts
 #: are generated by fsla-devtools code -- so a front door running another commit than the one that started it would
 #: generate another config and restart it under the other's builds. Where the machine config names a commit, every
@@ -282,7 +288,7 @@ REMOTE = "https://github.com/fsla-org/fsla-devtools.git"
 #: into the supervisor, and every box start the placer made refused once the owner pin moved)
 OWNER_RUN = "FSLA_ROUTER_OWNER_RUN"
 #: THE FRONT DOOR'S PROTOCOL WITH THE ROUTER (T337; Blake, 2026-12-02: "THEY SHOULD BE COMPLETELY INDEPENDENT"): what a
-#: front door at any fsla-devtools commit and the router at its owner's speak -- the endpoint at `host.router.port`
+#: front door at any fsla-devtools commit and the router at its owner's speak -- the endpoint at `router.router.port`
 #: (REAPI over gRPC), the headers a command's flags send (`placement.TIME_VALUE_HEADER`, `placement.COMMAND_HEADER`,
 #: `placement.PID_HEADER`, `placement.IDLE_HOLD_HEADER`), the placer's socket and log records (`placement.ask`,
 #: `placements.jsonl`), and the router's `state.json`. The router writes it in its state; a front door refuses only a
@@ -345,7 +351,7 @@ def _provider_invalid(kind: str, value: Any) -> str | None:
 
 
 def invalid(value: Any) -> str | None:
-    """Why a `host.router` value is refused, or None: {"cache": [tiers], "executors": [entries], "port"} -- the tiers
+    """Why a `router.router` value is refused, or None: {"cache": [tiers], "executors": [entries], "port"} -- the tiers
     fastest first, each {"path", "size_gb"}, and at most one {"buildbuddy": {"key_file"}}, last; each executor one kind
     of `KINDS` with its settings and the platforms it serves, no platform served twice; at most one BuildBuddy entry,
     the routes' default (with none, the router refuses an action no route takes, naming its properties); a provider
@@ -441,7 +447,7 @@ def invalid(value: Any) -> str | None:
     return None
 
 
-#: THE DESK AS AN EXECUTOR (Blake, 2026-11-29: every executor is a provider; the desk runs CPU at 0): `host.router.desk`
+#: THE DESK AS AN EXECUTOR (Blake, 2026-11-29: every executor is a provider; the desk runs CPU at 0): `router.router.desk`
 #: beside its reach may name the platforms it runs (`DESK_PLATFORMS`: Bazel's host platform), its slots (CPU actions at
 #: once), its working store's size, its sandbox and its one worker's cores and memory part (`cpus`, `memory_gb`); the
 #: router then runs its one worker (`desk_workers`), each action in the pinned devbox_base under docker as a box runs
@@ -481,7 +487,7 @@ def desk_runs(router: dict) -> bool:
 #: THE DESK'S CARDS UNDER THE ROUTER (Blake, 2026-11-29: under the router the desk is one more provider, offering each
 #: listed card's architecture and capabilities, placed by cost like any provider; a machine may list GPUs of different
 #: kinds; and 2026-12-02: the desk runs one worker, every card offered, GPU actions serialized per card by the GPU lock):
-#: every card of `host.devices` is the desk's one worker's (`desk_workers`), a GPU step pinned to one card that serves it
+#: every card of `machine.devices` is the desk's one worker's (`desk_workers`), a GPU step pinned to one card that serves it
 
 
 def card_name(device: dict) -> str:
@@ -492,14 +498,14 @@ def card_name(device: dict) -> str:
 
 
 def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
-    """The desk's cards, where the desk runs steps: one a card of `host.devices`, in its order, every one its one
+    """The desk's cards, where the desk runs steps: one a card of `machine.devices`, in its order, every one its one
     worker's (`desk_workers`) -- `index`, `device` (the config's), `uuid` (a step's CUDA_VISIBLE_DEVICES, the GPU
     lock's card and one of docker's `--gpus device=`), `arch` (`platforms.ARCHS` of its compute capability; None for one
-    the vocabulary lacks: it serves no need set), `card` (`card_name`), `grants` (`host.device_grants`, by default
+    the vocabulary lacks: it serves no need set), `card` (`card_name`), `grants` (`machine.device_grants`, by default
     `gpu_exclusive`, then the locks this machine's host agent offers -- `gpu_clock_lock` where it offers its clock
     lock and `host_quiet` where it offers its quiet lock: `offered` stands in for its offer; Blake, 2026-11-29: locks
     are per machine, offered per provider through its platforms, and every worker takes each its action needs) and
-    `slots` (the GPU lock's shared holders, `host.gpu_shared_slots`: an exclusive step asks every one)."""
+    `slots` (the GPU lock's shared holders, `agent.gpu_shared_slots`: an exclusive step asks every one)."""
     from fsla_devtools.graph import devices
 
     found = devices.configured()
@@ -509,19 +515,19 @@ def desk_gpus(router: dict, offered: list[str] | None = None) -> list[dict]:
         from fsla_devtools import agent
 
         offered = agent.offers()
-    declared = config.machine("host.device_grants")
+    declared = config.machine("machine.device_grants")
     grants = list(declared) if declared is not None else ["gpu_exclusive"]
     if "lock_clock" in offered and platforms.AGENT_GRANT not in grants:
         grants.append(platforms.AGENT_GRANT)
     if "quiet_lock" in offered and platforms.QUIET not in grants:
         grants.append(platforms.QUIET)
-    slots = int(config.machine("host.gpu_shared_slots"))
+    slots = int(config.machine("agent.gpu_shared_slots"))
     return [{"index": i, "device": d, "uuid": d["uuid"], "arch": platforms.ARCHS.get(d["compute_cap"]), "card": card_name(d),
              "grants": grants, "slots": slots} for i, d in enumerate(found)]
 
 
 def card_serves(card: dict, platform: dict) -> str | None:
-    """Why a desk card (`desk_gpus`' entry) does not serve a need set (a `host.gpu_platforms` entry, or the properties of
+    """Why a desk card (`desk_gpus`' entry) does not serve a need set (a `router.gpu_platforms` entry, or the properties of
     a step on one: `routing_properties`'), or None: its architecture is the need set's, it grants every grant asked (the
     one capability match, `fsla_devtools.needs.unmet`), and it is the card the need set names, if one."""
     props = platform.get("properties")
@@ -542,7 +548,7 @@ def card_serves(card: dict, platform: dict) -> str | None:
 
 
 def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms: list[dict] | None = None) -> list[dict]:
-    """THE NEED SETS THE DESK'S CARDS SERVE that no `host.gpu_platforms` entry declares (`desk_gpus`), each a platform
+    """THE NEED SETS THE DESK'S CARDS SERVE that no `router.gpu_platforms` entry declares (`desk_gpus`), each a platform
     of its own beside the declared ones, so a machine whose cards are the router's still has a platform for every device
     test: for each card kind (its architecture and grants) the shared need set (its architecture and its grants but
     `gpu_exclusive`, what needs it, `platforms.REQUIRES`, and a quiet host) and, where it grants `gpu_exclusive`, the
@@ -551,7 +557,7 @@ def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms:
     besides). A need set, never the desk's: named by its needs (`platforms.need_set`, `+` as `_`), served by any
     provider whose entry names it."""
     cards = desk_gpus(router) if cards is None else cards
-    declared = config.machine("host.gpu_platforms") if gpu_platforms is None else gpu_platforms
+    declared = config.machine("router.gpu_platforms") if gpu_platforms is None else gpu_platforms
     have = {(p["arch"], frozenset(p.get("grants", []))) for p in declared or []
             if not p.get("card") and not p.get("exec_properties")}
     names = {p["name"] for p in declared or []}
@@ -580,9 +586,9 @@ def desk_platforms(router: dict, cards: list[dict] | None = None, gpu_platforms:
 
 def gpu_platforms_of(router: dict | None) -> list[dict]:
     """Every GPU platform Bazel registers under `router`: the desk's cards' need sets the declared ones lack
-    (`desk_platforms`), then the declared ones (`host.gpu_platforms`) -- the desk's first, so a test whose needs a desk
+    (`desk_platforms`), then the declared ones (`router.gpu_platforms`) -- the desk's first, so a test whose needs a desk
     card serves (`gpu_device`) resolves onto the card at 0, never onto a provider's box Bazel would ask to be started."""
-    declared = list(config.machine("host.gpu_platforms") or [])
+    declared = list(config.machine("router.gpu_platforms") or [])
     return (desk_platforms(router) if router else []) + declared
 
 
@@ -626,9 +632,9 @@ def expanded(value: dict) -> dict:
 
 
 def mode() -> str:
-    """The build path, `host.remote`: "router", the only one (Blake, 2026-11-29: one development path; the plain local
+    """The build path, `router.remote`: "router", the only one (Blake, 2026-11-29: one development path; the plain local
     path and the direct executor are gone), refused naming anything else."""
-    path, where = config.machine("host.remote"), config.directory() / "host.json"
+    path, where = config.machine("router.remote"), config.file("router")
     if path != "router":
         raise SystemExit(f"{where}: remote is \"router\", the one build path (the plain local path is gone: remove the "
                          f"key, and the default router is the desk's own workers alone), got {path!r}")
@@ -636,9 +642,9 @@ def mode() -> str:
 
 
 def settings() -> dict:
-    """The router's settings (`host.router`, by default the local-only router)."""
+    """The router's settings (`router.router`, by default the local-only router)."""
     mode()
-    return config.machine("host.router")
+    return config.machine("router.router")
 
 
 def endpoint(router: dict) -> str:
@@ -693,20 +699,20 @@ def provider_platforms(router: dict | None = None) -> dict[str, list[str]]:
 
 
 def host_properties() -> dict[str, str]:
-    """Bazel's host platform's exec properties as an executor sees them (`host.remote_exec_properties`), by default the
+    """Bazel's host platform's exec properties as an executor sees them (`router.remote_exec_properties`), by default the
     action environment's image alone (the box image, `box_image`): a CPU action's key names its image's digest."""
-    given = config.machine("host.remote_exec_properties")
+    given = config.machine("router.remote_exec_properties")
     return dict(given) if given is not None else {"container-image": f"docker://{box_image()}"}
 
 
 def host_image_refused(what: str) -> None:
     """Refuse `what` running Bazel's host platform's actions unless their image is the box image: a CPU action runs in
-    `host.remote_exec_properties`' container-image on BuildBuddy, and in the box image on a box or the desk, so a
+    `router.remote_exec_properties`' container-image on BuildBuddy, and in the box image on a box or the desk, so a
     result is one cache entry wherever it ran only where the two are one image."""
     image = host_properties().get("container-image", "")
     if image.removeprefix("docker://") != box_image():
         raise SystemExit(f"{what} runs the \"{HOST_PLATFORM}\" platform's actions in the box image {box_image()}, "
-                         f"and host.remote_exec_properties' container-image is {image or 'unset'}: name the box image "
+                         f"and router.remote_exec_properties' container-image is {image or 'unset'}: name the box image "
                          "there (docker://<image>@<digest>), so a CPU action's result is one wherever it runs")
 
 
@@ -748,7 +754,7 @@ def kind_of_name(name: str) -> str:
 
 def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dict]:
     """Each provider entry as the router serves it, in the entries' order: `kind`, `settings`, `platforms` (the
-    `host.gpu_platforms` entries it serves, each with `properties`: its exec properties and the routing ones),
+    `router.gpu_platforms` entries it serves, each with `properties`: its exec properties and the routing ones),
     `scheduler` (its simple scheduler's name), `worker_port` (its worker API's, on 127.0.0.1: what its boxes dial).
     Every provider's platform runs its actions in the box image (`box_image`, its `gpu_image`). Refused where a platform
     it names is not declared, where it names a card the entry's `card` is not, where a consumable resource is not a
@@ -770,7 +776,7 @@ def providers(router: dict, gpu_platforms: list[dict] | None = None) -> list[dic
             if name == HOST_PLATFORM:
                 continue
             if name not in declared:
-                raise SystemExit(f"the {kind} executor serves platform {name!r}, which host.gpu_platforms does not "
+                raise SystemExit(f"the {kind} executor serves platform {name!r}, which router.gpu_platforms does not "
                                  "declare (docs/specs/router/gpu-routing.md#gpu-routing)")
             platform = declared[name]
             from fsla_devtools.graph import boxes
@@ -905,7 +911,7 @@ def routes(router: dict) -> list[dict]:
                  for p in gpu_platforms_of(router) if p["name"] not in served}
         taken = sorted(n for n, props in pools.items() if match.items() <= props.items())
         if taken:
-            raise SystemExit(f"the CPU route's match {match} (host.remote_exec_properties) would take the actions of "
+            raise SystemExit(f"the CPU route's match {match} (router.remote_exec_properties) would take the actions of "
                              f"the pool platforms {taken}: give them an exec property it lacks")
         out.append({"match": match, "place": cpu})
     return sorted(out, key=lambda r: -len(r["match"]))
@@ -945,10 +951,10 @@ def desk_dir() -> Path:
 
 
 def uploads() -> bool:
-    """Whether a local build uploads its results: `host.remote_upload`, and never where the desk writes BuildBuddy's
+    """Whether a local build uploads its results: `router.remote_upload`, and never where the desk writes BuildBuddy's
     cache (its monthly transfer is bounded: only a forwarded action's own inputs cross, by the presence rule)."""
     router = settings()
-    return config.machine("host.remote_upload") and not (router and tier_name(router) in router["desk"]["writes"])
+    return config.machine("router.remote_upload") and not (router and tier_name(router) in router["desk"]["writes"])
 
 
 #: NO LOCAL FALLBACK UNDER A ROUTER OF EXECUTORS (Blake, 2026-11-29: under the router the desk is one more provider, so a
@@ -1086,7 +1092,8 @@ def nativelink_config(router: dict) -> dict:
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
                 **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore",
                 CLOCK_MHZ: "ignore", MEMORY: "ignore", AFFINITY: "ignore"},
-                **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
+                **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS,
+                "client_action_timeout_s": CLIENT_GONE_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": upload_listener(f"127.0.0.1:{box['worker_port']}"),
                             "services": {"worker_api": {"scheduler": box["scheduler"]},
@@ -1118,7 +1125,7 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
     for w in desk_workers(router):
         out["schedulers"].append({"name": w["scheduler"], "simple": {
             "supported_platform_properties": dict.fromkeys(sorted(keys), "ignore"), **PROVIDER_RETRIES,
-            "no_worker_action_timeout_s": NO_WORKER_SECS}})
+            "no_worker_action_timeout_s": NO_WORKER_SECS, "client_action_timeout_s": CLIENT_GONE_SECS}})
         servers.append({"name": f"worker_api_{w['scheduler'].lower()}",
                         "listener": {"http": {"socket_address": f"127.0.0.1:{w['worker_port']}"}},
                         "services": {"worker_api": {"scheduler": w["scheduler"]},
@@ -1236,7 +1243,7 @@ def worker_spec(router: dict, w: dict, image: str):
     """A desk worker's container (fsla_devtools.graph.container.Spec)."""
     from fsla_devtools.graph import container, worker
 
-    folder, agent_dir = worker_folder(w), str(config.machine("host.agent_dir"))
+    folder, agent_dir = worker_folder(w), str(config.machine("agent.agent_dir"))
     return container.Spec(
         name=w["container"], image=image,
         command=[f"{worker.LAYER}/bin/fsla-worker", "run", "--nativelink", f"{worker.LAYER}/bin/nativelink",
@@ -1255,7 +1262,7 @@ def write_desk(router: dict) -> None:
     folder = desk_dir()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "seccomp.json").write_text(box_sandbox.seccomp_text())
-    agent_dir = str(config.machine("host.agent_dir"))
+    agent_dir = str(config.machine("agent.agent_dir"))
     for w in desk_workers(router):
         root = worker_folder(w)
         for sub in ("state/cas", "state/tmp-cas", "state/work", "state/sock", "etc"):
@@ -1352,11 +1359,11 @@ def checks() -> list[tuple[bool, str, str]]:
     """The machine check's rows (`(ok, what, fix)`, fsla's `bazel run //:check`): the build path, each tier's directory,
     each key file by existence and mode, the executors and their routes against the machine's platforms, the desk's
     workers, the pinned release and whether NativeLink runs."""
-    where = config.directory() / "host.json"
+    where = config.file("router")
     try:
         mode()
     except SystemExit as refused:
-        return [(False, f"host.remote: {refused}", f"edit {where}")]
+        return [(False, f"router.remote: {refused}", f"edit {where}")]
     router = settings()
     rows = [(True, f"build path \"router\": NativeLink at {endpoint(router)}", "")]
     rows += _problems(router)
@@ -1376,12 +1383,12 @@ def checks() -> list[tuple[bool, str, str]]:
                    f"{b['worker_port']})" for b in boxes)]), ""))
         except SystemExit as refused:
             rows.append((False, f"executors: {refused}", f"edit {where}'s router or its gpu_platforms"))
-    known = {HOST_PLATFORM, *(p["name"] for p in config.machine("host.gpu_platforms") or [])}
+    known = {HOST_PLATFORM, *(p["name"] for p in config.machine("router.gpu_platforms") or [])}
     for i, e in enumerate(router["executors"]):
         unknown = [p for p in e["platforms"] if p not in known]
         if unknown:
             rows.append((False, f"executor {i} serves platforms {unknown} this machine does not declare",
-                         f"name \"{HOST_PLATFORM}\" or a host.gpu_platforms entry"))
+                         f"name \"{HOST_PLATFORM}\" or a router.gpu_platforms entry"))
     binary = pinned.installed(PIN)
     want = pinned.read_pin(PIN)["version_string"]
     rows.append((pinned.version(PIN, str(binary)) == want, f"NativeLink {pinned.read_pin(PIN)['version']} ({want}) "
@@ -1396,7 +1403,7 @@ def checks() -> list[tuple[bool, str, str]]:
 
 
 def state_dir() -> Path:
-    return Path(config.machine("host.build_cache")) / "router"
+    return Path(config.machine("machine.build_cache")) / "router"
 
 
 def _alive(pid: int) -> bool:
@@ -1539,12 +1546,12 @@ def _refuse_unready(router: dict) -> None:
         raise SystemExit("the router cannot start: " + "; ".join(f"{what} ({fix})" for what, fix in bad))
 
 
-def owner_checkout(router: dict) -> Path | None:
-    """The checkout of the router's owner (`host.router.devtools`, `REMOTE`), fetched under the build cache on its first
+def owner_checkout(router: dict | None = None) -> Path | None:
+    """The checkout of the router's owner (`machine.devtools`, `REMOTE`), fetched under the build cache on its first
     use by the stub's own `checkout`; None where the config names no owner or the owner's code is this process's."""
     from fsla_devtools import services
 
-    tree = services.checkout(router.get("devtools"))
+    tree = services.checkout()
     return None if tree is None or tree == services.ROOT else tree
 
 
@@ -1577,7 +1584,7 @@ def code_digest(root: Path, paths: tuple[str, ...] = ROUTER_CODE) -> str:
 
 def running_code(router: dict) -> str:
     """What code a supervisor started here runs: the digest of THE ROUTER'S OWN CODE (`ROUTER_CODE`) in the checkout
-    this process runs from -- the owner's, by `ensure`'s hand-on where `host.router.devtools` names one -- so a moved
+    this process runs from -- the owner's, by `ensure`'s hand-on where `machine.devtools` names one -- so a moved
     owner pin that changes no router file leaves the running router alone, and one that changes a router file
     restarts it (T315; it was the owner's whole commit). Part of the restart digest."""
     from fsla_devtools.graph import front_door
@@ -1618,14 +1625,14 @@ def as_owner(module: str, argv: list[str]) -> int | None:
     """THE OWNER RUNS THE ROUTER'S AND THE BOXES' CODE (T337): a front door's `bazel --router ...` or `bazel --gpu ...`
     run as `python MODULE ARGV` in the owner's checkout (`owner_checkout`), in the caller's directory, and its exit
     code; None where the config names no owner or the owner's code is this process's (the caller runs it itself)."""
-    owner = owner_checkout({"devtools": _owner_commit()})
+    owner = owner_checkout()
     if owner is None:
         return None
     return subprocess.run([sys.executable, "-c", _OWNER_MAIN, str(owner), module, *argv], env=service_env(owner)).returncode
 
 
 def _owner_commit() -> str | None:
-    """The router's owner as the machine config names it now (`host.router.devtools`, read again)."""
+    """The router's owner as the machine config names it now (`machine.devtools`, read again)."""
     from fsla_devtools import services
 
     config.reload()
@@ -1645,10 +1652,11 @@ def speaks(state: dict | None) -> None:
 def ensure(router: dict | None = None) -> None:
     """The router running on this config, started where it is not (or restarted where its config or the code it
     runs changed); refused, before anything starts, where a tier's directory or a key file is missing. Where the config
-    names the router's owner (`REMOTE`'s commit `host.router.devtools`) and this is other code, the owner's checkout
+    names the router's owner (`REMOTE`'s commit `machine.devtools`) and this is other code, the owner's checkout
     does all of it (`bazel --router start` there, on this machine config), and this front door then checks only the
     router's protocol (`speaks`): THE FRONT DOOR AND THE ROUTER ARE INDEPENDENT (T337) -- a front door at any commit
     starts the router by the owner's code, never its own, and never compares its commit to the owner's."""
+    from fsla_devtools import services
     from fsla_devtools.locks import host
 
     #: THE HAND-OFF'S MARK, taken out as it is read: nothing this process starts inherits it
@@ -1661,17 +1669,18 @@ def ensure(router: dict | None = None) -> None:
         router = settings()
     owner = owner_checkout(router)
     if owner is not None:
-        if asked == router.get("devtools"):
+        commit = services.pinned()
+        if asked == commit:
             #: handed to this owner's checkout, and that checkout is not the code that runs: handing on would loop
             raise SystemExit(f"the router's owner's checkout ({owner}) is not the code the hand-off to it ran "
                              f"({__file__}): its checkout under the build cache is no fsla-devtools commit's own")
         #: an owner the config moved to after the hand-off to the one before is handed the start in turn: each hop is a
         #: machine config edit, so it ends
-        env = {**service_env(owner), OWNER_RUN: router["devtools"]}
+        env = {**service_env(owner), OWNER_RUN: commit}
         done = subprocess.run([sys.executable, "-m", "fsla_devtools.graph.router", "start"], env=env,
                               stdin=subprocess.DEVNULL, cwd=owner)
         if done.returncode:
-            raise SystemExit(f"the router's owner (fsla-devtools {router['devtools'][:12]}, {owner}) did not start it "
+            raise SystemExit(f"the router's owner (fsla-devtools {commit[:12]}, {owner}) did not start it "
                              f"(exit {done.returncode})")
         speaks(_state())
         return
@@ -1900,7 +1909,7 @@ def serve(unfilled: Path, digest: str, port: int, image: str = "") -> int:
             #: another router answers on the port: this start's NativeLink never bound it
             (folder / "refused").write_text(f"port {port} is held by {_holder(listener(port))}, not this start's "
                                             f"NativeLink (pid {proc.pid}): stop that router, or give this one another "
-                                            "port (host.router.port)\n")
+                                            "port (router.router.port)\n")
             stop()
             return 1
         why = watch.stalled()

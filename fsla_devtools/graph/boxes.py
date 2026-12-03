@@ -2,7 +2,7 @@
 provider; behind a platform, devtools holds box providers implementing one interface), so a repository sees only its
 execution platforms and switching provider is a dev config change (docs/specs/router/gpu-boxes.md#gpu-boxes).
 
-A provider is a kind of the router's executors (`host.router`'s `{"<kind>": {settings}, "platforms": [...]}`,
+A provider is a kind of the router's executors (`router.router`'s `{"<kind>": {settings}, "platforms": [...]}`,
 fsla_devtools.graph.router) with its settings; `provider(kind, settings)` makes one. Every implementation keeps the
 safeguards of the sessions it replaces (the 2026-11-15 rules, after a VM ran 13 hours):
 - every call to the provider is logged with its arguments, exit code and reply (`settings["log"]`);
@@ -207,7 +207,7 @@ BOOK_SETTINGS = {
 PLACEMENT_SETTINGS = {
     "price_dph": Setting("float?", None, "the list price of a running hour of its box, in place of the provider's own "
                          "(its API's, else its estimate)"),
-    "card": Setting("str?", None, "the card model its boxes hold, as a host.gpu_platforms entry's `card` names it"),
+    "card": Setting("str?", None, "the card model its boxes hold, as a router.gpu_platforms entry's `card` names it"),
     "max_boxes": Setting("int", 1, "the boxes the entry runs at once (T401: each its own VM, state, tunnels and worker; the "
                          "placer starts another where steps wait on a busy one longer than a box starts, under this "
                          "count; the book, its ceiling and the budget are the entry's, every box's minutes counted)"),

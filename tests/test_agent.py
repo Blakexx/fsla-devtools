@@ -141,7 +141,7 @@ class Protocol(AgentCase):
         with self.assertRaisesRegex(SystemExit, "never sudo's"):
             server.backend("stub:/dev/null", root=True, sudo=True)
         self.assertEqual(server.backend("stub:/dev/null", root=True).name, "stub")
-        self.assertEqual(server.DEFAULT_DIR, config.MACHINE["host"]["agent_dir"].default)
+        self.assertEqual(server.DEFAULT_DIR, config.MACHINE["agent"]["agent_dir"].default)
 
     def test_a_second_agent_on_the_directory_leaves_the_first_serving(self):
         first = self.agent()

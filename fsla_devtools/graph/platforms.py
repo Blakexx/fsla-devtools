@@ -8,11 +8,11 @@ and registers its platforms in order (`--extra_execution_platforms`), each the f
 before it cannot serve it:
 - Bazel's own host platform first, as every build has it: every action that needs no GPU stays on it, so its
   execution configuration, its cache keys and the remote executor's default platform are what they were;
-- `local`, this machine's device (`host.devices`: its architecture from the compute capability; its grants are
-  `host.device_grants`, declared in the config and trusted, never probed -- by default `gpu_exclusive`, since the GPU
+- `local`, this machine's device (`machine.devices`: its architecture from the compute capability; its grants are
+  `machine.device_grants`, declared in the config and trusted, never probed -- by default `gpu_exclusive`, since the GPU
   lock admits one exclusive holder, and not the counters -- and `gpu_clock_lock` exactly when this machine's host agent
   offers its clock lock (fsla_devtools.agent), never declared);
-- each entry of `host.gpu_platforms`, ONE PLATFORM PER NEED SET (Blake, 2026-11-29: placement lives in the router, not
+- each entry of `router.gpu_platforms`, ONE PLATFORM PER NEED SET (Blake, 2026-11-29: placement lives in the router, not
   Bazel): its architecture, its result-changing grants, the image its actions run in and a card model where a
   measurement names one (`card`), with its own `exec_properties` (a pool's, its resources) -- never a provider: any of
   the router's provider entries may serve it, and the router places each step on one at dispatch, starting a stopped
@@ -25,7 +25,7 @@ before it cannot serve it:
 EVERY GPU PLATFORM'S EXEC PROPERTIES ARE ITS PASS'S KEY: the Command of an action on it carries them, and the action's
 digest (and this machine's action cache) holds the Command. So each carries its architecture and grants
 (`fsla_devtools.graph.router.routing_properties`, by which the router also routes a provider's platform to its boxes)
-beside its own, and `local` also this machine's devices (`DEVICES_PROPERTY`, `host.devices` as the config names them):
+beside its own, and `local` also this machine's devices (`DEVICES_PROPERTY`, `machine.devices` as the config names them):
 a test run here is keyed on this machine's cards, one run on a pool on that pool's. Bazel's host platform carries
 none of them, so no action without a GPU moves.
 
@@ -42,11 +42,12 @@ router's (`routed_cards`), so `local` holds no device: what runs there is the re
 machine's store (fsla_devtools.results.store_step). THE LOCAL SANDBOX sees what a test needs of the host and nothing
 else (`sandbox_lines`): the lock directory, writable, where
 a CPU tier's shards take the machine's quiet lock beside every other holder on it, and where the machine has a device its
-driver's user-space libraries and device nodes (`driver_mounts`) and the host agent's directory (`host.agent_dir`), whose
+driver's user-space libraries and device nodes (`driver_mounts`) and the host agent's directory (`agent.agent_dir`), whose
 socket is the one way a device test takes the machine's GPU lock and clock lock beside every other holder; each one a
 `mounts` entry of `bazel/hermetic.json` with why, or the rc is refused. A test's dev config is an input, never the
 checkout's link: a CPU tier's (on any platform, the flag `//platforms:dev_config`) and a device test's on `local` are the
-locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/host.json`), so a changed lock setting
+locks' keys of this machine's config (`LOCK_KEYS`, `@host_platforms//:local_config/readers/agent.json`), so a changed
+lock setting
 reruns its tests; a device test's on an executor's platform is none -- the defaults, and the GPU lock held by the
 platform's step (its worker's entrypoint holds its card's lock: fsla_devtools.graph.worker). A CPU tier runs on the
 router's workers.
@@ -90,7 +91,7 @@ ROUTING_CARD = "gpu_card"
 BAZEL_RESOURCES = "resources:"
 SLOTS = "gpu_slots"
 BACKENDS = ("executor",)
-#: a `host.gpu_platforms` entry's keys: the required ones, then the optional ones
+#: a `router.gpu_platforms` entry's keys: the required ones, then the optional ones
 REQUIRED = ("name", "arch", "backend")
 OPTIONAL = ("grants", "exec_properties", "card")
 #: the platforms' repository, as the root module sees it, and the name of this machine's own platform
@@ -124,10 +125,12 @@ STORE_MNEMONIC = "ResultsStore"
 STORE_STRATEGY = f"build --strategy={STORE_MNEMONIC}={LOCAL_STRATEGIES}"
 #: the backend toolchain of this machine's platform, written into `@host_platforms` beside it
 LOCAL_TOOLCHAIN = f"@{REPO}//:local_toolchain"
-#: THE DEV CONFIG A TEST RUN HERE READS: the locks' keys of the `host` section (fsla_devtools.locks: every lock the host
-#: agent's, so its directory and no lock directory), an input of the test as `@host_platforms//:local_config/host.json`,
-#: so a test is keyed on them and reads no other
+#: THE DEV CONFIG A TEST RUN HERE READS: the locks' keys of the `agent` file (fsla_devtools.locks: every lock the host
+#: agent's, so its directory and no lock directory), an input of the test as
+#: `@host_platforms//:local_config/readers/agent.json`, laid out as the config directory is (`readers/agent.json`, its
+#: directory's parent the test's `FSLA_DEV_CONFIG`), so a test is keyed on them and reads no other
 LOCK_KEYS = ("agent_dir", "nice", "locks_trace")
+LOCAL_CONFIG = f"local_config/{config.SPLIT_DIR}/agent.json"
 #: THE DRIVER ON LINUX: its user-space libraries are the files of the loader's directory named for its version
 #: (`libcuda.so.<driver>`, `libnvidia-<part>.so.<driver>`) and the links that name them (`libcuda.so.1`), each mounted
 #: at its name in `DRIVER_DIR`, which a device test names as its `LD_LIBRARY_PATH`; its device nodes are `/dev/nvidia*`.
@@ -138,8 +141,8 @@ LOCK_KEYS = ("agent_dir", "nice", "locks_trace")
 LINUX_LIBRARIES = "/usr/lib/x86_64-linux-gnu"
 DRIVER_DIR = "/var/tmp/fsla-driver"
 _DRIVER_LIBRARY = re.compile(r"lib(?:cuda|nvidia-[\w-]+)\.so(?:\.[\d.]+)?")
-#: THE DRIVER UNDER WSL (`host.wsl_lib`): the Windows driver's Linux libraries at their own directory, which a device test
-#: names as its `LD_LIBRARY_PATH` (this machine's backend's environment), the driver store beside them (libcuda there
+#: THE DRIVER UNDER WSL (`front_door.wsl_lib`): the Windows driver's Linux libraries at their own directory, which a device
+#: test names as its `LD_LIBRARY_PATH` (this machine's backend's environment), the driver store beside them (libcuda there
 #: opens the store's own; without it CUDA finds no driver) and the paravirtualized GPU's one device node
 WSL_DEVICE = "/dev/dxg"
 #: THE RESULTS MOUNT: the store's records (`store.root`'s `records/`, the data repository's checkout) at one fixed path in
@@ -162,7 +165,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def invalid(value: object) -> str | None:
-    """Why a `host.gpu_platforms` value is refused, or None: a list of entries, each a name, an architecture of
+    """Why a `router.gpu_platforms` value is refused, or None: a list of entries, each a name, an architecture of
     `ARCHS`, a backend of `BACKENDS`, its grants of `GRANTS` and its exec properties (strings)."""
     if not isinstance(value, list):
         return "a list of platforms"
@@ -201,7 +204,7 @@ def invalid(value: object) -> str | None:
         reserved = sorted(set(props) & {ROUTING_ARCH, ROUTING_IMAGE, ROUTING_CARD, DEVICES_PROPERTY, *GRANTS})
         if reserved:
             return (f"{name}: exec_properties {reserved} are the routing properties and the devices', written from arch, "
-                    "grants, card, the box image and host.devices")
+                    "grants, card, the box image and machine.devices")
     if len(set(names)) != len(names):
         return f"the names are distinct, got {names}"
     return None
@@ -212,7 +215,7 @@ AGENT_GRANT = "gpu_clock_lock"
 
 
 def grants_invalid(value: object) -> str | None:
-    """Why a `host.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`, never a lock --
+    """Why a `machine.device_grants` value is refused, or None: a list of distinct grants of `GRANTS`, never a lock --
     `AGENT_GRANT` and `QUIET` -- which the host agent's offers grant."""
     if not isinstance(value, list) or not set(value) <= set(GRANTS) or len(set(value)) != len(value):
         return f"distinct grants of {list(GRANTS)} expected, got {value!r}"
@@ -226,16 +229,16 @@ def grants_invalid(value: object) -> str | None:
 
 
 def grants_without_device(grants: list | None, found: list[dict]) -> str | None:
-    """Why `host.device_grants` is refused beside `host.devices`, or None: a platform with no device grants nothing."""
+    """Why `machine.device_grants` is refused beside `machine.devices`, or None: a platform with no device grants nothing."""
     if grants and not found:
-        return f"host.device_grants {grants} grants a device's capabilities, and host.devices names no device"
+        return f"machine.device_grants {grants} grants a device's capabilities, and machine.devices names no device"
     return None
 
 
 def local(found: list[dict], grants: list[str] | None = None, offered: list[str] | None = None,
           results: bool = False) -> dict:
     """This machine's platform from its devices: their one architecture (none where it names no device, or a compute
-    capability `ARCHS` lacks) and its grants, which are `host.device_grants` as the config declares them (`grants`
+    capability `ARCHS` lacks) and its grants, which are `machine.device_grants` as the config declares them (`grants`
     stands in for it in a test): trusted, never verified; by default `gpu_exclusive` with a device and none without --
     and `gpu_clock_lock` exactly when this machine's host agent offers `lock_clock` (`offered` stands in for its offer).
     `results`: its sandbox mounts the store's records (`results_mount`), so it carries `RESULTS_CONSTRAINT`."""
@@ -245,13 +248,13 @@ def local(found: list[dict], grants: list[str] | None = None, offered: list[str]
         #: and its cards may be of several (Blake, 2026-11-29: a machine may list GPUs of different kinds)
         return {"name": LOCAL, "arch": None, "cap": None, "grants": [], "backend": "local", "results": results,
                 "exec_properties": {}}
-    declared = config.machine("host.device_grants") if grants is None else grants
+    declared = config.machine("machine.device_grants") if grants is None else grants
     why = grants_without_device(declared, found)
     if why:
         raise SystemExit(why)
     caps = sorted({d["compute_cap"] for d in found})
     if len(caps) > 1:
-        raise SystemExit(f"host.devices names devices of compute capabilities {caps}: one platform holds one "
+        raise SystemExit(f"machine.devices names devices of compute capabilities {caps}: one platform holds one "
                          "architecture; name the devices of one")
     cap = caps[0] if caps else None
     if offered is None:
@@ -282,7 +285,7 @@ def _keyed(p: dict, own: dict) -> dict[str, str]:
 
 
 def remote() -> list[dict]:
-    """The remote GPU platforms registered: `host.gpu_platforms`' entries while the router serves an executor
+    """The remote GPU platforms registered: `router.gpu_platforms`' entries while the router serves an executor
     (`fsla_devtools.graph.router.executor`), in the config's order, each with
     its routing properties -- a platform the router's providers serve also the image their boxes run its actions in
     (`router.box_image`) -- and then the need sets the desk's cards serve that none of them declares
@@ -332,7 +335,7 @@ def _offer(p: dict) -> str:
 def unserved_hint(output: str) -> str | None:
     """THE HINT FOR AN UNSERVED NEED: where Bazel's output refuses a directly requested device test as incompatible with
     `//platforms:no_platform_serves_<needs>` (the bare message says nothing of what to do), the longer message the front
-    door prints after it -- this machine's platforms, the config keys that add one (`host.gpu_platforms`, the router's
+    door prints after it -- this machine's platforms, the config keys that add one (`router.gpu_platforms`, the router's
     executors) -- or None where the output holds no such refusal. Reads
     the dev config's platforms and executors only, never a credential."""
     from fsla_devtools.graph import router
@@ -343,19 +346,19 @@ def unserved_hint(output: str) -> str | None:
     needs = sorted(dict.fromkeys(found))
     own = local(devices.configured())
     offered = ([own] if own["arch"] or own["grants"] else []) + remote()
-    named = [e["name"] for e in config.machine("host.gpu_platforms") or []]
+    named = [e["name"] for e in config.machine("router.gpu_platforms") or []]
     executors = [f"{router.kind_of(e)} -> {', '.join(e['platforms']) or 'none'}"
                  for e in router.settings()["executors"]]
     return "\n".join([
         f"front door: no platform on this machine serves {', '.join(needs)}, so a test that needs it is refused when "
         "named (a suite skips it).",
-        "  this machine's platforms: " + (", ".join(_offer(p) for p in offered) or "none (host.devices names no device and "
+        "  this machine's platforms: " + (", ".join(_offer(p) for p in offered) or "none (machine.devices names no device and "
                                           "no remote platform is registered)"),
-        "  host.gpu_platforms names: " + (", ".join(named) or "none") + (
+        "  router.gpu_platforms names: " + (", ".join(named) or "none") + (
             "; they register only while the router serves an executor"
             if named and not router.executor() else ""),
-        "  router executors (host.router.executors): " + ("; ".join(executors) or "none"),
-        "  A platform that has the needs is added by a host.gpu_platforms entry "
+        "  router executors (router.router.executors): " + ("; ".join(executors) or "none"),
+        "  A platform that has the needs is added by a router.gpu_platforms entry "
         "(docs/specs/router/gpu-routing.md#gpu-routing), served by an "
         "executor key of the router (a provider entry's platforms; the router places each step on a provider and starts "
         "its box on demand)."])
@@ -377,7 +380,7 @@ def _local_backend(library_dir: str | None) -> str:
     env = f"    env = {{\"LD_LIBRARY_PATH\": {where}, \"TRITON_LIBCUDA_PATH\": {where}}},\n" if library_dir else ""
     return ("#: this machine's backend: a test resolved onto `local` reads the locks' keys of this machine's config, an\n"
             "#: input, and finds the driver's libraries (the loader's, Triton's) where the sandbox mounts them\n"
-            f'gpu_backend(\n    name = "local_backend",\n    config = "local_config/host.json",\n{env})\n\n'
+            f'gpu_backend(\n    name = "local_backend",\n    config = "{LOCAL_CONFIG}",\n{env})\n\n'
             f'toolchain(\n    name = "local_toolchain",\n    exec_compatible_with = ["{MODULE}:backend_local"],\n'
             f'    toolchain = ":local_backend",\n    toolchain_type = "{MODULE}:backend",\n)\n\n')
 
@@ -385,7 +388,8 @@ def _local_backend(library_dir: str | None) -> str:
 def build_file(own: dict, remotes: list[dict], library_dir: str | None = None) -> str:
     """The `@host_platforms` BUILD file: this machine's backend (its config, and the directory of the driver's libraries a
     test names where the loader does not search it) and platform, and the remote ones."""
-    return ("# written by fsla_devtools.graph.platforms from the dev config (host.devices, host.gpu_platforms); never edited\n"
+    return ("# written by fsla_devtools.graph.platforms from the dev config (machine.devices,"
+            " router.gpu_platforms); never edited\n"
             + 'load("@fsla_devtools//bazel/private/build:gpu.bzl", "gpu_backend")\n\n'
             + 'package(default_visibility = ["//visibility:public"])\n\n'
             + _local_backend(library_dir)
@@ -395,33 +399,33 @@ def build_file(own: dict, remotes: list[dict], library_dir: str | None = None) -
 
 
 def local_config() -> str:
-    """`local_config/host.json`: the locks' keys of this machine's config (`LOCK_KEYS`), as a test run here reads them."""
-    return json.dumps({key: config.machine(f"host.{key}") for key in LOCK_KEYS}, indent=1, sort_keys=True) + "\n"
+    """`LOCAL_CONFIG`: the locks' keys of this machine's config (`LOCK_KEYS`), as a test run here reads them."""
+    return json.dumps({key: config.machine(f"agent.{key}") for key in LOCK_KEYS}, indent=1, sort_keys=True) + "\n"
 
 
 def driver_mounts(found: list[dict], host: Path = Path("/")) -> tuple[list[tuple[str, str]], str | None]:
     """The driver's host inputs for a sandboxed device test, as (source, target) pairs, and the directory of its
-    libraries a test names (`LD_LIBRARY_PATH`): none without a device; under WSL (`host.wsl_lib`) that directory, the
+    libraries a test names (`LD_LIBRARY_PATH`): none without a device; under WSL (`front_door.wsl_lib`) that directory, the
     driver store beside it and `/dev/dxg`, each at itself; on Linux every `/dev/nvidia*` node at itself and the driver's
-    libraries -- the version `host.devices` names picks them; a link is mounted as the file it names -- at their names in
+    libraries -- the version `machine.devices` names picks them; a link is mounted as the file it names -- at their names in
     `DRIVER_DIR`. `host` is the machine's root (a test's own)."""
     if not found:
         return [], None
-    wsl = config.machine("host.wsl_lib")
+    wsl = config.machine("front_door.wsl_lib")
     if wsl:
         paths = [Path(wsl), Path(wsl).parent / "drivers", Path(WSL_DEVICE)]
         missing = [str(p) for p in paths if not (host / str(p).lstrip("/")).exists()]
         if missing:
-            raise SystemExit(f"host.wsl_lib {wsl}: the driver's {missing} are absent, so no device test can reach it")
+            raise SystemExit(f"front_door.wsl_lib {wsl}: the driver's {missing} are absent, so no device test can reach it")
         return [(str(host / str(p).lstrip("/")), str(p)) for p in paths], wsl
     drivers = sorted({d["driver"] for d in found})
     if len(drivers) != 1:
-        raise SystemExit(f"host.devices names drivers {drivers}: one machine runs one driver")
+        raise SystemExit(f"machine.devices names drivers {drivers}: one machine runs one driver")
     libraries = host / LINUX_LIBRARIES.lstrip("/")
     named = sorted(p for p in libraries.glob("lib*.so*") if _DRIVER_LIBRARY.fullmatch(p.name)
                    and p.resolve().name.endswith(f".so.{drivers[0]}")) if libraries.is_dir() else []
     if not any(p.name.startswith("libcuda.so") for p in named):
-        raise SystemExit(f"host.devices names driver {drivers[0]}, and {libraries} holds no libcuda.so.{drivers[0]}: the "
+        raise SystemExit(f"machine.devices names driver {drivers[0]}, and {libraries} holds no libcuda.so.{drivers[0]}: the "
                          "driver a device test loads is not there")
     nodes = sorted((host / "dev").glob("nvidia*"))
     return ([(str(n), "/" + str(n.relative_to(host))) for n in nodes]
@@ -471,7 +475,7 @@ def results_identity(host: Path = Path("/")) -> str | None:
 
 
 def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host: Path = Path("/")) -> list[str]:
-    """THE LOCAL SANDBOX's rc lines: the host agent's directory (`host.agent_dir`, which the agent makes: the front door
+    """THE LOCAL SANDBOX's rc lines: the host agent's directory (`agent.agent_dir`, which the agent makes: the front door
     starts it first), where every test takes the machine's locks -- a CPU tier's shard the quiet lock, a device test the
     GPU lock and the clock lock; the store's records where the dev config names a store (`results_mount`, its
     placeholder made here), writable, which the store step alone is routed to write; where `found` names a device, also
@@ -486,7 +490,7 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
     allow = json.loads(ALLOWLIST.read_text()).get("mounts", {}) if mounts is None else mounts
     strategies = [STORE_STRATEGY, f"build --allowed_strategies_by_exec_platform={LOCAL_RESOLVED}={LOCAL_STRATEGIES}"]
     pairs = driver_mounts(found, host)[0]
-    agent_dir = config.machine("host.agent_dir")
+    agent_dir = config.machine("agent.agent_dir")
     pairs.append((agent_dir, agent_dir))
     results = results_mount(host)
     if results:
@@ -496,7 +500,7 @@ def sandbox_lines(found: list[dict], mounts: dict[str, str] | None = None, host:
         raise SystemExit(f"the local sandbox would mount {undeclared}, which no `mounts` entry of fsla-devtools' "
                          "bazel/hermetic.json names (`host:<source>[:<target>]`) with why")
     if not Path(agent_dir).is_dir():
-        raise SystemExit(f"host.agent_dir {agent_dir} is absent, so a test here could reach no host agent: `bazel "
+        raise SystemExit(f"agent.agent_dir {agent_dir} is absent, so a test here could reach no host agent: `bazel "
                          "--agent start` (the front door starts it before every command)")
     for _, target in pairs:
         placeholder = host / target.lstrip("/")
@@ -518,11 +522,11 @@ def repository(root: Path, host: Path = Path("/")) -> Path:
                                   driver_mounts(found, host)[1]), local_config()
     where = root / hashlib.sha256((text + own_config + (identity or "")).encode()).hexdigest()[:16]
     if not (where / "BUILD.bazel").is_file():
-        (where / "local_config").mkdir(parents=True, exist_ok=True)
+        (where / LOCAL_CONFIG).parent.mkdir(parents=True, exist_ok=True)
         (where / "results").mkdir(exist_ok=True)
         (where / "REPO.bazel").write_text("")
         tag = hashlib.sha256(str(where).encode()).hexdigest()[:8]
-        files = [("local_config/host.json", own_config), *([(RESULTS_IDENTITY, identity)] if identity else []),
+        files = [(LOCAL_CONFIG, own_config), *([(RESULTS_IDENTITY, identity)] if identity else []),
                  ("BUILD.bazel", text)]
         for name, content in files:
             tmp = where / f"{name}.{tag}.tmp"
@@ -558,11 +562,11 @@ def rc_lines(root: Path, host: Path = Path("/"), mounts: dict[str, str] | None =
             *([f"common --{MODULE}:served={','.join(sets)}"] if sets else []), *kept,
             *([f"common --{MODULE}:{RESULTS_FLAG}", f"common --{MODULE}:{RESULTS_IDENTITY_FLAG}=@{REPO}//:{RESULTS_IDENTITY}"]
               if results else []),
-            f"common --{MODULE}:dev_config=@{REPO}//:local_config/host.json", *sandbox_lines(found, mounts, host)]
+            f"common --{MODULE}:dev_config=@{REPO}//:{LOCAL_CONFIG}", *sandbox_lines(found, mounts, host)]
 
 
 __all__ = ["ARCHS", "BACKENDS", "DEVICES_PROPERTY", "DEVICE_NEED", "DRIVER_DIR", "GRANTS", "HOST", "LOCAL",
-           "LOCAL_RESOLVED", "LOCK_KEYS", "QUIET", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG",
+           "LOCAL_CONFIG", "LOCAL_RESOLVED", "LOCK_KEYS", "QUIET", "REPO", "RESULTS_CONSTRAINT", "RESULTS_DIR", "RESULTS_FLAG",
            "RESULTS_IDENTITY", "RESULTS_IDENTITY_FLAG", "RESULTS_RECORDS", "STORE_MNEMONIC", "STORE_STRATEGY",
            "build_file", "declared", "driver_mounts",
            "invalid", "local", "local_config", "need_set", "rc_lines", "remote", "repository", "results_identity",
