@@ -2011,18 +2011,28 @@ class Poll(unittest.TestCase):
         run(t + 10 ** 6)
         self.assertEqual(seen, {})
 
-    def test_an_extra_box_is_one_with_another_box_before_it(self):
+    def test_an_extra_box_is_one_another_box_was_used_more_recently_than_and_a_tie_goes_to_the_newer(self):
         from fsla_devtools.graph import router
 
         entries = [{"kind": "nebius", "name": n} for n in ("nebius", "nebius-2", "nebius-3")]
-        states = {"nebius": None, "nebius-2": {"box": {}}, "nebius-3": {"box": {}}}
-        with mock.patch.object(router, "settings", return_value={"router": 1}), mock.patch.object(router, "providers",
-                                                                                         return_value=entries), \
+        stopped = {"state": "stopped", "box": {"created": 100.0}}
+        states = {"nebius": {**stopped, "last_used": 500.0},
+                  "nebius-2": {**stopped, "last_used": 900.0, "box": {"created": 50.0}}, "nebius-3": None}
+        with mock.patch.object(router, "settings", return_value={"router": 1}), \
+                mock.patch.object(router, "providers", return_value=entries), \
                 mock.patch.object(gpu, "read_state", side_effect=lambda n=None: states.get(n)):
-            #: the first holds no state (retired): the second is the provider's first box now, the third an extra
-            self.assertEqual([gpu.is_extra(n) for n in ("nebius", "nebius-2", "nebius-3")], [False, False, True])
-            states["nebius"] = {"box": {}}
-            self.assertTrue(gpu.is_extra("nebius-2"))
+            #: the most recently used is kept (the first-created is not the keeper), the less recently used is extra
+            self.assertEqual([gpu.is_extra(n) for n in ("nebius", "nebius-2")], [True, False])
+            #: a tie goes to the newer box
+            states["nebius"]["last_used"] = 900.0
+            self.assertEqual([gpu.is_extra(n) for n in ("nebius", "nebius-2")], [False, True])
+            #: a running box is in use: the stopped one is extra
+            states["nebius-3"] = {"state": "running", "box": {"created": 10.0}}
+            self.assertEqual([gpu.is_extra(n) for n in ("nebius", "nebius-2", "nebius-3")], [True, True, False])
+            #: no recorded use: its last cold start's first step, else its worker's registration, else its creation
+            cold = {"state": "stopped", "cold_starts": [{"first_step": 7.0}], "box": {"created": 1.0}}
+            self.assertEqual(gpu.last_used(cold), 7.0)
+            self.assertEqual(gpu.last_used({"state": "stopped", "box": {"created": 1.0}}), 1.0)
 
     def test_the_poll_destroys_a_stopped_extra_box_and_the_last_past_its_keep_and_a_failing_destroy_is_tried_again(self):
         from fsla_devtools.graph import boxpoll, router
@@ -2038,7 +2048,8 @@ class Poll(unittest.TestCase):
             poll.cache["nebius"] = ({"stopped_keep_secs": 100}, Provider())
             asked = []
             poll.destroyer = lambda name, expired=None: asked.append((name, expired)) or (1 if len(asked) == 1 else 0)
-            states = {"nebius": {"box": {"id": "a"}}, "nebius-2": {"box": {"id": "b"}}}
+            #: nebius was used more recently than nebius-2, which is the extra one
+            states = {"nebius": {"box": {"id": "a"}, "last_used": 900.0}, "nebius-2": {"box": {"id": "b"}, "last_used": 100.0}}
             entries = [{"kind": "nebius", "name": "nebius"}, {"kind": "nebius", "name": "nebius-2"}]
             with mock.patch.object(boxlog, "path", return_value=log), \
                     mock.patch.object(gpu, "read_state", side_effect=lambda n=None: states.get(n)), \

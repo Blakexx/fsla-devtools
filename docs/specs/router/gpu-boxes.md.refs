@@ -1,7 +1,7 @@
 {"python": "3.11"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "20bf2ff0da198c67", "target": "docs/specs/machine/host-agent.md#the-host-agent"}
 {"pinned_at": "96be9ec4f2d9", "reviewed": true, "sha256": "249227b949aa0569", "target": "docs/specs/router/gpu-boxes.md#budget"}
-{"pinned_at": "f0fb4f99064c", "reviewed": true, "sha256": "3f6715ce5da44966", "target": "docs/specs/router/gpu-boxes.md#stopped-lifetime"}
+{"pinned_at": "e0df04381248", "reviewed": true, "sha256": "d34019577db55d07", "target": "docs/specs/router/gpu-boxes.md#stopped-lifetime"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "db21daa758402010", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}
 {"pinned_at": "96be9ec4f2d9", "reviewed": true, "sha256": "fbbcfdf50ee41b6d", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "9a4bb4ad9ef7", "reviewed": true, "sha256": "9637c76713f684c8", "target": "docs/specs/router/router.md#the-reach-table"}
