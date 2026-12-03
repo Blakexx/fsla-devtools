@@ -873,6 +873,7 @@ class Placer:
             entries[entry["scheduler"]] = {**entry, "settings": settings, "capacity": capacity["gpu"],
                                            "capacities": capacity, "provider": boxes.provider(kind, entry["settings"])}
         for entry in entries.values():
+            entry.setdefault("name", entry["kind"])
             entry.setdefault("capacities", entry.get("capacity"))
             #: a desk worker's memory, whole units of its part (none: not counted)
             entry["capacities"]["memory"] = int(entry.get("memory_mb") or 0) // MEMORY_UNIT_MB
@@ -939,39 +940,39 @@ class Placer:
             entry["book"] = _Book(boxes.book(entry["kind"], entry["settings"]), self.cache)
         return entry["book"]
 
-    def _box(self, kind: str) -> tuple[dict | None, bool]:
-        """A provider's box state and whether its worker is warm (up: running, its tunnel open), looked at at most
-        every `_Cached.LOOK_SECS`."""
+    def _box(self, name: str) -> tuple[dict | None, bool]:
+        """A provider's box's (`name`: its kind, or `<kind>-<n>` for its other boxes, `router.instance_name`) state and
+        whether its worker is warm (up: running, its tunnel open), looked at at most every `_Cached.LOOK_SECS`."""
         from fsla_devtools.graph import gpu
 
-        held = self.boxes.get(kind)
+        held = self.boxes.get(name)
         now = time.monotonic()
         if held is None or now - held[0] >= _Cached.LOOK_SECS:
-            state = self.cache.read(gpu.state_path(kind), lambda: gpu.read_state(kind))
+            state = self.cache.read(gpu.state_path(name), lambda: gpu.read_state(name))
             held = (now, state, gpu.up(state))
-            self.boxes[kind] = held
+            self.boxes[name] = held
         return held[1], held[2]
 
-    def _starting(self, kind: str) -> bool:
-        proc = self.starts.get(kind)
+    def _starting(self, name: str) -> bool:
+        proc = self.starts.get(name)
         return proc is not None and proc.poll() is None
 
-    def _start_failed(self, kind: str) -> str | None:
-        """Why its last start failed (and the fault recorded), or None."""
-        proc = self.starts.get(kind)
+    def _start_failed(self, name: str) -> str | None:
+        """Why the box's last start failed (and the fault recorded), or None."""
+        proc = self.starts.get(name)
         if proc is None or proc.poll() in (None, 0):
             return None
-        log = self.folder / f"start-{kind}.log"
+        log = self.folder / f"start-{name}.log"
         tail = log.read_text(errors="replace").strip().splitlines()[-3:] if log.exists() else []
         why = f"its start failed (exit {proc.returncode}): {' / '.join(tail)[-300:]}"
         from fsla_devtools.graph import boxes
 
         if proc.returncode != boxes.PREEMPTED_EXIT:
-            self.faults[kind] = (self.now(), why)
+            self.faults[name] = (self.now(), why)
         #: A PREEMPTION IS NO FAULT (T373): a start that ended preempted past its retries holds no provider unhealthy; the
         #: step's next placement starts again
-        del self.starts[kind]
-        self.ready.pop(kind, None)
+        del self.starts[name]
+        self.ready.pop(name, None)
         return why
 
     def _key_row(self, what: str, path: str) -> str | None:
@@ -992,12 +993,13 @@ class Placer:
         why = self._key_row(f"{kind}'s key file", entry["settings"]["key_file"])
         if why or kind == BUILDBUDDY:
             return why
-        self._start_failed(kind)
-        fault = self.faults.get(kind)
-        if fault and not self._starting(kind) and self._box(kind)[1]:
+        name = entry["name"]
+        self._start_failed(name)
+        fault = self.faults.get(name)
+        if fault and not self._starting(name) and self._box(name)[1]:
             #: a failed start leaves no warm box (`gpu.start` closes the tunnel when its worker fails), so a warm one is a
             #: later start's, whose worker is up: the fault is past
-            del self.faults[kind]
+            del self.faults[name]
             fault = None
         if fault and self.now() - fault[0] < FAULT_SECS:
             return f"unhealthy for {FAULT_SECS} s after a fault {self.now() - fault[0]:.0f} s ago: {fault[1]}"
@@ -1017,7 +1019,8 @@ class Placer:
         """Each provider's credits left, read from its API (`credits`, slow, never under the placer's lock) and kept for
         `_credits_left`; one that does not answer counts none until the next read."""
         for entry in list(self.entries.values()):
-            if entry["kind"] in HERE or not hasattr(entry["provider"], "credits"):
+            #: a provider's credits and price are read once, by its first box's entry (`max_boxes`)
+            if entry["kind"] in HERE or entry["name"] != entry["kind"] or not hasattr(entry["provider"], "credits"):
                 continue
             kind, provider = entry["kind"], entry["provider"]
             try:
@@ -1029,8 +1032,8 @@ class Placer:
 
     def _hold(self, entry: dict, book: Any, state: dict) -> float:
         """A warm box's idle hold, seconds (the minder's, `gpu.mind`), read again after `HOLD_SECS`."""
-        kind = entry["kind"]
-        held = self.holds.get(kind)
+        name = entry["name"]
+        held = self.holds.get(name)
         if held is None or self.now() - held[0] >= HOLD_SECS:
             provider = entry["provider"]
             try:
@@ -1039,7 +1042,7 @@ class Placer:
             except (OSError, SystemExit, ValueError, KeyError):
                 hold = float(provider.cold_start_secs)
             held = (self.now(), hold)
-            self.holds[kind] = held
+            self.holds[name] = held
         return held[1]
 
     # -- one executor's answer -------------------------------------------------------------------------------------
@@ -1233,23 +1236,26 @@ class Placer:
         from fsla_devtools.graph import boxes
 
         kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
+        name = entry["name"]
         timeout = s.timeout
         now = self.now()
         book = self._book(entry)
-        state, warm = self._box(kind)
+        state, warm = self._box(name)
         if s.cpu and not warm:
             out.why = "its box is not up: CPU work goes to a box already up, never one started for it"
             return out
         lifetime = settings["minutes"] * 60.0
         wait, billed = cold_medians([*book.samples(), *((state or {}).get("cold_starts") or [])], provider.avoids,
                                     provider.cold_start_secs)
-        held = list(self.reserved.by_kind.get(kind, {}).values())
+        #: the steps placed on this box; its provider's book is held by every box's (`max_boxes`)
+        held = list(self.reserved.by_scheduler.get(entry["scheduler"], {}).values())
+        elsewhere = [r for r in self.reserved.by_kind.get(kind, {}).values() if r.scheduler != entry["scheduler"]]
         #: WHEN ITS WORKER IS READY: now where it is warm; where its start is under way, when that start should end
         #: (its money already held by the step that began it); else after a cold start of its own
         if warm:
             ready = now
-        elif self._starting(kind):
-            ready = max(now, self.ready.get(kind, now + wait))
+        elif self._starting(name):
+            ready = max(now, self.ready.get(name, now + wait))
         else:
             ready, out.start_billed = now + wait, billed
         out.start_wait = ready - now
@@ -1293,7 +1299,7 @@ class Placer:
         # the worst case, at the booked price: the step's timeout and, where it begins a start, that start's billed part
         minutes = (timeout + out.start_billed) / 60.0
         out.worst = float(provider.cost(minutes, minutes))
-        holding = sum(r.worst for r in held)
+        holding = sum(r.worst for r in [*held, *elsewhere])
         spent, ceiling = book.spent(), book.read()["ceiling"]
         limits = provider.limits() if hasattr(provider, "limits") else {}
         if s.joins:
@@ -1335,7 +1341,7 @@ class Placer:
             #: step's end, so a step inside the idle window still moves the end (T118's finding): it is charged that
             #: extension, never 0 -- a stream of steps keeping a box up pays for every hold it keeps
             box = state["box"]
-            busy = max([self.last_end.get(kind, state.get("registered_at") or box["created"]),
+            busy = max([self.last_end.get(name, state.get("registered_at") or box["created"]),
                         *(r.end for r in held)])
             cap_end = box["created"] + (state.get("minutes") or settings["minutes"]) * 60.0
             hold = self._hold(entry, book, state)
@@ -1460,10 +1466,10 @@ class Placer:
         entry = self.entries.get(group.scheduler)
         if entry is None:
             return f"its executor {group.scheduler} is gone from the router"
-        kind = entry["kind"]
-        if kind in HERE:
+        kind = name = entry["name"]
+        if entry["kind"] in HERE:
             return None
-        state, _ = self._box(kind)
+        state, _ = self._box(name)
         ident = ((state or {}).get("box") or {}).get("id")
         if group.box is None:
             if ident:
@@ -1533,25 +1539,26 @@ class Placer:
         #: the smallest total; ties to the routes' order (the candidates' order: the desk, BuildBuddy, the config's)
         chosen = min(takers, key=lambda o: (round(o.total, 9), candidates.index(o.scheduler)))
         kind = chosen.kind
-        if kind not in HERE and not chosen.warm and not self._starting(kind):
+        name = self.entries[chosen.scheduler]["name"]
+        if kind not in HERE and not chosen.warm and not self._starting(name):
             #: a box too short-lived is DESTROYED, never stopped: a stopped box resumes with its own creation and
             #: `minutes` (its watchdog's cap, `gpu.start`'s end), so a stop and a start would hand back the same short
             #: life and every step after would replace it again (live, T143 2026-11-29: four resumes of one box)
             replace = "destroy" if chosen.replace else None
-            self.starts[kind] = self.starter(kind, _start_command(kind, s.timeout, replace, s.command, s.pid, s.idle_hold),
-                                             self.folder / f"start-{kind}.log")
-            self.ready[kind] = self.now() + chosen.start_wait
+            self.starts[name] = self.starter(name, _start_command(name, s.timeout, replace, s.command, s.pid, s.idle_hold),
+                                             self.folder / f"start-{name}.log")
+            self.ready[name] = self.now() + chosen.start_wait
             from fsla_devtools.graph import boxes
 
             self._log("start", {"command": s.command, "provider": kind, "step": s.digest,
-                                "program": s.program, "needs": needs_of(s.properties, s.cpu),
+                                "program": s.program, "needs": needs_of(s.properties, s.cpu), "instance": name,
                                 "box": boxes.box_name(kind, "<time>", s.command)})
         operation = str(request.get("operation"))
         if group is not None:
             if not group.scheduler:
                 group.scheduler = chosen.scheduler
                 #: a box about to be replaced is no box of the group's: it binds to the one that comes
-                state, _ = self._box(kind) if kind not in HERE else (None, False)
+                state, _ = self._box(name) if kind not in HERE else (None, False)
                 group.box = None if chosen.replace or not state else str((state.get("box") or {}).get("id") or "") or None
                 self.group_at[key] = self.now()
             group.placed.add(operation)
@@ -1582,7 +1589,7 @@ class Placer:
                             "waited_us": getattr(self, "waited_us", 0),
                             "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"), "memory_mb": s.memory_mb,
                             "needs": needs_of(s.properties, s.cpu), "command": s.command, "pid": s.pid,
-                            "idle_hold_s": s.idle_hold, "box": kind, "chosen": chosen.scheduler,
+                            "idle_hold_s": s.idle_hold, "box": name, "chosen": chosen.scheduler,
                             **({"affinity": key, "affinity_epoch": group.epoch, "affinity_box": group.box}
                                if group is not None else {}),
                             "options": [dict(vars(o)) for o in options]})
@@ -1595,7 +1602,7 @@ class Placer:
         entry = self.entries.get(request.get("scheduler"))
         if entry is None or entry["kind"] in HERE:
             return {}
-        kind = entry["kind"]
+        kind = entry["name"]
         why = self._start_failed(kind)
         fault = self.faults.get(kind)
         held = self.reserved.get(str(request.get("operation")))
@@ -1629,7 +1636,7 @@ class Placer:
                     group.finished[operation] = group.epoch
         entry = self.entries.get(request.get("scheduler"))
         if entry is not None:
-            self.last_end[entry["kind"]] = self.now()
+            self.last_end[entry["name"]] = self.now()
         digest = request.get("command_digest") or ""
         if request.get("outcome") == "fault" and digest and NO_STORE_UP not in str(request.get("error") or ""):
             kept = self.step_faults.setdefault(digest, [])
@@ -1646,7 +1653,7 @@ class Placer:
                                 held.program)
         self._log("done", {**{k: request.get(k) for k in ("operation", "scheduler", "attempt", "outcome", "exit_code",
                                                             "duration_s", "retried", "error")},
-                           "box": entry["kind"] if entry is not None else None,
+                           "box": entry["name"] if entry is not None else None,
                            **({"cut_at_box_end": True, "cut_at": round(held.cut_at, 1), "timeout_s": held.timeout}
                               if cut else {})})
         if request.get("outcome") == "result" and request.get("exit_code") == REFUSED_EXIT:
@@ -1712,7 +1719,7 @@ class Placer:
         said = []
         self.history.flush()
         for entry in self.entries.values():
-            if entry["kind"] in HERE:
+            if entry["kind"] in HERE or entry["name"] != entry["kind"]:
                 continue
             kind, settings, provider = entry["kind"], entry["settings"], entry["provider"]
             try:

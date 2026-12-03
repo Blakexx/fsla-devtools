@@ -1067,6 +1067,70 @@ class Lifecycle(_Box):
         self.assertEqual([c[0] for c in self.fake.calls], ["start"])
         self.assertTrue(gpu.up(gpu.read_state("nebius")))
 
+    def two_boxes(self):
+        """The Nebius entry running up to two boxes (`max_boxes`), the provider's starts naming vm-1, vm-2."""
+        self.host(executors=[{"nebius": self.settings(max_boxes=2), "platforms": ["h100", "h100_exclusive"]}])
+        ids = iter(["vm-1", "vm-2"])
+        plain = self.fake.start
+
+        def start(image, minutes, command=None):
+            box = plain(image, minutes, command)
+            box.id, box.name = next(ids), f"fsla-box-x-{box.id}"
+            return box
+        self.fake.start = start
+
+    def test_a_provider_entry_runs_up_to_max_boxes_each_with_its_own_state_tunnels_and_minder(self):
+        """T401 (Blake: the same total time on two boxes is fine): a second box of the entry is its own VM, state, worker
+        API port, tunnels and minder; the first keeps the kind's name and state, so a router with one box is as before."""
+        self.two_boxes()
+        entries = router.providers(router.settings())
+        self.assertEqual([(e["kind"], e["name"], e["scheduler"]) for e in entries],
+                         [("nebius", "nebius", "NEBIUS_0"), ("nebius", "nebius-2", "NEBIUS_1")])
+        self.assertEqual(len({e["worker_port"] for e in entries}), 2)
+        self.assertEqual(len({e["own_port"] for e in entries}), 2)
+        self.assertEqual(gpu.start(30, "nebius"), 0)
+        self.assertEqual(gpu.start(30, "nebius-2"), 0)
+        self.assertEqual([c[0] for c in self.fake.calls], ["start", "start"])
+        first, second = gpu.read_state("nebius"), gpu.read_state("nebius-2")
+        self.assertEqual((first["box"]["id"], second["box"]["id"]), ("vm-1", "vm-2"))
+        self.assertEqual((first["kind"], second["kind"]), ("nebius", "nebius"))
+        self.assertEqual(gpu.state_path("nebius-2"), router.state_dir() / "gpu" / "nebius-2.json")
+        self.assertTrue(gpu.up(first) and gpu.up(second))
+        self.assertEqual([c.args[0] for c in self._arm_minder.call_args_list], ["nebius", "nebius-2"])
+        #: each box's tunnels dial its own scheduler's worker port
+        self.assertEqual([c.args[2]["worker_port"] for c in self.open_tunnel.call_args_list],
+                         [e["worker_port"] for e in entries])
+        self.assertEqual([c.args[3] for c in self.open_tunnel.call_args_list], ["nebius", "nebius-2"])
+        #: a start of a box that is up again names no new box
+        self.assertEqual(gpu.start(30, "nebius-2"), 0)
+        self.assertEqual([c[0] for c in self.fake.calls], ["start", "start"])
+        #: the router's log lists each, under the one provider
+        self.assertEqual(sorted(b["box"] for b in boxlog.current(boxlog.read())), ["vm-1", "vm-2"])
+
+    def test_each_box_is_stopped_by_its_own_minder_at_its_own_idle_hold(self):
+        self.two_boxes()
+        self.assertEqual(gpu.start(30, "nebius"), 0)
+        self.assertEqual(gpu.start(30, "nebius-2"), 0)
+        now = int(time.time())
+        self.ssh.return_value = mock.Mock(returncode=0, stdout=f"{now - 1000} 150\n{now - 1000}\n\n{now}\n", stderr="")
+        clock = iter(range(now, now + 10**6, 400))
+        with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
+                mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.mind("nebius-2"), 0)
+        self.assertIn(("stop", "vm-2"), self.fake.calls)
+        self.assertNotIn(("stop", "vm-1"), self.fake.calls)
+        self.assertEqual((gpu.read_state("nebius-2")["state"], gpu.read_state("nebius")["state"]), ("stopped", "running"))
+        #: the first box ends alone too, its session booked into the entry's one book beside the second's
+        with mock.patch.object(gpu.time, "sleep"), mock.patch.object(gpu.time, "time", lambda: next(clock)), \
+                mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.mind("nebius"), 0)
+        self.assertIn(("stop", "vm-1"), self.fake.calls)
+        with mock.patch.object(gpu, "close_tunnel"):
+            self.assertEqual(gpu.destroy("nebius-2"), 0)
+        self.assertIsNone(gpu.read_state("nebius-2"))
+        self.assertEqual(gpu.read_state("nebius")["state"], "stopped")
+        self.assertEqual(len(json.loads(self.book.read_text())["sessions"]), 1)
+
     def test_a_box_is_its_router_s_and_one_an_older_devtools_recorded_refuses_a_start(self):
         """A BOX IS ITS ROUTER'S (T52): its state in the router's state directory, so a router of another build cache
         (a session's private one, whose `gpu/` may link to the machine's) never sees it; a state where an older devtools
@@ -1794,7 +1858,7 @@ class Poll(unittest.TestCase):
         from fsla_devtools.graph import boxpoll
 
         return boxpoll.reconcile(
-            self.records(), listed, self.T + 600, confirm_gone=lambda *a: gone, owned=lambda kind: owned,
+            self.records(), listed, self.T + 600, confirm_gone=lambda *a: gone, owned=lambda kind, box: owned == box,
             settle=lambda kind, box: settled.append(box) or True if settled is not None else True,
             estimate=lambda kind, b, now: {"minutes": 10.0, "dollars": 0.5}, strikes={} if strikes is None else strikes)
 

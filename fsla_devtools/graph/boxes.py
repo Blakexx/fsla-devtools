@@ -208,6 +208,9 @@ PLACEMENT_SETTINGS = {
     "price_dph": Setting("float?", None, "the list price of a running hour of its box, in place of the provider's own "
                          "(its API's, else its estimate)"),
     "card": Setting("str?", None, "the card model its boxes hold, as a host.gpu_platforms entry's `card` names it"),
+    "max_boxes": Setting("int", 1, "the boxes the entry runs at once (T401: each its own VM, state, tunnels and worker; the "
+                         "placer starts another where steps wait on a busy one longer than a box starts, under this "
+                         "count; the book, its ceiling and the budget are the entry's, every box's minutes counted)"),
     "cpu_slots": Setting("int", 8, "the CPU actions its box runs at once where the entry serves Bazel's host platform "
                          "(its worker's in-flight bound with its GPU slots)"),
 }

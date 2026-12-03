@@ -349,6 +349,106 @@ class Affinity(_Placement):
         self.assertEqual((placed["affinity"], placed["affinity_epoch"]), (self.KEY, 0))
 
 
+class SecondBox(_Placement):
+    """T401 (Blake: "the same total time just on two boxes that's fine"): a provider entry runs up to `max_boxes` boxes at
+    once, each its own executor to the placer. GPU steps that must queue for a busy card go to another box where its
+    start is shorter than the wait, which starts on demand; each box's own state, start, hold and affinity."""
+
+    CLOCK = {"gpu_arch": "sm_90a", "gpu_slots": "4", "gpu_clock_lock": "granted", "gpu_exclusive": "granted"}
+
+    def setUp(self):
+        super().setUp()
+        self.configure(nebius={"max_boxes": 2})
+        self.warm("nebius")
+
+    def warm(self, kind: str, minutes: int = 150, age: float = 60.0):
+        super().warm(kind, minutes, age)
+        #: a box's host agent offers the clock lock these steps ask
+        self.states[kind][0]["agent"] = {"offers": ["lock_clock"]}
+
+    def clocked(self, operation: str, timeout: float = 1800.0, **more) -> dict:
+        return self.place(timeout=timeout, operation=operation, slots="4", candidates=["NEBIUS_1", "NEBIUS_2"],
+                          properties=self.CLOCK, **more)
+
+    def test_a_provider_entry_is_one_executor_a_box_up_to_max_boxes(self):
+        self.assertEqual([(k, e["name"]) for k, e in self.placer.entries.items() if e["kind"] == "nebius"],
+                         [("NEBIUS_1", "nebius"), ("NEBIUS_2", "nebius-2")])
+        self.configure()
+        self.assertEqual([e["name"] for e in self.placer.entries.values() if e["kind"] == "nebius"], ["nebius"])
+        self.assertRaises(SystemExit, self.configure, nebius={"max_boxes": 0})
+
+    def test_two_queued_exclusive_steps_start_a_second_box(self):
+        """The first runs on the warm box; the second would wait its 1,800 s, longer than a box's start (320 s): the
+        placer starts the second box, detached, under its own name."""
+        self.assertEqual(self.clocked("a")["scheduler"], "NEBIUS_1")
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.clocked("b")["scheduler"], "NEBIUS_2")
+        (name, argv), = self.started
+        self.assertEqual(name, "nebius-2")
+        self.assertEqual(argv[argv.index("--provider") + 1], "nebius-2")
+        self.assertIn("start", argv)
+        placed = [json.loads(line) for line in (self.root / "router" / "placements.jsonl").read_text().splitlines()]
+        self.assertEqual([r["box"] for r in placed if r["op"] == "place"], ["nebius", "nebius-2"])
+        self.assertEqual([r["instance"] for r in placed if r["op"] == "start"], ["nebius-2"])
+
+    def test_a_queue_shorter_than_a_start_waits_for_the_busy_box(self):
+        self.clocked("a", timeout=60.0)
+        self.assertEqual(self.clocked("b", timeout=60.0)["scheduler"], "NEBIUS_1")
+        self.assertEqual(self.started, [])
+
+    def test_the_box_count_caps_the_starts_and_a_box_starting_is_never_started_again(self):
+        self.clocked("a")
+        self.clocked("b")
+        for i in range(6):
+            self.assertIn(self.clocked(f"c{i}")["scheduler"], {"NEBIUS_1", "NEBIUS_2"})
+        self.assertEqual([n for n, _ in self.started], ["nebius-2"], "one start, and no third box")
+        self.assertEqual(set(self.placer.starts), {"nebius-2"})
+
+    def test_a_box_that_cannot_start_faults_only_its_own_steps(self):
+        self.clocked("a")
+        self.clocked("b")
+        self.procs["nebius-2"].returncode = 1
+        self.assertIn("fault", self.placer.handle({"op": "check", "scheduler": "NEBIUS_2", "operation": "b"}))
+        self.assertEqual(self.placer.handle({"op": "check", "scheduler": "NEBIUS_1", "operation": "a"}), {})
+
+    def test_every_box_s_steps_are_held_against_the_one_book(self):
+        """The providers' budgets and caps are the entry's: the steps held on both boxes count against its ceiling."""
+        (self.root / "nebius-book.json").write_text(json.dumps({"ceiling": 2.0, "sessions": []}))
+        self.assertEqual(self.clocked("a")["scheduler"], "NEBIUS_1")
+        refused = self.clocked("b")
+        self.assertIn("book has", refused.get("refused", ""), refused)
+        self.assertEqual(self.started, [])
+
+    def test_an_affinity_group_stays_on_its_box_the_second_included(self):
+        key = "@fsla//measure:session_t401"
+        keyed = {**self.CLOCK, "box_affinity": key}
+        self.clocked("fill")
+        first = self.place(timeout=1800.0, operation="g0", slots="4", candidates=["NEBIUS_1", "NEBIUS_2"], properties=keyed)
+        self.assertEqual(first["scheduler"], "NEBIUS_2", "the group began where the start is shorter than the queue")
+        self.warm("nebius-2")
+        self.states["nebius-2"][0]["box"]["id"] = "n-2"
+        for i in range(1, 5):
+            again = self.place(timeout=60.0, operation=f"g{i}", slots="4", candidates=["NEBIUS_1", "NEBIUS_2"],
+                               properties=keyed)
+            self.assertEqual(again["scheduler"], "NEBIUS_2", "the group stays though the first box is free")
+        #: the first box's own replacement is no loss of the group's: only its own box id counts
+        self.states["nebius"] = ({**self.states["nebius"][0], "box": {"created": self.now, "id": "replaced"}}, True)
+        self.assertEqual(self.place(timeout=60.0, operation="g9", slots="4", candidates=["NEBIUS_1", "NEBIUS_2"],
+                                    properties=keyed)["scheduler"], "NEBIUS_2")
+        lines = (self.root / "router" / "placements.jsonl").read_text().splitlines()
+        self.assertEqual([r for r in map(json.loads, lines) if r["op"] == "affinity_lost"], [])
+
+    def test_each_box_holds_its_own_idle_hold_and_end(self):
+        self.warm("nebius-2", age=10.0)
+        a = self.placer._hold(self.placer.entries["NEBIUS_1"], self.placer._book(self.placer.entries["NEBIUS_1"]),
+                              self.states["nebius"][0])
+        self.assertEqual(set(self.placer.holds), {"nebius"})
+        self.placer._hold(self.placer.entries["NEBIUS_2"], self.placer._book(self.placer.entries["NEBIUS_2"]),
+                          self.states["nebius-2"][0])
+        self.assertEqual(set(self.placer.holds), {"nebius", "nebius-2"})
+        self.assertGreater(a, 0)
+
+
 class Objective(_Placement):
     """Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the providers rate, and
     just pick the smallest"."""

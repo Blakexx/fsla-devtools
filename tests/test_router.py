@@ -901,6 +901,38 @@ class Executors(Machine):
                       " ".join(gpu.tunnel_argv(
                           {"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"], None, entry["own_port"])))
 
+    def test_a_provider_entry_s_max_boxes_are_executors_each_with_its_own_scheduler_port_and_disk(self):
+        """T401: `max_boxes` boxes of one entry, the first named by the kind: one scheduler and worker API port each, one
+        route over all of them for each platform, one served CAS and one own-disk store a box, the presence rule's reach
+        the entry's for every box."""
+        self.host(gpu_platforms=[H100, POOL])
+        base = self.boxed()
+        nebius = base["executors"][1]["nebius"]
+        nebius["max_boxes"] = 2
+        settings = router.expanded(base)
+        boxes = router.providers(settings)
+        self.assertEqual([b["name"] for b in boxes], ["nebius", "nebius-2"])
+        self.assertEqual(len({b["scheduler"] for b in boxes}), 2)
+        self.assertEqual(len({b["worker_port"] for b in boxes} | {b["own_port"] for b in boxes}), 4)
+        cfg = router.nativelink_config(settings)
+        names = [s["name"] for s in cfg["stores"]]
+        self.assertEqual(len(names), len(set(names)), "no store named twice")
+        self.assertIn("OWN_NEBIUS", names)
+        self.assertIn("OWN_NEBIUS-2", names)
+        self.assertEqual(names.count("CAS_NEBIUS"), 1)
+        servers = {x["name"]: x for x in cfg["servers"]}
+        for b in boxes:
+            self.assertIn(f"worker_api_{b['scheduler'].lower()}", servers)
+        schedulers = [b["scheduler"] for b in boxes]
+        route = next(r for r in cfg["schedulers"][0]["platform_router"]["routes"] if schedulers == r["place"][-2:])
+        self.assertEqual(route["place"][-2:], schedulers)
+        children = cfg["schedulers"][0]["platform_router"]["reach"]["children"]
+        self.assertEqual(children[schedulers[0]], children[schedulers[1]])
+        self.assertEqual(router.kind_of_name("nebius-2"), "nebius")
+        self.assertEqual(router.kind_of_name("nebius"), "nebius")
+        nebius["max_boxes"] = 0
+        self.assertIn("max_boxes", router.invalid(base) or "")
+
     def test_a_box_s_uploads_reach_the_router_through_windows_and_pings_sized_to_the_tunnel(self):
         """T379, T393: the server a box's worker uploads to has HTTP/2 windows past the tunnel's bandwidth-delay product
         and pings that outwait a stalled flow, its tunnels' ssh survives a stall of two minutes, and the largest upload is
