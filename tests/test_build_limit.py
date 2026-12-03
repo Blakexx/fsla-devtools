@@ -30,10 +30,12 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from fsla_devtools import config
 from fsla_devtools.graph import build_limit as bl
+from fsla_devtools.graph import front_door
 
 UID = os.getuid()
 
@@ -172,6 +174,16 @@ class Paths(Limit):
         self.assertEqual(bl.startup(ws), [f"--experimental_cgroup_parent={bl.server_cgroup(ws)}"])
         self.assertEqual(bl.in_slice(["make"])[:3], ["systemd-run", "--user", "--scope"])
         self.assertIn(f"--slice={bl.SLICE}", bl.in_slice(["make"]))
+
+    def test_the_words_the_client_answers_itself_run_bare_without_the_scope_option_while_a_command_keeps_it(self):
+        self.mode("machine")
+        for argv in (["--help"], ["--version"], ["--help", "build"]):
+            with self.subTest(argv=argv), mock.patch.dict(os.environ, {"BAZEL_REAL": "/real/bazel"}), \
+                    mock.patch.object(front_door.os, "execv", side_effect=SystemExit(0)) as run, \
+                    mock.patch.object(bl, "hold") as hold, self.assertRaises(SystemExit):
+                front_door.main(argv, self.tmp)
+            run.assert_called_once_with("/real/bazel", ["/real/bazel", *argv])
+            hold.assert_not_called()
 
     def test_the_router_starts_in_its_slice_holding_its_memory_low_under_machine_alone(self):
         serve = ["python3", "-m", "fsla_devtools.graph.router", "serve"]
