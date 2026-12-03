@@ -146,17 +146,14 @@ starts (`gpu.warm`; a start that stopped at an image this recipe has not prepare
 `bazel --gpu prepare`): `warm_store.py` (standard library only, `rpm_root.py` beside it) runs on the provider, fetches each
 archive by its URLs, checks its digest, unpacks it and stores every file as a blob of the provider's own store that
 outlives a box, at NativeLink's layout (`d2/<sha256>-<size>-0`, which the store loads at its start) -- a box's worker
-CAS on its disk; Modal's Volume, from a sandbox of cores alone with its network open (the GPU sandbox's is cut) before
-the GPU sandbox mounts it, none made when the Volume's markers name every archive. It is idempotent (an archive whose
+CAS on its disk; Modal's Volume's CAS, from the GPU sandbox itself, whose network is open, over ssh before its worker
+starts (no sandbox of its own: T435, Blake 2026-12-03, "delete this overly complex cpu warmup"; T430's baked image saved
+nothing measured). It is idempotent (an archive whose
 marker is there and whose blobs the store holds is not fetched; a held blob is never written again), bounded (no
 archive is fetched once the store holds its bound: the box's `gpu.BOX_CAS_GB`, the Volume's `cache_max_gb`, whose sweep
 drops the marker of an archive it evicted a blob of) and never fails a start (a failed archive comes over the link as
 before). Its window is the start's `warm` (`began`, `ended`, what it fetched and stored), taken out of the cold start's
-wait and billed start (`gpu.cold_start`'s `warm_secs`), so the idle hold never learns it; Modal's warm-up sandbox is
-booked as its own session. A Modal start also bakes an image (`box_modal.Modal.warm`, `bake_store.py`): the warm-up's
-sandbox copies the archives' blobs and their executable variants onto its own disk and its filesystem snapshot is the image
-the GPU sandbox starts from (kept per `warmup.bake_key`, the archives' digests with the thin image's spec; a dropped image
-starts the sandbox from the thin one), so a cold sandbox's executable inputs are hardlinks, not copies. What no lock names crosses the link as before: the workspace's own files and what it
+wait and billed start (`gpu.cold_start`'s `warm_secs`), so the idle hold never learns it. What no lock names crosses the link as before: the workspace's own files and what it
 builds, and rules_python's interpreter (its URL is in rules_python's source). Measured on the desk with a stand-in
 box's worker (fsla-scratch `workflows/c7074ef4/provider-warmup-progress.md`, 2026-11-29): a cold start of fsla's
 sm_90a tiers read 6,563 MB from the router with an empty store and 115 MB after the warm-up (111 archives, 3,391 MB
@@ -174,8 +171,9 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
 - **the thin image**: the pinned devbox_base by its digest, openssh-server added without upgrading any of its
   packages, the pinned NativeLink; it changes only with those pins. The action's entrypoint, the worker's launcher,
   the idle watcher and the session's end go in over ssh at start (`box_modal.setup_script`), never as an image layer.
-  An action runs in the sandbox itself (the pinned devbox_base with the GPU), its outbound network cut but for the
-  loopback, as on a box; the worker reaches the router through the same tunnel, sshd on Modal's TCP tunnel;
+  An action runs in the sandbox itself (the pinned devbox_base with the GPU), its network open: a feature a provider cannot give
+  is declared absent, never emulated (Blake, 2026-12-03: "if we can't have a per-action sandbox, then there is no
+  sandbox"), so Modal's actions hold no network namespace and the container is not cut off either; the worker reaches the router through the same tunnel, sshd on Modal's TCP tunnel;
 - **the CAS the worker executes from**, its entry's reach: the sandbox's disk, its own tier `volume` (a filesystem
   store on a Modal Volume, v2: it outlives every sandbox, so a blob crosses the home link once), then the tiers of this
   machine and BuildBuddy it reads. Outputs go to the tiers it writes, results to the router. Two sandboxes may share the Volume: its names are digests, so its last-write-wins is
@@ -185,7 +183,7 @@ client's interpreter (`box_modal_sdk`), which reads its token from its own confi
   used until the Volume's CAS is under the cap, and syncs. No in-flight read loses a blob: the worker is stopped
   first, and another sandbox sees no delete until a reload, which Modal refuses while a file is open;
 - **its end**: Modal ends it at the start's cap (`minutes`); it ends itself after the idle hold with no action
-  (the idle hold, below: its cold starts' median, 60 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
+  (the idle hold, below: its cold starts' median, 94 s until it has one); it is never stopped (`bazel --gpu destroy` ends it); `gpu` `"none"` makes a sandbox of cores alone, which fills the Volume
   at a GPU's fraction of the price;
 - **the money**: every running minute at Modal's own rates (`Workspace.billing.rates`; the settings' `gpu_dph`,
   `cpu_dph` a core, `mem_dph` a GiB where they do not answer), in actual dollars ([the budget](#budget)), refused past the book's ceiling, a start's `run_usd` or the calendar month's `month_usd`.
@@ -251,7 +249,7 @@ beside the box's state) records it in the box's state, and its session's record 
 (`cold_starts`), with the time the box was held idle (`idle_minutes`, booked as running time). The hold is the median
 of the last five cold starts of the kind it avoids (the provider's `avoids`: a Nebius box's is a resume, since an idle
 one is stopped; Modal's a sandbox on the warm Volume), its provider's declared cold start until three exist
-(`cold_start_secs`: Modal 60 s, from T416's measured 94 s on the thin image less its 60 s of staging, plus the 10.5 s of linking from the baked image; a Nebius box
+(`cold_start_secs`: Modal 94 s, T416's measured cold session (24 s queue, 60 s of staging from the Volume); a Nebius box
 320 s, a resume's 75 s and a first run's 245 s over a warm one), clamped to [30 s, `idle_max_secs`, 600 by default];
 the entry's `idle_secs` replaces it; and no hold passes what is left of the box's lifetime (its start's `minutes`) or
 of the money (the book's ceiling and a start's own cap, less the session so far, at the provider's price of a running
@@ -286,7 +284,7 @@ a hold absent or not a number ends nothing, and the box's own `shutdown -h` at i
 Proven on real boxes (2026-11-29, fsla-scratch `workflows/c7074ef4/gpu-night-progress.md`): a Nebius H100 cut off from
 the desk mid-session (its minder and tunnels killed) powered itself off at its hold of 320 s and the margin after its
 last action, the guest's own power-off and the provider's STOPPING then 4 minutes more; a Modal sandbox ended itself
-at its hold of 60 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
+at its hold of 94 s and the margin. `bazel --gpu prepare` starts the guard on the box it prepares, not only from its
 next boot. Modal offers
 no `gpu_clock_lock` (`withholds`): a Modal entry serving a platform that grants it is refused.
 

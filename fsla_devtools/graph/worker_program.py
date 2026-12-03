@@ -22,8 +22,8 @@ door, each socket one port:
   carries to the named host and port -- only one `ALLOWED_REMOTES` names (an allowlist of one), any other refused at
   the start. The container still has no network: its BuildBuddy host name is its own loopback (the container's
   `hosts`, fsla_devtools.graph.gpu.BUILDBUDDY_HOSTS), and TLS runs end to end through the relay to BuildBuddy itself.
-A provider whose machine is the container (Modal's sandbox, its network cut by Modal but for its loopback, the tunnels
-and BuildBuddy's addresses) has no relays: `run` with no RELAYS starts NativeLink alone.
+A provider whose machine is the container (Modal's sandbox, its network open, the tunnels and BuildBuddy reached directly) has no relays: `run` with no
+RELAYS starts NativeLink alone.
 
 THE HOST AGENT'S SOCKET INSIDE AN ACTION'S SANDBOX (RELAYS' `agent`, `{"listen", "target"}`): linux-sandbox's user
 namespace maps the container's root alone, so a socket the machine's user owns (the desk's agent, the user's) refuses an

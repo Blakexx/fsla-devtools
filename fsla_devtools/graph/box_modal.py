@@ -6,7 +6,9 @@ reads no credential.
 THE SANDBOX (measured 2026-11-29, fsla-scratch workflows/c7074ef4/modal-provider-progress.md): the thin image -- the
 pinned devbox_base by its digest, openssh-server added without upgrading any of its packages, the pinned NativeLink --
 so it changes only with those pins; sshd on an unencrypted port through Modal's TCP tunnel (an H100 sandbox answers
-ssh about 3 s after the ask), its outbound network cut but for its loopback (an action has no network, as on a box);
+ssh about 3 s after the ask), its network open -- a feature a provider cannot give is declared absent, never emulated
+(Blake, 2026-12-03: "if we can't have a per-action sandbox, then there is no sandbox"), so Modal's actions hold no network
+namespace (`sandbox_holds`) and the container is not cut off either;
 Modal ends it at the start's cap (`minutes`), whatever this machine does. Everything else -- the action's entrypoint,
 the worker's launcher, the idle watcher and the end of a session -- goes in over ssh at start (`setup_script`), so
 devtools' code is never an image layer.
@@ -24,30 +26,13 @@ holds, which is what the session read or wrote -- evicts the least recently used
 cap, and syncs the Volume. No in-flight read loses a blob: the worker is stopped first, and another sandbox sees only
 its mount's snapshot (Modal refuses a reload while a file is open, and NativeLink never reloads).
 
-THE WARM-UP (fsla_devtools.graph.warmup, `warm`): the sandbox's outbound network is cut, so the provider warms its
-Volume from a sandbox of its own -- cores alone, `WARM_CPU` and `WARM_MEMORY_GIB`, ended by Modal at `WARM_MINUTES`, the
-Volume mounted, its network open and nothing in it but the warm-up -- before the GPU sandbox is made, whose mount then
-holds what it stored (a mount is the Volume as it was then). The Volume's markers (`warm/<sha256>.json`, read by Modal's
-client: `Volume.listdir`) name the archives it holds whole, so a start whose archives are all marked makes no sandbox;
-the session's end drops the marker of an archive the sweep evicted a blob of. The warm-up's sandbox is booked as its
-own session (its cores and memory at `cpu_dph` and `mem_dph`), refused like a start past the book's ceiling or caps.
-
-THE BAKED IMAGE (T430, Blake 2026-12-03): a cold sandbox's first action staged the environment's inputs from the Volume
-onto its empty disk, each executable input written again as NativeLink's executable variant (T416: 60 s of a 94 s cold
-session). The warm-up's sandbox therefore also copies every blob of the archives it warms from the Volume onto its own
-disk at the worker's store (`BAKE_ROOT`/cas) with its variant beside it (`BAKE_ROOT`/cas.exec/d2/<sha256>-<size>, mode
-0o555: `fsla_devtools.graph.bake_store`), and Modal's filesystem snapshot of that sandbox is the image the GPU sandbox
-starts from: the thin image plus the store, so the worker finds its blobs indexed and its variants kept (the pinned
-NativeLink keeps a variant whose name is a digest, whose length and mode are right and whose blob it indexed, and drops
-any other) and an executable input is a hardlink of a variant, not a copy. THE KEY (`warmup.bake_key`): the digests of
-the archives, the thin image's spec and the bake's form; an image is kept for its key in `modal-baked.json` beside the
-log, used only for the current key, and not past `BAKED_TTL_DAYS` (Modal drops a snapshot at 30 days; a dropped or
-unreadable image starts the sandbox from the thin one). A stale variant therefore cannot serve: another archive set or
-pin is another key and another image, and within an image the worker's own startup check drops a variant that is not
-its blob's whole bytes. Costs: the image holds the blobs and their variants (twice the archives' bytes on its layer),
-the Volume nothing more, the warm-up's sandbox the bake and the snapshot (once for a key, billed as the warm-up).
-A hardlink of a variant copies the file up from the lazily loaded image (T430's C2: 60.5 s of staging with no copy made), so the
-setup reads the variants in parallel, detached (`PREFETCH`), overlapping the worker's boot and the queue.
+THE WARM-UP (fsla_devtools.graph.warmup, `gpu.warm`): the GPU sandbox has its network, so it warms the Volume itself, as a
+Nebius box warms its own disk: over ssh, before its worker starts, `warm_store.py` fetches the archives its Volume's
+markers (`warm/<sha256>.json`, in the Volume beside `cas`) do not name from their origins and stores their blobs in
+`warm_store` (the Volume's CAS), so a blob crosses the home link once and a start whose archives are all marked fetches
+nothing. The session's end drops the marker of an archive the sweep evicted a blob of. (T430's separate CPU warm-up
+sandbox, its baked snapshot image and the prefetch were deleted by T435: they emulated a cut-off network; the measured
+saving was nil, T430-progress.md C2.)
 
 THE IDLE END: with no action in flight and none started for the idle hold it is given at start
 (fsla_devtools.graph.gpu.start: the median of the provider's last cold starts of a sandbox on the warm Volume,
@@ -69,11 +54,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -130,13 +113,10 @@ MAX_MINUTES = 24 * 60
 #: by its GPU-hour, core-hour and GiB-hour, each in dollars an hour, its GPU's key named from the settings' `gpu`
 #: (`rate_keys`)
 GPU_RATE, CPU_RATE, MEM_RATE = "gpu_hour_cost_{gpu}", "cpu_hour_cost_sandbox", "mem_gib_hour_cost_sandbox"
-#: THE MEASURED COLD START (T430, 2026-12-03; was T79's 175 s, 23 s to the worker and 150 s of staging 27,416 inputs):
-#: T416's cold session on the thin image took 94.0 s from the ask to the step done (queue 24.0, staging 60.4, torch
-#: 4.1, CUDA 1.3; fsla-scratch workflows/c7074ef4/T416-progress.md). From the baked image (`Modal.warm`) the staging
-#: is links: a sandbox from it was up in about 2 s and hardlinking 18,000 variants took 10.5 s (T430-progress.md, probes
-#: B2), so 94.0 - 60.4 + 10.5 = 44 s, declared at 60 s with a margin for the image's first pull. The placer's prior and
-#: the idle hold until three pinned samples of the book's own exist (`placement.cold_medians`, `boxes.hold`)
-COLD_START_SECS = 60
+#: THE MEASURED COLD START (T416, 2026-12-03; was T79's 175 s): a cold session took 94.0 s from the ask to the step done
+#: (queue 24.0, staging 60.4, torch 4.1, CUDA 1.3; fsla-scratch workflows/c7074ef4/T416-progress.md) -- the idle hold
+#: and the placer's prior until three pinned samples of the book's own exist (`placement.cold_medians`, `boxes.hold`)
+COLD_START_SECS = 94
 #: where the Volume is mounted in the sandbox (the worker's middle CAS tier is under it)
 MOUNT = "/vol"
 #: the sandbox's own scripts (`setup_script`) and its worker's log
@@ -145,18 +125,6 @@ SDK = Path(__file__).with_name("box_modal_sdk.py")
 #: how long a create or a terminate may take before it counts as failed
 WAIT_SECS = 600
 
-#: THE WARM-UP'S SANDBOX (`warm`): its cores, memory and cap, the markers' folder on the Volume, where its program is
-#: written in it
-WARM_CPU = 4
-WARM_MEMORY_GIB = 8
-WARM_MINUTES = 20
-WARM_MARKS = "/warm"
-WARM_AT = "/tmp/fsla-warm"
-#: THE BAKED IMAGE (`Modal.warm`): the warm-up sandbox's own store at `BAKE_ROOT` (the GPU sandbox's `gpu.BOX_ROOT`), its
-#: filesystem snapshot kept five days short of its retention (a snapshot's ttl is 30 days), the snapshot's own cap
-BAKE_ROOT = "/var/lib/fsla-box"
-BAKED_TTL_DAYS = 25
-SNAPSHOT_SECS = 1200
 
 #: THE WORKER'S COMMANDS (fsla_devtools.graph.gpu's): no systemd in a sandbox
 WORKER = {
@@ -327,15 +295,6 @@ def end_script(settings: dict, root: str, mount: str = MOUNT, worker: str = f"{B
     return _fill(_END, settings, root, mount, worker)
 
 
-#: THE BAKED IMAGE'S PREFETCH (T430, C2 run: a GPU sandbox's first action staged 60.5 s with every executable input a
-#: variant hardlink and none copied): a hardlink of a variant in the image's lower layer copies the file up, reading it
-#: from Modal's lazily loaded image at about 90 MB/s. The variants read in parallel, detached, from the setup on, so the
-#: reads overlap the worker's boot and the queue and the action's links find them loaded (nothing where the image holds none)
-PREFETCH = ("if [ -d @ROOT@/cas.exec/d2 ]; then\n"
-            "  (cd @ROOT@/cas.exec/d2 && setsid nohup sh -c 'ls | xargs -P 32 -n 100 cat > /dev/null' "
-            ">/dev/null 2>&1 < /dev/null &)\nfi\n")
-
-
 def setup_script(settings: dict, root: str) -> str:
     """What goes into a fresh sandbox over ssh before its worker starts: the action's entrypoint and the step's
     deadline at the sandbox's end (`boxes.DEADLINE`), the worker's launcher, the idle watcher and the session's end."""
@@ -352,7 +311,6 @@ def setup_script(settings: dict, root: str) -> str:
             + _script(worker, _fill(_WORKER, settings, root, MOUNT, worker))
             + _script(f"{BIN}/fsla-box-idle", idle_guard(root, _IDLE_END))
             + _script(f"{BIN}/fsla-box-end", end_script(settings, root))
-            + PREFETCH.replace("@ROOT@", root)
             + "echo set-up\n")
 
 
@@ -419,8 +377,6 @@ class Modal:
         self.rate: float | None = None
         #: the real price `price` last read (None until it reads one, and where it only estimates)
         self.price_read: Price | None = None
-        #: the image the GPU sandbox starts from: the warm-up's baked one (`warm`), None for the thin image
-        self.image_id: str | None = None
 
     # -- the calls -------------------------------------------------------------------------------------------------
 
@@ -518,96 +474,10 @@ class Modal:
         return Billed(round(sum(i["dollars"] for i in items), 4), end,
                       f"Modal's hourly billing report of app {self.s['app']} from {start}", items=items)
 
-    # -- the baked image ---------------------------------------------------------------------------------------------
-
-    def baked_file(self) -> Path:
-        """This machine's record of the images a warm-up baked (`warmup.bake_key` -> {image, at})."""
-        return Path(self.s["log"]).with_name("modal-baked.json")
-
-    def baked_image(self, key: str, now: float | None = None) -> str | None:
-        """The image baked for `key` that Modal still holds (younger than `BAKED_TTL_DAYS`), else None."""
-        try:
-            found = json.loads(self.baked_file().read_text()).get(key)
-        except (OSError, ValueError):
-            return None
-        if isinstance(found, dict) and (now or time.time()) - found.get("at", 0) < BAKED_TTL_DAYS * 86400:
-            return found.get("image")
-        return None
-
-    def record_baked(self, key: str, image: str) -> None:
-        """`image` recorded as baked for `key`, each record older than its ttl dropped."""
-        path = self.baked_file()
-        try:
-            held = json.loads(path.read_text())
-        except (OSError, ValueError):
-            held = {}
-        now = time.time()
-        held = {k: v for k, v in held.items() if isinstance(v, dict) and now - v.get("at", 0) < BAKED_TTL_DAYS * 86400}
-        held[key] = {"image": image, "at": round(now, 1)}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(held, indent=1) + "\n")
-        tmp.replace(path)
-
-    def warm(self, held: dict, book, command: str | None = None) -> dict:
-        """THE WARM-UP of the Volume and the BAKED IMAGE (the module docstring): the archives its markers do not name
-        stored by a sandbox of cores alone, booked as its own session, and -- where no image is baked for these
-        archives (`warmup.bake_key`) -- their blobs and executable variants copied onto that sandbox's disk and its
-        filesystem snapshot kept as the image the GPU sandbox starts from; the warm-up's report (`warm_store`), or
-        `{"error"}`."""
-        from fsla_devtools.graph import warmup
-
-        self.image_id = None
-        key = warmup.bake_key(held, image_spec())
-        have = self.baked_image(key)
-        code, reply, err = self.call("warmed", {"volume": self.s["volume"], "path": WARM_MARKS}, timeout=120)
-        if code != 0:
-            return {"error": f"the Volume's markers were not read (exit {code}): {err.strip()[-200:]}"}
-        marked = set(reply.get("marks", []))
-        todo = [a for a in held["archives"] if a["sha256"] not in marked]
-        if not todo and have:
-            self.image_id = have
-            return {"archives": len(held["archives"]), "skipped": len(held["archives"]), "fetched": 0, "failed": 0,
-                    "by": "the Volume's markers", "baked": "the image of an earlier warm-up"}
-        rate = WARM_CPU * self.s["cpu_dph"] + WARM_MEMORY_GIB * self.s["mem_dph"]
-        try:
-            book.refuse(round(rate * WARM_MINUTES / 60.0, 4), **self.limits())
-        except SystemExit as refused:
-            return {"error": f"the warm-up's sandbox is refused: {refused}"}
-        program = (warmup.program({"archives": todo}, f"{MOUNT}/cas", self.s["cache_max_gb"] * 1024**3, WARM_AT)
-                   if todo else "")
-        #: the bake follows the Volume's warm-up in the one sandbox; its files (the program's) are removed after it, and
-        #: the Volume's `sync` comes before the bake's
-        program += f"sync {MOUNT}\n" + warmup.bake_program(held, f"{MOUNT}/cas", f"{BAKE_ROOT}/cas", WARM_AT)
-        #: named as a box is (`boxes.box_name`), for its start's command
-        name = box_name(self.kind, "warm-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"), command)
-        #: the program in a file the client reads (its text is longer than an argument may be)
-        with tempfile.NamedTemporaryFile("w", prefix="fsla-warm-", suffix=".sh") as text:
-            text.write(program)
-            text.flush()
-            code, reply, err = self.call("warm", {
-                "app": self.s["app"], "name": name, "image": image_spec(), "cpu": WARM_CPU,
-                "memory_mib": WARM_MEMORY_GIB * 1024, "timeout_s": WARM_MINUTES * 60, "volume": self.s["volume"],
-                "mount": MOUNT, "program_file": text.name, "snapshot": True},
-                timeout=WARM_MINUTES * 60 + SNAPSHOT_SECS + 120)
-        minutes = min(float(reply.get("secs", WARM_MINUTES * 60)) / 60.0, WARM_MINUTES + SNAPSHOT_SECS / 60 + 1)
-        book.record({"vm": reply.get("id", "?"), "name": name, "purpose": "warm-up", "minutes": round(minutes, 1),
-                     "running_minutes": round(minutes, 1), "dollars": round(rate * minutes / 60.0, 4)})
-        found = warmup.report(reply.get("out", "")) if code == 0 else None
-        if not found:
-            #: the Volume's warm-up reports nothing where every archive was marked: the bake's line stands
-            found = {"archives": len(held["archives"]), "skipped": 0,
-                     "fetched": 0, "failed": 0} if code == 0 and not todo and reply.get("returncode") == 0 else None
-        if not found:
-            return {"error": f"the warm-up's sandbox gave no report (exit {code}, its exit {reply.get('returncode')}): "
-                             f"{(reply.get('err') or err).strip()[-300:]}"}
-        bake = warmup.baked(reply.get("out", ""))
-        if reply.get("image_id") and bake is not None:
-            self.record_baked(key, reply["image_id"])
-            self.image_id = reply["image_id"]
-        return {**found, "archives": len(held["archives"]), "skipped": found.get("skipped", 0) + len(marked & {
-            a["sha256"] for a in held["archives"]}), "baked": bake, "snapshot_secs": reply.get("snapshot_secs"),
-            "image": self.image_id}
+    @property
+    def warm_store(self) -> tuple[str, int]:
+        """Where its warm-up stores the archives' blobs (`gpu.warm`): the Volume's CAS, bounded at `cache_max_gb`."""
+        return f"{MOUNT}/cas", self.s["cache_max_gb"] * 1024**3
 
     def limits(self) -> dict:
         """The start's own cap and the calendar month's (fsla_devtools.graph.boxes.Book.refuse)."""
@@ -631,7 +501,7 @@ class Modal:
             "app": self.s["app"], "name": name, "image": image_spec(),
             "gpu": None if self.s["gpu"] == "none" else self.s["gpu"], "cpu": self.s["cpu"],
             "memory_mib": self.s["memory_gib"] * 1024, "timeout_s": minutes * 60, "volume": self.s["volume"],
-            "mount": MOUNT, "pubkey": pub, **({"baked_image": self.image_id} if self.image_id else {}),
+            "mount": MOUNT, "pubkey": pub,
             **({"buildbuddy": {"endpoint": self.direct["endpoint"], "key_file": self.direct["key_file"],
                                "env": KEY_ENV}} if self.direct else {})})
         if code != 0 or not reply.get("id"):
@@ -706,5 +576,5 @@ class Modal:
         return seen.state == "GONE" and seen.verified
 
 
-__all__ = ["COLD_START_SECS", "MAX_MINUTES", "MOUNT", "Modal", "SETTINGS", "WARM_CPU", "WARM_MARKS", "WARM_MEMORY_GIB",
-           "WARM_MINUTES", "WORKER", "end_script", "image_spec", "setup_script"]
+__all__ = ["COLD_START_SECS", "MAX_MINUTES", "MOUNT", "Modal", "SETTINGS", "WORKER", "end_script", "image_spec",
+           "setup_script"]
