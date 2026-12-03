@@ -163,10 +163,12 @@ hermetic_test(
         ":tests",
         ":dev_slice",
         "//tests/rules:memory.program",
-        "//tests/rules:pooled.round0.program",
+        "//tests/rules:pooled.program",
         "//tests/rules:planted_test",
         "//tests/rules:probe",
-        "//tests/rules:session.round0.program",
+        "//tests/rules:session.program",
+        "//tests/rules:session_split.action0.program",
+        "//tests/rules:session_split.action1.program",
     ],
 )
 

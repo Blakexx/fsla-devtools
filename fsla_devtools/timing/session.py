@@ -33,9 +33,11 @@ environment, the cells, rounds, reps, warm-up and processes per bundle, the cloc
 -- and the provenance is each bundle's stamped commit. A refusal, a clock off the lock, two stopwatches, a worker lost
 or nothing set up exits non-zero and writes no sample.
 
-A ROUND ACTION (`device_session` of several rounds, bazel/private/build/session.bzl; `rounds.py`): the program on a manifest
-of one round whose `first_round` is its index in the session, every sample's `round` that index and the process shares
-counted from it. The rounds' directories are assembled into the session's sample by `fsla_devtools.timing.rounds`.
+THE PRIMITIVE IS ONE ACTION OF `rounds` x `reps` (Blake, 2026-12-03): one set of processes, set up and warmed once, times
+every member `rounds` times. A SPLIT SESSION (`device_session(actions = k)`, bazel/private/build/session.bzl; `rounds.py`)
+runs the program on k manifests of `rounds / k` rounds, each with a `first_round` (its first round's index in the session:
+every sample's `round` counts from it, and the process shares too); the actions' directories are assembled into the
+session's sample by `fsla_devtools.timing.rounds`. With k = 1 the action's record is the session's.
 
 PROCESSES PER BUNDLE (`device_session(processes_per_bundle = N)`, default 1; Blake, 2026-11-30): a member's timed calls
 are SPREAD over the N processes of its bundle -- round r's rep k goes to process (r x reps + k) mod N, so each process
@@ -115,7 +117,7 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
                first_round: int = 0) -> tuple[list[dict], list[str]]:
     """Set every member up in each of its processes behind the barrier, warm each process of it, and time `rounds` x
     `reps`, each rep in a fresh order drawn from `seed`, a member's call in rep k of round r on its process
-    (r x reps + k) mod N, r counting from `first_round` (a round action of a session of several: its index, so the
+    (r x reps + k) mod N, r counting from `first_round` (an action of a split session: its first round's index, so the
     processes' shares balance across the session's rounds as they do in one action); returns the samples in the order
     taken and the stopwatches the live members time with, and adds the set-up's, warm-up's, timed calls' and
     resets' seconds to `split`. A member that cannot set up in a process or fails a call is recorded and dropped; two
