@@ -56,16 +56,15 @@ label is never its eager twin's.
 
 EACH ROUND IS AN ACTION OF ITS OWN (Blake, 2026-12-02: a spot box lost under one long action loses all of it): a session
 of `rounds` above one is `rounds` device actions, `<name>.round<i>`, each the session program on a manifest of one round
-(`first_round` its index), cached on its own, so a box lost under a round reruns that round alone; the session's target
+(`first_round` its index), cached on its own, so an unchanged round is never rerun for another's sake (a box lost restarts the session together, below); the session's target
 assembles their sample directories (`fsla_devtools/timing/rounds.py`) and stores the result once. A round times every entry
-once, interleaved in one set of processes on one box, so a round's ratio between two members is a same-box ratio and the
-rounds may land on different boxes. The assembled record keeps what the verdict reads (`rounds`, each sample's `round`,
+once, interleaved in one set of processes on one box, so a round's ratio between two members is a same-box ratio. THE ROUNDS RUN ON ONE BOX (Blake, 2026-12-03: each round action declares the session's label as its
+[affinity key](../router/router.md#affinity), so the router places them all on one box and, a box lost, restarts the session together on one new box): each round's record names its `box` (the machine's cards) and the assembly REFUSES rounds from more than one box, or a round that names none, naming each round's box -- nothing is stored, so the rounds a lost box finished can never be mixed with its replacement's. The assembled record keeps what the verdict reads (`rounds`, each sample's `round`,
 each member's `pooled`) and says what changed: every sample's `round` is its round action's index; `per_round` names each
-round's run, box (`host`), devices, seed, clock and split (the record has no one `seed`; its `clock` runs from the first
-round's reading before to the last round's after); a member's `pooled` is over every round's calls, so it mixes boxes and
-serves the spread across processes, and the member's `by_round` holds each round's own pooled time, the same-box
-quantities; the sample's provenance names `hosts`, each round's box. Rounds that disagree on what ran (the label, the
-semantics, the checkouts, the members, the card's model) are refused and nothing is stored. A memory pass is one action.
+round's run, host, box, devices, seed, clock and split (the record has no one `seed`; its `clock` runs from the first
+round's reading before to the last round's after); a member's `pooled` is over every round's calls and
+serves the spread across processes, and the member's `by_round` holds each round's own pooled time; the sample's provenance names `box` (the one box) and `hosts`, each round's host. Rounds that disagree on what ran (the label, the
+semantics, the checkouts, the members, the card's model, the box) are refused and nothing is stored. A memory pass is one action.
 
 PROCESSES PER BUNDLE (Blake, 2026-11-30): a process of a bundle can run its entries slower or faster than another
 process of the same bundle (where its allocations landed, its context's state), and a comparison of two bundles reads

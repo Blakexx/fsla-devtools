@@ -373,7 +373,8 @@ class NativeLinkConfig(Machine):
             "gpu_exclusive": "exact", "gpu_image": "exact", "gpu_slots": "minimum",
             #: a device action's stated timeout, clock level and memory need: taken with the action, matching no worker
             #: (NativeLink's `ignore`)
-            "action_timeout_s": "ignore", "gpu_clock_mhz": "ignore", "EstimatedMemory": "ignore"})
+            "action_timeout_s": "ignore", "gpu_clock_mhz": "ignore", "EstimatedMemory": "ignore",
+            "box_affinity": "ignore"})
         #: the provider's scheduler retries as little as NativeLink lets it (its 0 reads as its default): the router
         #: places an attempt without a result again
         self.assertEqual({k: schedulers["NEBIUS_0"]["simple"][k] for k in router.PROVIDER_RETRIES},

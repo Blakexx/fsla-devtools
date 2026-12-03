@@ -129,6 +129,10 @@ TIMEOUT = "action_timeout_s"
 #: action like its timeout, matched by no worker (`ignore`); the worker's entrypoint locks the card's clock at it
 #: (fsla_devtools.graph.worker.NEEDS_ENV), the card's default where the action states none
 CLOCK_MHZ = "gpu_clock_mhz"
+#: AN ACTION'S AFFINITY KEY (bazel/private/build/device.bzl's `AFFINITY`, ruled by Blake, 2026-12-03): an exec property of the
+#: action, matched by no worker (`ignore`), part of its cache key; the placer runs every action of one key on one box
+#: (fsla_devtools.graph.placement `Group`, docs/specs/router/router.md#affinity)
+AFFINITY = "box_affinity"
 #: AN ACTION'S MEMORY NEED (fsla_devtools.needs.MEMORY, BuildBuddy's own `EstimatedMemory`): an exec property of the
 #: action, matched by no worker (`ignore`); the placer counts it against a desk worker's part of the machine's memory
 #: budget and the worker's entrypoint holds it (fsla_devtools.graph.placement, fsla_devtools.graph.worker)
@@ -1047,7 +1051,7 @@ def nativelink_config(router: dict) -> dict:
             host = dict.fromkeys(host_properties(), "ignore") if box.get("cpu") else {}
             out["schedulers"].append({"name": box["scheduler"], "simple": {"supported_platform_properties": {
                 **host, **{k: "minimum" if k in CONSUMABLE else "exact" for k in sorted(keys)}, TIMEOUT: "ignore",
-                CLOCK_MHZ: "ignore", MEMORY: "ignore"},
+                CLOCK_MHZ: "ignore", MEMORY: "ignore", AFFINITY: "ignore"},
                 **PROVIDER_RETRIES, "no_worker_action_timeout_s": NO_WORKER_SECS}})
             servers.append({"name": f"worker_api_{box['scheduler'].lower()}",
                             "listener": upload_listener(f"127.0.0.1:{box['worker_port']}"),
@@ -1070,7 +1074,7 @@ def _desk_executor(router: dict, out: dict, servers: list[dict], boxes: list[dic
     GPU steps a card of it serves, `card_serves`) and its server on 127.0.0.1 -- the worker API, the desk's CAS (its
     reach's chain), the router's AC -- which its worker, NativeLink in its container (fsla_devtools.graph.worker), dials
     through its relays."""
-    keys = set(host_properties()) | {TIMEOUT, CLOCK_MHZ, QUIET, MEMORY}
+    keys = set(host_properties()) | {TIMEOUT, CLOCK_MHZ, QUIET, MEMORY, AFFINITY}
     for box in boxes:
         for p in box["platforms"]:
             keys |= set(p["properties"])

@@ -264,6 +264,24 @@ class Reserved:
     program: str = ""
     #: its Bazel client's front door process (`PID_HEADER`), 0 where none was named: the hold goes with it
     pid: int = 0
+    #: its affinity key (`router.AFFINITY`), "" where it states none
+    affinity: str = ""
+
+
+@dataclass
+class Group:
+    """THE ACTIONS THAT DECLARED ONE AFFINITY KEY (`Placer.groups`): they run on one box. `scheduler` is the executor the
+    first of them was placed on and `box` that executor's box once its state names one (a provider's box id: a resumed
+    box keeps it, a replaced one has another; the desk is one box and holds none), `epoch` how many boxes the group has
+    lost, `placed` the operations placed and not ended, and `finished` the operations that ended with a result on this
+    box (what a lost box discards)."""
+
+    key: str
+    scheduler: str = ""
+    box: str | None = None
+    epoch: int = 0
+    placed: set = field(default_factory=set)
+    finished: dict = field(default_factory=dict)
 
 
 def _pid(text: object) -> int:
@@ -798,6 +816,10 @@ class Placer:
         self.prices = Prices(folder / "prices.json")
         self.reserved = _Held()
         self.starts: dict[str, Any] = {}
+        #: THE AFFINITY GROUPS, by key (`Group`): where each key's actions are placed
+        self.groups: dict[str, Group] = {}
+        #: when each group was first placed (a start that failed since is its box never come)
+        self.group_at: dict[str, float] = {}
         self.faults: dict[str, tuple[float, str]] = {}
         #: each step's attempts that ended without a result, by its command's digest: (when, the fault), the latest
         #: `MAX_RETRIES` + 1 kept, cleared by a result
@@ -1416,10 +1438,47 @@ class Placer:
                     properties=dict(props), exclusive=props.get("gpu_exclusive") == router.GRANTED,
                     memory_mb=None if xml else memory.memory_mb(props.get(memory.MEMORY)))
 
+    # -- affinity ------------------------------------------------------------------------------------------------------
+
+    def _lost(self, group: Group) -> str | None:
+        """Why the group's box is lost (its executor gone from the router, its box destroyed, preempted or replaced by
+        another, or a start that never brought one), or None. A box that is only stopped, or resumed with a new worker
+        process, is the same box: its provider's id is the same."""
+        if not group.scheduler:
+            return None
+        entry = self.entries.get(group.scheduler)
+        if entry is None:
+            return f"its executor {group.scheduler} is gone from the router"
+        kind = entry["kind"]
+        if kind in HERE:
+            return None
+        state, _ = self._box(kind)
+        ident = ((state or {}).get("box") or {}).get("id")
+        if group.box is None:
+            if ident:
+                group.box = str(ident)
+                return None
+            if self._start_failed(kind) or (self.faults.get(kind) and self.faults[kind][0] >= self.group_at.get(group.key, 0)):
+                return f"{kind}'s start for it failed and no box came"
+            return None
+        if str(ident or "") != group.box:
+            return f"its box {group.box} is gone ({'no box' if not ident else 'replaced by ' + str(ident)})"
+        return None
+
+    def _invalidate(self, group: Group, why: str) -> None:
+        """THE GROUP'S BOX IS LOST: the rounds it finished there are discarded (logged by operation: the record each
+        carries names its box, and the assembly refuses a set from more than one), the group forgets its executor, and its
+        next action -- an in-flight one placed again, a new one -- picks one box for the whole group again."""
+        self._log("affinity_lost", {"key": group.key, "scheduler": group.scheduler, "box": group.box, "epoch": group.epoch,
+                                    "why": why, "discarded": sorted(group.finished), "in_flight": sorted(group.placed)})
+        group.finished.clear()
+        group.scheduler, group.box = "", None
+        group.epoch += 1
+
     def place(self, request: dict) -> dict:
         """THE RULE (the module docstring): the cheapest executor that takes the step, started where it must be, its
         worst case held; or the refusal naming each executor's reason."""
-        from fsla_devtools.graph import boxes
+        from fsla_devtools.graph import boxes, router
 
         self.reload()
         self._expire()
@@ -1431,7 +1490,27 @@ class Placer:
         candidates = [c for c in request.get("candidates", []) if c in self.entries]
         unknown = [c for c in request.get("candidates", []) if c not in self.entries]
         tried = set(request.get("tried") or [])
+        #: AFFINITY: every action of a key is placed on the executor (the box) the first was; where that box is lost the
+        #: group is invalidated and the next picks one again
+        key = str(s.properties.get(router.AFFINITY) or "")
+        group = self.groups.setdefault(key, Group(key)) if key else None
+        if group is not None:
+            lost = self._lost(group)
+            if lost:
+                self._invalidate(group, lost)
+            if group.scheduler:
+                candidates = [c for c in candidates if c == group.scheduler]
+                if not candidates:
+                    return {"refused": f"this step's affinity group {key!r} runs on {group.scheduler}, which is not one of "
+                                       f"its candidates"}
         options = [self._assess(c, s) for c in candidates]
+        if group is not None and group.scheduler and not any(o.ok for o in options) \
+                and self.entries[group.scheduler]["kind"] not in HERE:
+            #: the group's box cannot take this step (its end comes first, its book is spent): the box is lost to the
+            #: group, which restarts together on one new box
+            self._invalidate(group, f"its box cannot take this step: {options[0].why}")
+            candidates = [c for c in request.get("candidates", []) if c in self.entries]
+            options = [self._assess(c, s) for c in candidates]
         fresh = [o for o in options if o.ok and o.scheduler not in tried]
         takers = fresh or [o for o in options if o.ok]
         if not takers:
@@ -1455,6 +1534,14 @@ class Placer:
                                 "program": s.program, "needs": needs_of(s.properties, s.cpu),
                                 "box": boxes.box_name(kind, "<time>", s.command)})
         operation = str(request.get("operation"))
+        if group is not None:
+            if not group.scheduler:
+                group.scheduler = chosen.scheduler
+                #: a box about to be replaced is no box of the group's: it binds to the one that comes
+                state, _ = self._box(kind) if kind not in HERE else (None, False)
+                group.box = None if chosen.replace or not state else str((state.get("box") or {}).get("id") or "") or None
+                self.group_at[key] = self.now()
+            group.placed.add(operation)
         begin = self.now() + chosen.start_wait + chosen.queue_wait + chosen.transfer
         caps = self.entries[chosen.scheduler]["capacities"]
         if chosen.card >= 0:
@@ -1472,7 +1559,7 @@ class Placer:
                                             timeout=s.timeout, cut_at=chosen.cut_at, properties=s.properties,
                                             program=s.program, pid=_pid(s.pid),
                                             memory=self.memory_units(self.entries[chosen.scheduler], s),
-                                            card=chosen.card, quiet=s.quiet)
+                                            card=chosen.card, quiet=s.quiet, affinity=key)
         if int(request.get("attempt") or 0) > 0 and kind not in HERE:
             self._book(self.entries[chosen.scheduler]).note("retries", {
                 "operation": operation, "step": s.digest, "attempt": int(request["attempt"]),
@@ -1482,6 +1569,8 @@ class Placer:
                             "cpu": s.cpu, "quiet": s.quiet, "program": request.get("program"), "memory_mb": s.memory_mb,
                             "needs": needs_of(s.properties, s.cpu), "command": s.command, "pid": s.pid,
                             "idle_hold_s": s.idle_hold, "box": kind, "chosen": chosen.scheduler,
+                            **({"affinity": key, "affinity_epoch": group.epoch, "affinity_box": group.box}
+                               if group is not None else {}),
                             "options": [dict(vars(o)) for o in options]})
         return {"scheduler": chosen.scheduler}
 
@@ -1514,6 +1603,11 @@ class Placer:
             cpu = held.cpu > 0 and held.slots == 0
             cut = self._cut(held, request)
             del self.reserved[operation]
+            group = self.groups.get(held.affinity)
+            if group is not None:
+                group.placed.discard(operation)
+                if request.get("outcome") == "result" and group.scheduler == held.scheduler:
+                    group.finished[operation] = group.epoch
         entry = self.entries.get(request.get("scheduler"))
         if entry is not None:
             self.last_end[entry["kind"]] = self.now()
