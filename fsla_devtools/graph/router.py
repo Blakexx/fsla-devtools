@@ -158,24 +158,30 @@ DESK_PORT_OFFSET = 9
 #: A PROVIDER'S OWN TIER AS THE ROUTER REACHES IT (`own_store`): its box's own disk, served by its worker's NativeLink on
 #: the box and forwarded to this machine by its first tunnel, at the router's port plus this plus its index
 OWN_PORT_OFFSET = 30
-#: A BOX'S UPLOAD TO THE ROUTER (T379, 2026-12-02: every output a GPU action uploaded failed -- "http2 KeepAliveTimedOut" in
-#: the worker's GrpcStore::write, the router's bytestream write ending "broken pipe" at 1-30 MB): the worker's blobs cross
-#: an ssh tunnel (one TCP flow carried 9-11 MB/s at 77 ms, fsla-scratch cold-inputs-progress.md) into the router's server,
-#: whose HTTP/2 receive windows were hyper's default, 64 KiB a stream and a connection: a stream moves at most a window
-#: a round trip -- 64 KiB / 0.2 s = 0.3 MB/s, 45 MB in 2.5 minutes and 350 MB in 20 -- so a worker's upload sat for
-#: minutes on a flow any stall of the home link (others' builds uploading beside it) could outlast its ping's timeout.
-#: A window of this many MiB a stream (the ssh channel's own window is 2 MiB, so a stream is bound by that, ~10 MB/s at
-#: 0.2 s) moves a blob at the tunnel's rate; a connection's is 4 times it
-UPLOAD_STREAM_WINDOW_MIB = 8
+#: A BOX'S UPLOAD TO THE ROUTER (T379, T393): a worker's blobs cross its relays and one ssh tunnel's TCP flow into the
+#: router's server. T393 measured the flow (the one diagnostic box run, 2026-12-02, fsla-scratch T393-progress.md): one
+#: Nebius tunnel carried an upload at 0.30-0.36 MB/s at a 175 ms round trip -- ~60 KB in flight, the WAN flow's own limit,
+#: not a window's -- whatever the window. T379's 8 MiB stream / 32 MiB connection windows let the worker queue ~7 MB in
+#: the relays and the ssh buffers ahead of its own HTTP/2 ping, which then waited ~20 s for that queue to drain and the
+#: worker's client killed a healthy connection (`KeepAliveTimedOut` in GrpcStore::write; the router answered in under
+#: 0.25 s throughout, its sockets' receive queues empty). So the window bounds the queue a ping waits behind: a stream's
+#: and the connection's are both this many MiB (2 MiB / 0.3 MB/s = 7 s), still past the bandwidth-delay product of a
+#: flow up to ~10 MB/s at 0.2 s (Modal's ~10 MB/s at 77 ms is 0.8 MB)
+UPLOAD_STREAM_WINDOW_MIB = 2
 #: a box's server pings its worker this often and gives it this long to answer (a tunnel's flow may stall a while)
 UPLOAD_PING_SECS, UPLOAD_PING_TIMEOUT_SECS = 15, 120
-#: the rate a tunnel's one flow is counted to carry an upload at, MB/s (measured 9-11 at 77 ms; the least, with margin)
-UPLOAD_MB_S = 8
+#: the rate a tunnel's one flow carries an upload at, MB/s (T393: 0.30-0.36 measured on Nebius at 175 ms; the least)
+UPLOAD_MB_S = 0.3
 
 
 def largest_upload_mb(seconds: float) -> float:
     """The largest output a box's action can upload in `seconds` at `UPLOAD_MB_S` (one stream of one flow: a blob is one)."""
     return seconds * UPLOAD_MB_S
+
+
+def ping_wait_secs() -> float:
+    """The longest a worker's ping waits behind its own queued upload: the connection's window drained at `UPLOAD_MB_S`."""
+    return UPLOAD_STREAM_WINDOW_MIB * 1024 * 1024 / (UPLOAD_MB_S * 1e6)
 
 
 def upload_listener(address: str) -> dict:
@@ -184,7 +190,7 @@ def upload_listener(address: str) -> dict:
     return {"http": {"socket_address": address, "advanced_http": {
         "http2_keep_alive_interval": UPLOAD_PING_SECS, "experimental_http2_keep_alive_timeout": UPLOAD_PING_TIMEOUT_SECS,
         "experimental_http2_initial_stream_window_size": window,
-        "experimental_http2_initial_connection_window_size": 4 * window}}}
+        "experimental_http2_initial_connection_window_size": window}}}
 
 
 #: the AC's local tier (on the slowest tier of this machine, behind its health state), and BuildBuddy's AC behind a

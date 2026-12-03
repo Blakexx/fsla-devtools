@@ -104,6 +104,11 @@ BOX_OWN = 50082
 #: its fetches are many in flight at once over several connections, not one (measured on Modal, 2026-11-29: one
 #: connection fetched 36 blobs a second)
 TUNNEL_CONNECTIONS = 16
+#: THE WORKER'S OWN PING ON ITS CONNECTIONS TO THE ROUTER (T393): its client pings every interval and drops a connection
+#: whose answer takes past the timeout; the fork's default, 20 s, is what killed healthy uploads behind a queued window
+#: (`router.ping_wait_secs`), so the timeout is several times that wait; a dead tunnel is still found by ssh's
+#: `ServerAlive` (`TUNNEL_OPTIONS`) and the router's own pings (`router.upload_listener`)
+WORKER_PING_SECS, WORKER_PING_TIMEOUT_SECS = 30, 60
 #: THE TUNNELS: ssh connections, each its own TCP flow (one flow carried ~10 MB/s at Modal's 77 ms, the channels of one
 #: connection sharing it; 16 connections 18 MB/s, and the line ~50 MB/s to a near edge: fsla-scratch workflows/c7074ef4/
 #: cold-inputs-progress.md, 2026-11-29); the first forwards the worker API's port, each other its own port on the box
@@ -155,7 +160,10 @@ def worker_config(provider: dict, volume: str | None = None) -> dict:
 
     desk = f"grpc://127.0.0.1:{provider['worker_port']}"
     #: one endpoint a tunnel (`tunnel_ports`): each its own TCP flow, which one ssh connection's channels share
-    grpc = {"instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{port}"} for port in tunnel_ports(provider)],
+    grpc = {"instance_name": "", "endpoints": [{"address": f"grpc://127.0.0.1:{port}",
+                                                "http2_keepalive_interval_s": WORKER_PING_SECS,
+                                                "http2_keepalive_timeout_s": WORKER_PING_TIMEOUT_SECS}
+                                               for port in tunnel_ports(provider)],
             "connections_per_endpoint": max(1, TUNNEL_CONNECTIONS // TUNNELS)}
     names = [p["name"] for p in provider["platforms"]]
     #: a step's longest run on the box: the box's lifetime (its start's cap), each step's own timeout enforced within it
