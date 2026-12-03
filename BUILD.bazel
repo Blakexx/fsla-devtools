@@ -172,23 +172,3 @@ hermetic_test(
         "//tests/rules:session_split.action1.program",
     ],
 )
-
-#: THE GATE: every check this workspace holds, by name; the gate (`bazel test --config=gate //...`, the whole graph less
-#: what needs a device) holds each of them
-test_suite(
-    name = "gate",
-    tests = [
-        ":bazelversion",
-        ":declarations",
-        ":device_tests",
-        ":docrefs",
-        ":hermetic",
-        ":ruff",
-        ":ruff_e3",
-        ":rules",
-        ":rules_checkout",
-        ":starlark_layout",
-        ":stub",
-        ":tests",
-    ],
-)

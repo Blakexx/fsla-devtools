@@ -1,5 +1,5 @@
 {"python": "3.11"}
-{"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "6e9cf5869d992d55", "target": "docs/guides/gate.md#tests-and-the-gate"}
+{"pinned_at": "87403f8b0728", "reviewed": true, "sha256": "b9cb1a601a372a73", "target": "docs/guides/gate.md#tests-and-the-gate"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/docrefs.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "5e59f79617e87d11", "target": "fsla_devtools/docrefs.py::verdict"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "ffd48e0a6883867e", "target": "fsla_devtools/mirror.py::scan"}
