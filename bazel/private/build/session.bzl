@@ -77,7 +77,7 @@ _session_program = rule(
         "entries": attr.label_list(mandatory = True, providers = [TimingEntryInfo], doc = "the timed entries"),
         "clock": attr.label(providers = [TimingEntryInfo], doc = "the clock reader that proves a locked clock"),
         "rounds": attr.int(default = 8),
-        "first_round": attr.int(doc = "a round action's index in its session (the first round it times)"),
+        "first_round": attr.int(doc = "the index in its session of the first round this action times (`actions` above one)"),
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
         "processes_per_bundle": attr.int(default = 1, doc = "the processes of each bundle an entry's calls are spread over"),
@@ -91,7 +91,7 @@ _session_program = rule(
 )
 
 #: THE SESSION'S EPOCH (T394; `fsla_devtools.graph.epochs`): the front door gives a build the epochs of the sessions a lost
-#: box refused as `--action_env` (this name), and a round action reads its own session's epoch from the build's
+#: box refused as `--action_env` (this name), and an action of a split session reads its own session's epoch from the build's
 #: configuration -- from 1 on, into its environment (`_ROUND_ENV`) -- so exactly that session's rounds get a new action key
 #: and no cache serves the lost box's results. An epoch 0 session adds nothing: its keys are unchanged.
 _EPOCHS_ENV = "FSLA_ROUND_EPOCHS"
@@ -130,19 +130,20 @@ _device_session = rule(
     },
 )
 
-def _device_round_impl(ctx):
+def _device_action_impl(ctx):
     measured = ctx.actions.declare_directory(ctx.label.name + ".measured")
     _run_session(ctx, measured, _epoch(ctx))
     return [DefaultInfo(files = depset([measured]))]
 
-#: ONE ROUND OF A SESSION, a device action of its own (the session program on a manifest of one round): its output is
-#: the round's sample directory, cached on its own and declaring the session's affinity key (one box for the session's rounds)
-_device_round = rule(
-    implementation = _device_round_impl,
+#: ONE ACTION OF A SPLIT SESSION, a device action of its own (the session program on a manifest of `rounds / actions` rounds
+#: from `first_round`): its output is the action's sample directory, cached on its own and declaring the session's affinity
+#: key (one box for the session's actions)
+_device_action = rule(
+    implementation = _device_action_impl,
     exec_groups = DEVICE_EXEC_GROUPS,
     attrs = {
         "session": attr.label(mandatory = True, executable = True, cfg = config.exec(DEVICE),
-                              doc = "the round's program (`_session_program` of one round)"),
+                              doc = "the action's program (`_session_program` of its rounds)"),
         "affinity": attr.string(mandatory = True, doc = "the session's affinity key, whose epoch keys the round"),
         "venv": VENV_ATTR,
     },
@@ -165,20 +166,20 @@ def _session_rounds_impl(ctx):
     )
     return [DefaultInfo(files = depset([store_action(ctx, [measured])]), runfiles = ctx.runfiles(files = [measured]))]
 
-#: THE SESSION OF ITS ROUNDS: their sample directories assembled into the session's one sample (`fsla_devtools.timing
+#: THE SESSION OF ITS ACTIONS: their sample directories assembled into the session's one sample (`fsla_devtools.timing
 #: .rounds`), which the store step stores at the session's label, once
 _session_rounds = rule(
     implementation = _session_rounds_impl,
     exec_groups = STORE_EXEC_GROUPS,
     attrs = STORE_ATTRS | {
-        "rounds": attr.label_list(mandatory = True, doc = "the round actions (`_device_round`), in round order"),
+        "rounds": attr.label_list(mandatory = True, doc = "the session's actions (`_device_action`), in round order"),
         "venv": VENV_ATTR,
     },
 )
 
 def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", processes_per_bundle = 1,
                    memory = False, calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None,
-                   **kwargs):
+                   actions = 1, **kwargs):
     """A SESSION OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
     runs by hand): `bazel build` measures it on the first platform its `needs` route it to (gpu.bzl's `NEEDS`; the
     measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
@@ -189,13 +190,18 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     A session (`entries`, `clock` the reader that proves a locked clock, `rounds`, `reps`, `warmup`, `claim`: `locked`
     runs only on a locked clock, `processes_per_bundle` the processes of each bundle an entry's calls are spread over and
     pooled, its record holding each entry's pooled time and its spread across them -- the bench's 2 and more, its
-    verdict refusing a difference under the spread). EACH ROUND IS AN ACTION OF ITS OWN (`<name>.round<i>`, a session of
-    `rounds` above one; a spot box lost under one long action loses all of it, Blake, 2026-12-02; the rounds declare the session's label
-    as their affinity key, `device.bzl`'s `AFFINITY`, so they run on one box and a box lost restarts the session together,
-    2026-12-03): the round times every
-    entry once interleaved in one set of processes on one box, its sample directory cached on its own, and the
-    session's target assembles the rounds (`fsla_devtools.timing.rounds`: what a record then means is that module's) and
-    stores the result. Or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what
+    verdict refusing a difference under the spread). THE PRIMITIVE IS ONE ACTION OF `rounds` x `reps` (Blake, 2026-12-03:
+    the number of setups is not tied to the statistics): one set of processes per bundle times every entry `rounds` times,
+    interleaved, each rep a fresh seeded order, a ratio per round, on one box -- the setup (workers started, cells set up,
+    warm-up) paid once. `actions = k` (default 1) SPLITS THE SESSION'S ROUNDS OVER k INDEPENDENT ACTIONS
+    (`<name>.action<i>`, each `rounds / k` rounds, all the same `reps`; `k` divides `rounds`; a spot box lost under one
+    long action loses all of it, Blake, 2026-12-02): each action's sample directory is cached on its own, every one declares the
+    session's label as its affinity key (`device.bzl`'s `AFFINITY`: one box for the session's actions, a box lost
+    restarts the session together, 2026-12-03), and the session's target assembles them
+    (`fsla_devtools.timing.rounds`: what a record then means is that module's) into one session -- the pooled rounds'
+    ratios the verdict's median and spread -- and stores it. k = 1 is the one action itself, its record the primitive's,
+    with no assembly. Setups a session pays: k (k = 1, one; k = 2, two), whatever `rounds` is.
+    Or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what
     it holds outside it), one action. `workspace` the repository's module name (`native.module_name()` by default): the
     first part of the stored label, `@<workspace>//<package>:<name>`. A machine that serves no platform for the needs,
     or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures."""
@@ -205,20 +211,23 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     program = dict(clock = clock, claim = claim, processes_per_bundle = processes_per_bundle, memory = memory,
                    calls = calls, reps = reps, warmup = warmup, stored_as = name,
                    workspace = workspace or native.module_name(), venv = venv, tags = ["manual"])
-    if memory or rounds < 2:
+    if actions < 1 or rounds < actions or rounds % actions:
+        fail("%s: actions (%d) divides rounds (%d), each action at least one round" % (name, actions, rounds))
+    if memory or actions == 1:
         _session_program(name = name + ".program", entries = entries, rounds = rounds, **program)
         _device_session(name = name, session = ":%s.program" % name, venv = venv, **(routing | stored | {
             "target_compatible_with": compatible,
         }))
         return
-    #: THE ROUNDS SHARE A BOX (Blake, 2026-12-03): every round action declares the session's label as its affinity key, so the
+    #: THE ACTIONS SHARE A BOX (Blake, 2026-12-03): every action declares the session's label as its affinity key, so the
     #: router places them on one box and, a box lost, restarts the session together on one new box
     key = "@%s//%s:%s" % (workspace or native.module_name(), native.package_name(), name)
     routing = device_routing(name, needs, timeout_s, clock_mhz, affinity = key)
+    each = rounds // actions
     parts = []
-    for i in range(rounds):
-        part = "%s.round%d" % (name, i)
-        _session_program(name = part + ".program", entries = entries, rounds = 1, first_round = i, **program)
-        _device_round(name = part, session = ":%s.program" % part, venv = venv, affinity = key, tags = ["manual"], **routing)
+    for i in range(actions):
+        part = "%s.action%d" % (name, i)
+        _session_program(name = part + ".program", entries = entries, rounds = each, first_round = i * each, **program)
+        _device_action(name = part, session = ":%s.program" % part, venv = venv, affinity = key, tags = ["manual"], **routing)
         parts.append(":" + part)
     _session_rounds(name = name, rounds = parts, venv = venv, **stored)
