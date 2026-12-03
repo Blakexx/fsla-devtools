@@ -913,7 +913,7 @@ class Executors(Machine):
         self.assertGreaterEqual(adv["experimental_http2_keep_alive_timeout"], 2 * adv["http2_keep_alive_interval"])
         argv = gpu.tunnel_argv({"ssh_key": "/k"}, "203.0.113.7", entry["worker_port"])
         self.assertIn("ServerAliveCountMax=8", argv)
-        self.assertEqual(router.largest_upload_mb(600), 180)
+        self.assertEqual(router.largest_upload_mb(600), 1500)  # T396: 2.5 MB/s on BBR (0.3 under CUBIC: 180)
 
     def test_a_worker_s_ping_never_waits_out_its_timeout_behind_its_own_queued_upload(self):
         """T393: the worker's client pinged every 30 s and dropped a connection whose answer took 20 s; behind T379's
@@ -924,9 +924,10 @@ class Executors(Machine):
         the failure this reproduces."""
         def wait(connection_window_bytes):
             return connection_window_bytes / (router.UPLOAD_MB_S * 1e6)
-        #: T379's: a ping behind a full connection window waited minutes, a full stream window past the 20 s default
-        self.assertGreater(wait(32 * 1024 * 1024), 20)
-        self.assertGreater(wait(8 * 1024 * 1024), 20)
+        #: T379's, at the CUBIC rate T393 measured (0.3 MB/s; BBR, T396, carries ~10x): a ping behind a full connection
+        #: window waited minutes, a full stream window past the 20 s default
+        self.assertGreater(32 * 1024 * 1024 / 0.3e6, 20)
+        self.assertGreater(8 * 1024 * 1024 / 0.3e6, 20)
         adv = router.upload_listener("127.0.0.1:1")["http"]["advanced_http"]
         window = adv["experimental_http2_initial_connection_window_size"]
         #: the connection's window bounds every stream's queue together (several outputs share a connection)

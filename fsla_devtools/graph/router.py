@@ -165,13 +165,13 @@ OWN_PORT_OFFSET = 30
 #: the relays and the ssh buffers ahead of its own HTTP/2 ping, which then waited ~20 s for that queue to drain and the
 #: worker's client killed a healthy connection (`KeepAliveTimedOut` in GrpcStore::write; the router answered in under
 #: 0.25 s throughout, its sockets' receive queues empty). So the window bounds the queue a ping waits behind: a stream's
-#: and the connection's are both this many MiB (2 MiB / 0.3 MB/s = 7 s), still past the bandwidth-delay product of a
+#: and the connection's are both this many MiB (2 MiB / 2.5 MB/s = 0.8 s), still past the bandwidth-delay product of a
 #: flow up to ~10 MB/s at 0.2 s (Modal's ~10 MB/s at 77 ms is 0.8 MB)
 UPLOAD_STREAM_WINDOW_MIB = 2
 #: a box's server pings its worker this often and gives it this long to answer (a tunnel's flow may stall a while)
 UPLOAD_PING_SECS, UPLOAD_PING_TIMEOUT_SECS = 15, 120
-#: the rate a tunnel's one flow carries an upload at, MB/s (T393: 0.30-0.36 measured on Nebius at 175 ms; the least)
-UPLOAD_MB_S = 0.3
+#: the rate a tunnel's one flow carries an upload at, MB/s (T393: 0.3 under CUBIC at 175 ms; T396, BBR: 50 MB >= 2.8, 200 MB >= 5; the least)
+UPLOAD_MB_S = 2.5
 
 
 def largest_upload_mb(seconds: float) -> float:
