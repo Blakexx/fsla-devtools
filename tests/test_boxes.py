@@ -1597,6 +1597,17 @@ class Lifecycle(_Box):
         self.assertEqual((start["warm"]["fetched"], start["kind"]), (1, "fresh"))
         self.assertNotIn("warm_owed", start)
 
+    def test_a_failed_worker_start_says_the_exit_code_the_step_and_both_streams(self):
+        #: T429: an empty stderr made "the worker did not start on the box: " all it said
+        said = gpu._worker_failed(mock.Mock(returncode=1, stdout="", stderr=""))
+        self.assertIn("ssh exit 1", said)
+        self.assertIn("stderr: (empty); stdout: (empty)", said)
+        said = gpu._worker_failed(mock.Mock(returncode=255, stdout="out", stderr="x" * 900))
+        self.assertIn("ssh exit 255 at the ssh connection", said)
+        self.assertIn("stdout: out", said)
+        self.assertLess(len(said), 1100)
+        self.assertIn("key place", gpu._worker_failed(mock.Mock(returncode=9, stdout=None, stderr="no tmpfs")))
+
     def test_a_worker_that_does_not_start_leaves_no_tunnel_so_the_box_is_never_warm(self):
         #: 2026-11-29, live: a start whose worker failed left its tunnel open, and the router counted the box warm
         tunnel = subprocess.Popen(["sleep", "60"])

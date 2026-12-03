@@ -186,7 +186,11 @@ sys.stdout.write(text.replace(json.dumps(sys.argv[3]), json.dumps(key)))' @KEY_E
     if ! pgrep -f '^/bin/bash /usr/local/bin/fsla-box-idle' >/dev/null; then
       setsid nohup /usr/local/bin/fsla-box-idle >> @LOG@ 2>&1 < /dev/null &
     fi
-    sleep 1; [ -n "$(pid)" ] ;;
+    # nativelink is the worker's child, spawned after its own start: on a slow sandbox it is not there after 1 s (T429:
+    # a silent exit 1 here, three starts in a day); wait for it, and say what the worker's log holds if it never comes
+    for i in $(seq 75); do [ -n "$(pid)" ] && exit 0; sleep 0.2; done
+    echo "restart: the worker's nativelink is not running 15 s after its start; the log's last lines:" >&2
+    tail -n 15 @LOG@ >&2; exit 1 ;;
   stop)
     p=$(pid); [ -z "$p" ] && exit 0; kill $p; for i in $(seq 50); do [ -z "$(pid)" ] && exit 0; sleep 0.2; done; kill -9 $p ;;
   status)
