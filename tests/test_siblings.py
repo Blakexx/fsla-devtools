@@ -14,7 +14,7 @@ MODULE = f'''
 git_override(
     module_name = "fsla_devtools",
     commit = "{A}",
-    remote = "https://github.com/Blakexx/fsla-devtools.git",
+    remote = "https://github.com/fsla-org/fsla-devtools.git",
 )
 environment.bundle(
     name = "reference",

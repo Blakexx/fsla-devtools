@@ -5,7 +5,7 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "596929e5572090c4", "target": "docs/specs/measurement/instruments.md#the-store-step"}
 {"pinned_at": "1c13e526dffd", "reviewed": true, "sha256": "4e7257ee00ad58d2", "target": "docs/specs/router/placement.md#placement"}
 {"pinned_at": "1a32f93e9363", "reviewed": true, "sha256": "ad5788e24d1e196c", "target": "docs/specs/router/router.md#the-desk-s-cards"}
-{"pinned_at": "1a32f93e9363", "reviewed": true, "sha256": "8db709040c0ae56f", "target": "docs/specs/router/router.md#the-router"}
+{"pinned_at": "8c1678cde407", "reviewed": true, "sha256": "b469a82388ef6fa5", "target": "docs/specs/router/router.md#the-router"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/graph/platforms.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "07e962e77c3fd7c5", "target": "fsla_devtools/graph/platforms.py::sandbox_lines"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "d636bd8a5a90ea9b", "target": "fsla_devtools/graph/platforms.py::unserved_hint"}

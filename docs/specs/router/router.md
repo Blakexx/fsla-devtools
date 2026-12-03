@@ -11,7 +11,7 @@ applies-to:
 
 ### <a id="the-router"></a>The router
 
-The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `Blakexx/nativelink`
+The router is NativeLink (`pins/nativelink_pin.json`: our fork's static Linux x86_64 release, `fsla-org/nativelink`
 v1.9.0-fsla.10, upstream v1.9.0 plus the `platform_router` scheduler, its `child_timeout_s` (a child that does not
 answer -- an unreachable BuildBuddy -- is skipped at start and refuses its actions UNAVAILABLE, so NativeLink still
 listens and Bazel's fallback runs them here), its placed routes ([placement](placement.md#placement): each action's candidates'
