@@ -49,7 +49,7 @@ the Volume nothing more, the warm-up's sandbox the bake and the snapshot (once f
 
 THE IDLE END: with no action in flight and none started for the idle hold it is given at start
 (fsla_devtools.graph.gpu.start: the median of the provider's last cold starts of a sandbox on the warm Volume,
-`COLD_START_SECS` until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
+`COLD_START_SECS` (60 s) until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
 closes, so its platforms stop registering, and `bazel --gpu destroy` books it.
 
 THE MONEY: the book counts ACTUAL DOLLARS (Blake, 2026-12-02): every running minute at Modal's own rates (as `price`
@@ -128,10 +128,13 @@ MAX_MINUTES = 24 * 60
 #: by its GPU-hour, core-hour and GiB-hour, each in dollars an hour, its GPU's key named from the settings' `gpu`
 #: (`rate_keys`)
 GPU_RATE, CPU_RATE, MEM_RATE = "gpu_hour_cost_{gpu}", "cpu_hour_cost_sandbox", "mem_gib_hour_cost_sandbox"
-#: THE MEASURED COLD START (T79's runs, 2026-11-29, fsla-scratch workflows/c7074ef4/modal-provider-progress.md): a start
-#: about 23 s from the ask to the worker registered, then about 150 s of its first action staging the environment's
-#: 27,416 inputs from the Volume onto the sandbox's disk -- the idle hold until the book records one
-COLD_START_SECS = 175
+#: THE MEASURED COLD START (T430, 2026-12-03; was T79's 175 s, 23 s to the worker and 150 s of staging 27,416 inputs):
+#: T416's cold session on the thin image took 94.0 s from the ask to the step done (queue 24.0, staging 60.4, torch
+#: 4.1, CUDA 1.3; fsla-scratch workflows/c7074ef4/T416-progress.md). From the baked image (`Modal.warm`) the staging
+#: is links: a sandbox from it was up in about 2 s and hardlinking 18,000 variants took 10.5 s (T430-progress.md, probes
+#: B2), so 94.0 - 60.4 + 10.5 = 44 s, declared at 60 s with a margin for the image's first pull. The placer's prior and
+#: the idle hold until three pinned samples of the book's own exist (`placement.cold_medians`, `boxes.hold`)
+COLD_START_SECS = 60
 #: where the Volume is mounted in the sandbox (the worker's middle CAS tier is under it)
 MOUNT = "/vol"
 #: the sandbox's own scripts (`setup_script`) and its worker's log
