@@ -16,7 +16,7 @@ on:
   workflow_call:
     inputs:
       fsla_candidate:
-        description: "build against fsla at the commit this repository's MODULE.bazel pins (fsla-bench's candidate)"
+        description: "build against the head of fsla's master as the candidate (fsla-bench's candidate: its module pins no fsla)"
         type: boolean
         default: false
 
@@ -29,17 +29,14 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, by its commit
-      # the candidate: fsla at the commit this module pins, checked out outside the workspace (so `//...` loads none of it)
-      # and named on the command line, which makes the front door build its bundle first (docs/specs/measurement/bundles.md#bundles)
+      # the candidate: the head of fsla's master (a module pins no fsla: a run names its candidate, `--repo_env=FSLA_CANDIDATE=PATH`),
+      # checked out outside the workspace (so `//...` loads none of it) and named on the command line, which makes the front door
+      # build its bundle first (docs/specs/measurement/bundles.md#bundles)
       - if: inputs.fsla_candidate
-        uses: fsla-org/fsla-devtools/.github/actions/pinned-siblings@87403f8b07289ba5ca82ed60064b7f66c0129bfd # by its commit
-        with:
-          self: ${{ github.event.repository.name }}
-          dir: ${{ runner.temp }}/pinned
-          writable: 'true'
-      - if: inputs.fsla_candidate
-        name: the pinned fsla, as the candidate
-        run: echo "CANDIDATE=--repo_env=FSLA_CANDIDATE=$(ls -d "$RUNNER_TEMP"/pinned/fsla@*)" >> "$GITHUB_ENV"
+        name: fsla master's head, as the candidate
+        run: |
+          git clone --depth 1 https://github.com/fsla-org/fsla.git "$RUNNER_TEMP/candidate"
+          echo "CANDIDATE=--repo_env=FSLA_CANDIDATE=$RUNNER_TEMP/candidate" >> "$GITHUB_ENV"
       - uses: fsla-org/fsla-devtools/.github/actions/graph@87403f8b07289ba5ca82ed60064b7f66c0129bfd # by its commit
         with:
           remote_executor: ${{ secrets.REMOTE_EXECUTOR }}
