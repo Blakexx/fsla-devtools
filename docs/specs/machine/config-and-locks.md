@@ -9,21 +9,21 @@ applies-to:
 
 ### The dev config and the machine's locks
 
-Every value that depends on the machine lives in one directory of JSON files, one a section: `~/.config/fsla/`, or the
+Every value that depends on the machine lives in one directory of JSON files, one a section (and the machine's own, ONE A READER, in its `readers/`: [the configuration](../router/router.md#configuration)): `~/.config/fsla/`, or the
 directory `FSLA_DEV_CONFIG` names (a container, a test). A check of the commit, which runs on this machine alone, reads
 the directory the front door ran with through the checkout's `.bazel/dev-config`, the front door's link
 (`front_door.DEV_CONFIG_LINK`), never a path in the test's environment, which would key every test by the machine. A
 test tier reads no path of the checkout: a CPU tier's dev config is the flag `//platforms:dev_config`'s, which the front
-door sets to the locks' keys of this machine's config (`@host_platforms//:local_config/host.json`), an input; a device
+door sets to the locks' keys of this machine's config (`@host_platforms//:local_config/readers/agent.json`), an input; a device
 test's is its platform's backend's -- the same file on this machine, on an executor's platform none, the defaults
 ([GPU routing](../router/gpu-routing.md#gpu-routing)). A schema declares each section's keys with a kind, a default and
 a meaning; a key a file holds that its section does not declare is refused, so a typo fails instead of silently taking
-a default. <a id="unknown-keys-refuse"></a>AN OLDER DEVTOOLS REFUSES THE MACHINE-CONFIG KEYS IT DOES NOT KNOW (Blake, 2026-12-02): an old devtools must not run, so every repository is forced onto the latest devtools, and a config change is followed by every repository's pin bump. `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `host` (lock paths, the
+a default. <a id="unknown-keys-refuse"></a>AN OLDER DEVTOOLS REFUSES THE MACHINE-CONFIG KEYS IT DOES NOT KNOW (Blake, 2026-12-02): an old devtools must not run, so every repository is forced onto the latest devtools, and a config change is followed by every repository's pin bump. SINCE T406 THE REFUSAL IS PER FILE (Blake, 2026-12-03): each program refuses the unknown keys of its own file alone, and a key one program reads goes in that program's file only, so a router-only key never reaches a front door or a minder at an older pin; only a key of `machine.json` or `agent.json`, which several programs read, is still followed by every repository's pin bump ([the configuration](../router/router.md#configuration)). `fsla_devtools.config.MACHINE` declares the sections every repository shares -- `machine`, `agent`, `front_door` and `router` (the former `host`, split by who reads each key, [the configuration](../router/router.md#configuration); lock paths, the
 machine's devices (`devices`, the `host_gpu` identity's one input and `local`'s `gpu_devices`) and the grants its own platform offers (`device_grants`: [GPU routing](../router/gpu-routing.md#gpu-routing)), the build's limit ([below](../../guides/build-limit.md#the-builds-limit)), niceness, the caches (each cache's location and bound, generic and never coupled to a machine: [where the caches live](disk.md#the-cache-tiers)) and the disk's bounds: [the machine's disk](disk.md#the-machines-disk), the remote executor: [remote execution](../graph/remote.md#remote), the build path and the router (`remote`, `router`, `buildbuddy_key_file`): [the router](../router/router.md#the-router), the remote GPU platforms (`gpu_platforms`): [GPU routing](../router/gpu-routing.md#gpu-routing), the time value of a GPU step's wait (`gpu_time_value_dph`): [placement](../router/placement.md#placement), the pinned tools' folder and `bazel`'s link: [the bootstrap](../../guides/bootstrap.md#the-bootstrap), the host agent's directory and idle bound:
 [the host agent](host-agent.md#the-host-agent)), `clock` (`levels`: each card model's default SM clock lock; `ghz`, `lock` and
 `unlock` are an older fsla-devtools' keys, read by none here, kept so one dev config serves a checkout pinned before the
 host agent) and `store` (`root`, the data repository's checkout the results store writes) -- and
-`machine("host.agent_dir")` reads one value.
+`machine("agent.agent_dir")` reads one value.
 A repository with sections of its own (fsla's toolchain and workspace) reads its whole schema with
 `read(schema, owns_directory=True)`, which also refuses a file no section declares.
 
@@ -36,7 +36,7 @@ and takes exactly those locks of its own machine's agent for the whole action ([
 |---|---|
 | every action | the quiet lock, shared |
 | `host_quiet` | the quiet lock, exclusive: no other action of ours beside it on its machine |
-| a GPU platform's step (`gpu_arch`) | its card's GPU lock, shared by up to `host.gpu_shared_slots` |
+| a GPU platform's step (`gpu_arch`) | its card's GPU lock, shared by up to `agent.gpu_shared_slots` |
 | `gpu_exclusive` (or every slot) | its card's GPU lock, exclusive |
 | `gpu_clock_lock` [, `gpu_clock_mhz`] | the card's SM clock, at its default level (`clock.levels`) or the stated one |
 | every action on the desk's worker [, `EstimatedMemory`] | first, its memory need (else its slot's share) of the worker's one part of the machine's memory budget ([the build's limit](../../guides/build-limit.md#the-builds-limit)): waits while it does not fit beside the others, refused past the whole part |

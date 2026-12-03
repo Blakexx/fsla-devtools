@@ -14,7 +14,7 @@ and rules_python's interpreter, whose URL is in rules_python's source, not the w
 before.
 
 THE RECORD (`record`, by the front door in every command of a workspace on a machine whose remote is the router): the
-workspace's archives in `host.build_cache`'s `warm/` (one file a workspace, by its root's digest), rewritten when its
+workspace's archives in `machine.build_cache`'s `warm/` (one file a workspace, by its root's digest), rewritten when its
 locks change and touched otherwise. A start reads them all (`manifest`): the union of the workspaces' archives recorded
 or used within `WARM_DAYS`, each once -- a start placed by the router runs in no workspace, and its box serves every one.
 
@@ -40,7 +40,7 @@ from fsla_devtools import config, pinned
 
 #: a workspace's record is warmed while it was recorded or used within this many days
 WARM_DAYS = 7
-#: where the records are, under `host.build_cache`
+#: where the records are, under `machine.build_cache`
 FOLDER = "warm"
 #: the pip extension's facts in MODULE.bazel.lock (rules_python's: each index's URLs and their digests)
 PIP_FACTS = "@@rules_python+//python/extensions:pip.bzl%pip"
@@ -251,7 +251,7 @@ def archives(root: Path) -> list[dict]:
 
 
 def folder() -> Path:
-    return Path(config.machine("host.build_cache")) / FOLDER
+    return Path(config.machine("machine.build_cache")) / FOLDER
 
 
 def locks_digest(root: Path) -> str | None:

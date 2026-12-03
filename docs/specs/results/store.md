@@ -70,7 +70,7 @@ date they state, its provenance what they state (no host), and the mark says whe
 **The index** (`fsla_devtools.results.index`) is the samples as one SQLite database, derived: `samples(label, run, key,
 ok, utc, wall_s, semantics, provenance, error, output_path, output, extra)`, a row a sample, the JSON fields read with SQLite's JSON functions, and a tool's shape a view in `fsla_devtools/results/views/`, created after
 every index (a view that left the package leaves the database). A query's database is a cache of the machine
-(`results/<12 hex of the records path>/index.sqlite` under `host.build_cache`), rebuilt incrementally; the data
+(`results/<12 hex of the records path>/index.sqlite` under `machine.build_cache`), rebuilt incrementally; the data
 repository's own index is a build output (`results_index`, `bazel/defs.bzl`), never a file beside the records.
 
 | view | from | one row per |

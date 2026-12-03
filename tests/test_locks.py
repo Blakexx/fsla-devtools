@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fake_agent
 
@@ -69,7 +70,10 @@ class Configured(unittest.TestCase):
         root = self.tmp / f"config{len(list(self.tmp.glob('config*')))}"
         root.mkdir()
         for section, values in sections.items():
-            (root / f"{section}.json").write_text(json.dumps(values))
+            #: a reader's file is in `readers/`; `host` is the legacy file every pre-split reader read whole
+            where = root / config.SPLIT_DIR if section in config.OWNERS else root
+            where.mkdir(exist_ok=True)
+            (where / f"{section}.json").write_text(json.dumps(values))
         env = {k: v for k, v in os.environ.items() if k not in ("FSLA_QUIET_HELD", "FSLA_GPU_LOCK_HELD")}
         env[config.POINTER] = str(root)
         env["PYTHONPATH"] = str(ROOT)
@@ -105,7 +109,7 @@ class QuietLock(Configured):
     def setUp(self):
         super().setUp()
         self.fake = fake_agent.Agent(self, fake_agent.short_dir(self), clock="none")
-        self.quiet_env = self.env(host={"agent_dir": str(self.fake.dir), "nice": False})
+        self.quiet_env = self.env(agent={"agent_dir": str(self.fake.dir), "nice": False})
 
     def status(self) -> dict:
         conn = agent.connect(self.fake.dir / "agent.sock")
@@ -144,14 +148,14 @@ class QuietLock(Configured):
         self.assertEqual(self.status(), {"exclusive": False, "shared": 0, "waiting": 0})
 
     def test_a_nested_hold_under_an_ancestors_marker_asks_the_agent_nothing(self):
-        env = self.env(host={"agent_dir": str(self.tmp / "no-agent"), "nice": False}) | {host.QUIET_MARKER: "999999"}
+        env = self.env(agent={"agent_dir": str(self.tmp / "no-agent"), "nice": False}) | {host.QUIET_MARKER: "999999"}
         env.pop("TEST_TMPDIR", None)
         done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "exclusive"], env=env, input="\n",
                               capture_output=True, text=True, timeout=TIMEOUT_S)
         self.assertEqual((done.returncode, done.stdout), (0, "ACQUIRED\n"), done.stderr)
 
     def test_an_absent_agent_fails_naming_the_start(self):
-        env = self.env(host={"agent_dir": str(self.tmp / "no-agent"), "nice": False})
+        env = self.env(agent={"agent_dir": str(self.tmp / "no-agent"), "nice": False})
         done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "shared"], env=env, input="\n", capture_output=True,
                               text=True, timeout=TIMEOUT_S)
         self.assertNotEqual(done.returncode, 0)
@@ -162,8 +166,8 @@ class QuietLock(Configured):
         where.mkdir()
         old = self.spawn(OLD_AGENT, self.env(), str(where / "agent.sock"))
         self.assertEqual(self.line(old, TIMEOUT_S), "SERVING\n")
-        env = self.env(host={"agent_dir": str(where), "nice": False, "agent_idle_secs": 1,
-                             "scratch": str(self.tmp / "scratch")})
+        env = self.env(agent={"agent_dir": str(where), "nice": False, "agent_idle_secs": 1},
+                       machine={"scratch": str(self.tmp / "scratch")})
         done = subprocess.run([sys.executable, "-c", HOLD_QUIET, "shared"], env=env, input="\n", capture_output=True,
                               text=True, timeout=TIMEOUT_S)
         self.assertNotEqual(done.returncode, 0)
@@ -196,8 +200,8 @@ class QuietLock(Configured):
         where.mkdir()
         old = self.spawn(OLD_AGENT, self.env(), str(where / "agent.sock"), json.dumps(list(agent.NEEDED)))
         self.assertEqual(self.line(old, TIMEOUT_S), "SERVING\n")
-        env = self.env(host={"agent_dir": str(where), "nice": False, "agent_idle_secs": 1,
-                             "scratch": str(self.tmp / "scratch")})
+        env = self.env(agent={"agent_dir": str(where), "nice": False, "agent_idle_secs": 1},
+                       machine={"scratch": str(self.tmp / "scratch")})
         done = subprocess.run([sys.executable, "-c", "from fsla_devtools import agent\n"
                                "c = agent.ensure()\nprint(c.protocol, agent.lacking(c))\nc.close()\n"], env=env,
                               capture_output=True, text=True, timeout=60)
@@ -222,24 +226,161 @@ class Reader(Configured):
             os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
 
     def test_a_missing_key_takes_its_default_and_names_its_source(self):
-        env = self.env(host={"gpu_shared_slots": 3})
+        env = self.env(agent={"gpu_shared_slots": 3})
         read = self.read(env, config.MACHINE, owns_directory=False)
-        self.assertEqual(read["host"]["gpu_shared_slots"], (3, str(Path(env[config.POINTER]) / "host.json")))
-        self.assertEqual(read["host"]["nice"], (True, "default"))
+        self.assertEqual(read["agent"]["gpu_shared_slots"], (3, str(Path(env[config.POINTER]) / "readers" / "agent.json")))
+        self.assertEqual(read["agent"]["nice"], (True, "default"))
 
     def test_an_undeclared_key_and_a_wrong_kind_are_refused(self):
         with self.assertRaises(SystemExit):
-            self.read(self.env(host={"gpu_slots": 3}), config.MACHINE, owns_directory=False)
+            self.read(self.env(agent={"gpu_slots": 3}), config.MACHINE, owns_directory=False)
         with self.assertRaises(SystemExit):
             self.read(self.env(clock={"levels": {"NVIDIA H100 80GB HBM3": "1980"}}), config.MACHINE, owns_directory=False)
         with self.assertRaises(SystemExit):
-            self.read(self.env(host={"nice": "yes"}), config.MACHINE, owns_directory=False)
+            self.read(self.env(agent={"nice": "yes"}), config.MACHINE, owns_directory=False)
+
+    def test_a_key_of_another_readers_file_is_refused_in_this_one(self):
+        #: the typo check is the file's own: `max_boxes`-like keys of the router's file are refused in the front door's
+        for section, other in (("agent", "disk_cache"), ("front_door", "remote_jobs"), ("machine", "nice"),
+                               ("router", "worktree_cap")):
+            with self.assertRaises(SystemExit) as refused:
+                self.read(self.env(**{section: {other: 1}}), config.MACHINE, owns_directory=False)
+            self.assertIn(f"{section}.json", str(refused.exception))
 
     def test_an_undeclared_file_is_refused_only_by_the_directorys_owner(self):
-        env = self.env(host={}, toolchain={"cuda_home": "/usr/local/cuda"})
-        self.assertIn("host", self.read(env, config.MACHINE, owns_directory=False))
+        env = self.env(machine={}, toolchain={"cuda_home": "/usr/local/cuda"})
+        self.assertIn("machine", self.read(env, config.MACHINE, owns_directory=False))
         with self.assertRaises(SystemExit):
             self.read(env, config.MACHINE, owns_directory=True)
+        #: the legacy file is declared, and `readers/` is not looked into: the file of a later reader is its own
+        env = self.env(host={}, agent={})
+        (Path(env[config.POINTER]) / "readers" / "a_later_reader.json").write_text('{"any": 1}')
+        self.read(env, config.MACHINE, owns_directory=True)
+
+    def test_each_key_has_one_file_and_a_program_reads_no_other(self):
+        owners = [k for keys in config.OWNERS.values() for k in keys]
+        self.assertEqual(sorted(owners), sorted(set(owners)))
+        self.assertEqual(sorted(owners), sorted({*config._HOST, "devtools"}))
+        #: a broken file of one reader never reaches another: `machine(key)` reads the key's own file alone
+        env = self.env(agent={"nice": False})
+        root = Path(env[config.POINTER]) / "readers"
+        for broken in ("front_door", "router", "machine"):
+            (root / f"{broken}.json").write_text("{not json")
+        saved = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = env[config.POINTER]
+        try:
+            config.reload()
+            self.assertFalse(config.machine("agent.nice"))
+            with self.assertRaises(ValueError):
+                config.machine("front_door.disk_cache")
+        finally:
+            config.reload()
+            os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
+
+    def test_the_legacy_file_is_read_key_by_key_until_a_reader_has_its_own(self):
+        env = self.env(host={"nice": False, "disk_cache": "/x/disk", "remote_jobs": 7, "router": {
+            "cache": [{"name": "ssd", "path": "/x/ssd", "size_gb": 10}], "desk": {"reads": ["ssd"], "writes": ["ssd"]},
+            "devtools": "a" * 40}})
+        read = self.read(env, config.MACHINE, owns_directory=True)
+        legacy = str(Path(env[config.POINTER]) / "host.json")
+        self.assertEqual(read["agent"]["nice"], (False, legacy))
+        self.assertEqual(read["front_door"]["disk_cache"], ("/x/disk", legacy))
+        self.assertEqual(read["router"]["remote_jobs"], (7, legacy))
+        #: the owner commit it kept inside the router is the machine's `devtools`
+        self.assertEqual(read["machine"]["devtools"], ("a" * 40, legacy))
+        #: a reader with a file of its own reads it, not the legacy file
+        (Path(env[config.POINTER]) / "readers").mkdir()
+        (Path(env[config.POINTER]) / "readers" / "agent.json").write_text(json.dumps({"nice": True}))
+        read = self.read(env, config.MACHINE, owns_directory=True)
+        self.assertEqual(read["agent"]["nice"][0], True)
+        self.assertEqual(read["front_door"]["disk_cache"], ("/x/disk", legacy))
+        #: a key no reader declares is refused in the legacy file as it was
+        with self.assertRaises(SystemExit):
+            self.read(self.env(host={"gpu_slots": 3}), config.MACHINE, owns_directory=False)
+
+    def test_the_migration_writes_each_readers_file_and_leaves_the_legacy_one_as_it_is(self):
+        host = {"nice": False, "disk_cache": "/x/disk", "remote_jobs": 7, "build_cache": "/x/cache", "agent_dir": "/x/agent",
+                "router": {"cache": [{"name": "ssd", "path": "/x/ssd", "size_gb": 10}],
+                           "desk": {"reads": ["ssd"], "writes": ["ssd"]}, "devtools": "b" * 40}}
+        env = self.env(host=host)
+        root = Path(env[config.POINTER])
+        before = self.read(env, config.MACHINE, owns_directory=True)
+        legacy_bytes = (root / "host.json").read_bytes()
+        saved = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = env[config.POINTER]
+        try:
+            self.assertIn("dry run", config.migrate(dry_run=True)[0])
+            self.assertFalse((root / "readers").exists())
+            config.migrate()
+            #: each key is in its reader's file and nowhere else; the owner commit left the router's value
+            files = {p.stem: json.loads(p.read_text()) for p in (root / "readers").glob("*.json")}
+            self.assertEqual(sorted(files), ["agent", "front_door", "machine", "router"])
+            self.assertEqual(files["agent"], {"agent_dir": "/x/agent", "nice": False})
+            self.assertEqual(files["front_door"], {"disk_cache": "/x/disk"})
+            self.assertEqual(files["machine"], {"build_cache": "/x/cache", "devtools": "b" * 40})
+            self.assertEqual(sorted(files["router"]), ["remote_jobs", "router"])
+            self.assertNotIn("devtools", files["router"]["router"])
+            #: the legacy file is byte for byte as it was, with a copy beside it, so a pre-split reader reads it as before
+            self.assertEqual((root / "host.json").read_bytes(), legacy_bytes)
+            self.assertEqual((root / "host.json.pre-split").read_bytes(), legacy_bytes)
+            self.assertEqual([p.name for p in root.glob("*.json")], ["host.json"])
+            #: the values every reader sees are what they were
+            after = self.read(env, config.MACHINE, owns_directory=True)
+            values = {s: {k: v[0] for k, v in keys.items()} for s, keys in before.items()}
+            values["router"]["router"] = {k: v for k, v in values["router"]["router"].items() if k != "devtools"}
+            self.assertEqual({s: {k: v[0] for k, v in keys.items()} for s, keys in after.items()}, values)
+            #: once only
+            with self.assertRaises(SystemExit):
+                config.migrate()
+        finally:
+            config.reload()
+            os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
+
+    def test_a_pre_split_reader_is_not_stranded_by_the_new_files(self):
+        #: what every earlier devtools did: its `*.json` glob, strict on its sections' keys, and the whole `host.json`
+        env = self.env(host={"nice": False, "disk_cache": "/x/disk"})
+        root = Path(env[config.POINTER])
+        saved = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = env[config.POINTER]
+        try:
+            config.migrate()
+            (root / "readers" / "router.json").write_text(json.dumps({"a_later_router_only_key": 1}))
+        finally:
+            config.reload()
+            os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
+        declared = {"host", "clock", "store", "toolchain", "workspace"}
+        self.assertEqual([p.name for p in root.glob("*.json") if p.stem not in declared], [])
+        self.assertEqual(sorted(json.loads((root / "host.json").read_text())), ["disk_cache", "nice"])
+
+    def test_the_router_s_keys_are_asked_of_its_owner_by_any_other_code_and_read_by_the_owner_itself(self):
+        env = self.env(router={"remote_jobs": 33})
+        saved = os.environ.get(config.POINTER)
+        os.environ[config.POINTER] = env[config.POINTER]
+        owner = self.tmp / "owner"
+        owner.mkdir()
+        (owner / "fsla_devtools").symlink_to(ROOT / "fsla_devtools")
+        try:
+            from fsla_devtools import services
+
+            for owner_tree in (ROOT, None, owner):
+                config.reload()
+                with mock.patch.object(services, "checkout", return_value=owner_tree):
+                    value, source = config._section("router")["remote_jobs"]
+                self.assertEqual(value, 33)
+                self.assertEqual(source, "the router's owner" if owner_tree == owner else
+                                 str(Path(env[config.POINTER]) / "readers" / "router.json"))
+            #: an owner that predates the files does not answer: refused, naming what to move
+            old = self.tmp / "old"
+            (old / "fsla_devtools").mkdir(parents=True)
+            (old / "fsla_devtools" / "__init__.py").write_text("")
+            (old / "fsla_devtools" / "config.py").write_text("")
+            config.reload()
+            with mock.patch.object(services, "checkout", return_value=old), self.assertRaises(SystemExit) as refused:
+                config.machine("router.remote_jobs")
+            self.assertIn("devtools", str(refused.exception))
+        finally:
+            config.reload()
+            os.environ.pop(config.POINTER) if saved is None else os.environ.__setitem__(config.POINTER, saved)
 
 
 if __name__ == "__main__":

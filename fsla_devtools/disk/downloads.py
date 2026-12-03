@@ -1,5 +1,5 @@
-"""THE DOWNLOAD TRIM: the front door deletes the downloads in Bazel's repository cache (`host.repository_cache`'s
-`content_addressable/`, the machine's one `--repository_cache`) unused for `host.downloads_max_age_days` (30), the only
+"""THE DOWNLOAD TRIM: the front door deletes the downloads in Bazel's repository cache (`front_door.repository_cache`'s
+`content_addressable/`, the machine's one `--repository_cache`) unused for `front_door.downloads_max_age_days` (30), the only
 thing it deletes from a cache.
 
 Bazel keeps every archive a repository rule downloads there, by the sha256 the rule pins it to, and deletes none; the
@@ -10,7 +10,7 @@ Bazel 9.3 touches its modification time on every cache hit (a download behind a 
 hit, so it ages while that entry serves the repository; a refetch needs it only once the entry is gone too).
 
 Cheap when nothing is due: the front door checks a stamp's time on every invocation and trims at most once a day
-(`EVERY`), under a lock a second trimmer does not wait for. Null `host.downloads_max_age_days` trims nothing.
+(`EVERY`), under a lock a second trimmer does not wait for. Null `front_door.downloads_max_age_days` trims nothing.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ GIB = 1024**3
 
 
 def _bazel() -> Path:
-    return Path(config.machine("host.build_cache")) / "bazel"
+    return Path(config.machine("machine.build_cache")) / "bazel"
 
 
 def stale(repository: Path, max_age_days: float, now: float) -> list[tuple[Path, int]]:
@@ -58,7 +58,7 @@ def trim(repository: Path, max_age_days: float, now: float | None = None) -> tup
 
 def trim_if_due(now: float | None = None) -> None:
     """The front door's trim: at most once an `EVERY`, under a lock nobody waits for, one line when it deleted any."""
-    age = config.machine("host.downloads_max_age_days")
+    age = config.machine("front_door.downloads_max_age_days")
     bazel = _bazel()
     repository = config.repository_cache()
     stamp = bazel / "downloads-trimmed.stamp"

@@ -3,8 +3,9 @@ of the Bazel it downloaded (`BAZEL_REAL`), and that stub runs `main` here, so ev
 through one implementation, typed or run by a tool.
 
 It hands Bazel the machine's settings from the dev config (the shared disk and repository caches under
-`host.disk_cache`, `host.repository_cache` and `host.repo_contents_cache` (each where the machine's config places it) and their
-bounds `host.disk_cache_gc_max_size` and `host.repo_contents_cache_gc_max_age`, build without the bytes, and the router's
+`front_door.disk_cache`, `front_door.repository_cache` and `front_door.repo_contents_cache` (each where the machine's
+config places it) and their bounds `front_door.disk_cache_gc_max_size` and `front_door.repo_contents_cache_gc_max_age`,
+build without the bytes, and the router's
 endpoint as the remote cache and executor with its jobs and platform (`remote`), as an rc file read after the
 workspace's), and, where the workspace depends on the `fsla_devtools` module, the fsla-devtools checkout this
 front door runs from as that module's override (a second rc file, the
@@ -13,7 +14,7 @@ from its checkout under the build cache, so the graph runs the module its lock w
 machine path, or the dev config's `workspace.devtools`, so a change made there is the one the graph runs -- except in a
 commit the `bundle` tag builds by its own pins (`OWN_PINS`). It links the dev config it ran with into the
 checkout's `.bazel/` (`DEV_CONFIG_LINK`), where a test that takes the machine's locks finds it, so no test is keyed by
-the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `host.build_limit`): every
+the machine's config path. It holds the build's limit (`fsla_devtools.graph.build_limit`, `machine.build_limit`): every
 command's server is told the machine's budget (`--local_resources`, in the machine's rc file), and under "machine" the
 server runs in its scope of the machine's slice (started there, or restarted into it), while under "server" a command is
 refused while another server on the machine is building. It takes no lock of the machine's for a command (Blake,
@@ -23,8 +24,8 @@ action does not run on.
 
 
 It writes the machine's EXECUTION PLATFORMS (`fsla_devtools.graph.platforms`) into the workspace's rc, where the workspace
-depends on this module or is it: Bazel's host platform first, then this machine's device (`host.devices`), the remote GPU
-platforms (`host.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
+depends on this module or is it: Bazel's host platform first, then this machine's device (`machine.devices`), the remote GPU
+platforms (`router.gpu_platforms`, while an executor is set), and the need sets they serve (`//platforms:served`), so a
 device test routed by its needs runs on the first platform that has them and a machine with none skips it.
 
 Every action runs on the router's workers (Blake, 2026-11-29: one development path): the desk's own, in the one image's
@@ -34,11 +35,11 @@ action a target is tagged out of the router for (an allowlist's `opt_outs`, name
 It holds the machine's disk (`fsla_devtools.disk`): a build, test or run is refused before Bazel starts while a watched
 filesystem is under the free-space floor (`disk.floor`), and `bazel --worktree ...` is the worktree tool (`disk.worktrees`:
 the cap, the census, a removal that takes the output base with it), which starts no Bazel build; and every Bazel
-command first trims the repository cache's downloads unused for `host.downloads_max_age_days`, at most once a day
-(`disk.downloads`); a build first caps the repo contents cache at `host.repo_contents_max_gb` (`disk.contents`).
+command first trims the repository cache's downloads unused for `front_door.downloads_max_age_days`, at most once a day
+(`disk.downloads`); a build first caps the repo contents cache at `front_door.repo_contents_max_gb` (`disk.contents`).
 
 It runs THE ROUTER (`fsla_devtools.graph.router`), the one build path: before a command that may reach a remote,
-NativeLink on this machine, started from the pinned release and configured from `host.router` where it is not running,
+NativeLink on this machine, started from the pinned release and configured from `router.router` where it is not running,
 is the command's `--remote_cache` and, where it forwards to an executor, its `--remote_executor`; `bazel --router
 status|start|stop` reads, starts or stops it. No key reaches Bazel: the router holds every key it sends (its stores'
 and its BuildBuddy scheduler's), and Bazel speaks to it on localhost with none.
@@ -65,8 +66,8 @@ code and speaks to it by its endpoint, its headers and its placer's socket, refu
 (`router.PROTOCOLS`).
 
 It builds a workspace's BUNDLES (`fsla_devtools.graph.bundle`), which no repository rule builds: `bazel --bundle NAME
-[PATH]` builds one in its own workspace into the bundle cache (`host.build_cache`'s `bundles/`, bounded by
-`host.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
+[PATH]` builds one in its own workspace into the bundle cache (`machine.build_cache`'s `bundles/`, bounded by
+`front_door.bundles_max_gb`) and points the workspace at it, and before any command that reads repositories it builds the
 checkout's bundle a command names (`--repo_env=<worktree_env>=PATH`) and a commit's bundle on its first miss.
 
 It is the BOOTSTRAP's entry (`fsla_devtools.pinned`): `python3 bazel/bazel --bootstrap`, by the machine's own `python3`
@@ -115,12 +116,12 @@ def _split(argv: list[str]) -> tuple[list[str], str | None, list[str]]:
 
 
 def _cache() -> Path:
-    return Path(config.machine("host.build_cache")) / "bazel"
+    return Path(config.machine("machine.build_cache")) / "bazel"
 
 
 def bundles() -> Path:
     """The bundle cache (fsla_devtools.graph.bundle): the bundles by content, and the commits they are built from."""
-    return Path(config.machine("host.build_cache")) / "bundles"
+    return Path(config.machine("machine.build_cache")) / "bundles"
 
 
 #: the words the Bazel client answers itself (`bazel --help`, `bazel --version`): no server, no scope, no options added
@@ -172,18 +173,18 @@ def remote() -> list[str]:
     executor = router.executor()
     if executor:
         lines += [f"build {shlex.quote('--remote_executor=' + executor)}",
-                  f"build --jobs={config.machine('host.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
+                  f"build --jobs={config.machine('router.remote_jobs')}", f"build {REMOTE_STRATEGY}"]
         lines += [f"build {shlex.quote(f'--remote_default_exec_properties={key}={value}')}"
                   for key, value in sorted(router.host_properties().items())]
     return lines
 
 
 def server_jvm_flags() -> list[str]:
-    """The JVM flags that make a Bazel server give back its free heap, from the machine's `host.server_gc_interval_secs`,
-    `host.server_heap_max_free_percent` and `host.server_heap_min_free_percent` (a null key adds none)."""
-    interval = config.machine("host.server_gc_interval_secs")
-    high = config.machine("host.server_heap_max_free_percent")
-    low = config.machine("host.server_heap_min_free_percent")
+    """The JVM flags that make a Bazel server give back its free heap, from the machine's `front_door.server_gc_interval_secs`,
+    `front_door.server_heap_max_free_percent` and `front_door.server_heap_min_free_percent` (a null key adds none)."""
+    interval = config.machine("front_door.server_gc_interval_secs")
+    high = config.machine("front_door.server_heap_max_free_percent")
+    low = config.machine("front_door.server_heap_min_free_percent")
     if low is not None and high is not None:
         low = min(low, high)  # the JVM refuses a minimum above the maximum
     return ([f"-XX:G1PeriodicGCInterval={interval * 1000}"] if interval is not None else []) + (
@@ -196,23 +197,23 @@ def machine_rc() -> Path:
     cache = _cache()
     text = (
         "# written by fsla_devtools.graph.front_door from the dev config; regenerated every run\n"
-        #: Bazel's caches, each where `host.json` places it (`host.disk_cache`, `host.repository_cache`,
-        #: `host.repo_contents_cache`): honoured as given, no notion of a disk
-        f"common --disk_cache={config.machine('host.disk_cache')}\n"
+        #: Bazel's caches, each where `front_door.json` places it (`front_door.disk_cache`, `front_door.repository_cache`,
+        #: `front_door.repo_contents_cache`): honoured as given, no notion of a disk
+        f"common --disk_cache={config.machine('front_door.disk_cache')}\n"
         f"common --repository_cache={config.repository_cache()}\n"
         f"common --repo_contents_cache={config.repo_contents_cache()}\n"
         #: the bundle cache the `bundle` tag's repositories read (fsla_devtools.graph.bundle)
         + f"common --repo_env=FSLA_GRAPH_BUNDLES={bundles()}\n"
-        #: an idle server exits sooner than Bazel's three hours (`host.server_idle_secs`)
-        + (f"startup --max_idle_secs={secs}\n" if (secs := config.machine('host.server_idle_secs')) is not None else "")
-        #: its JVM returns free heap (`host.server_gc_interval_secs` and the free-share keys): startup flags, so a server
+        #: an idle server exits sooner than Bazel's three hours (`front_door.server_idle_secs`)
+        + (f"startup --max_idle_secs={secs}\n" if (secs := config.machine('front_door.server_idle_secs')) is not None else "")
+        #: its JVM returns free heap (`front_door.server_gc_interval_secs` and the free-share keys): startup flags, so a server
         #: running without them restarts once at its next command
         + "".join(f"startup --host_jvm_args={flag}\n" for flag in server_jvm_flags())
         #: the caches' bounds: the disk cache's size, the extracted repositories' age
-        + (f"common --experimental_disk_cache_gc_max_size={gb}G\n" if (gb := config.machine('host.disk_cache_gc_max_size'))
-           is not None else "")
+        + (f"common --experimental_disk_cache_gc_max_size={gb}G\n"
+           if (gb := config.machine('front_door.disk_cache_gc_max_size')) is not None else "")
         + (f"common --repo_contents_cache_gc_max_age={days}d\n"
-           if (days := config.machine('host.repo_contents_cache_gc_max_age')) is not None else "")
+           if (days := config.machine('front_door.repo_contents_cache_gc_max_age')) is not None else "")
         #: the machine's devices, as the config names them (fsla_devtools.graph.devices): the `host_gpu` repository's input
         + devices.rc_line(devices.configured())
         #: the build's limit: each server's share of the machine (fsla_devtools.graph.build_limit)
@@ -220,7 +221,7 @@ def machine_rc() -> Path:
         + "".join(f"{line}\n" for line in remote())
         #: a build writes the runfiles' manifests and no tree of links (a run or a test creates the tree it runs)
         + f"build {NO_RUNFILE_LINKS}\n"
-        #: `host.remote_upload` false, or the router's BuildBuddy tier: a local build reads the remote cache and does not
+        #: `router.remote_upload` false, or the router's BuildBuddy tier: a local build reads the remote cache and does not
         #: upload its results
         + ("" if router.uploads() else "build --noremote_upload_local_results\n"))
     # named by its content: checkouts pinned to different versions of this module write different text, and each keeps its own
@@ -499,7 +500,7 @@ def main(argv: list[str], workspace: Path) -> int:
         return heavy(argv[1:])
     if argv[:1] == ["--bundle"]:
         floor.hold("build", workspace)
-        return bundle.main(argv[1:], workspace, bundles(), config.machine("host.bundles_max_gb"))
+        return bundle.main(argv[1:], workspace, bundles(), config.machine("front_door.bundles_max_gb"))
     real = os.environ.get("BAZEL_REAL")
     if not real:
         raise SystemExit("bazel/bazel is the graph's front door, which bazelisk runs in Bazel's place: run `bazel`, the "
@@ -536,7 +537,7 @@ def main(argv: list[str], workspace: Path) -> int:
     if command not in NO_BUNDLES:
         #: THE BUNDLES FIRST: a checkout's bundle the command names, and a commit's bundle on its first miss, each built
         #: by its own workspace's front door before this command starts its server
-        bundle.first(workspace, rest, bundles(), config.machine("host.bundles_max_gb"))
+        bundle.first(workspace, rest, bundles(), config.machine("front_door.bundles_max_gb"))
     if command not in ROUTERLESS:
         #: THE ROUTER before the server: NativeLink running on this config (started on a first need, then it stays up)
         router.ensure()
@@ -546,7 +547,7 @@ def main(argv: list[str], workspace: Path) -> int:
             warmup.record(workspace)
     own = workspace_rc(workspace)
     if any(build_limit.CGROUP_PARENT.match(word) for word in startup):
-        raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (host.build_limit), never typed")
+        raise SystemExit("front door: --experimental_cgroup_parent is the build limit's (machine.build_limit), never typed")
     head = [real, *startup, *build_limit.startup(workspace), f"--bazelrc={machine_rc()}", f"--bazelrc={GATE_RC}",
             *([f"--bazelrc={own}"] if own else [])]
     build_limit.hold(workspace, head, command)

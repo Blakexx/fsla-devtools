@@ -101,17 +101,22 @@ def backend(ctx):
     return ctx.exec_groups["test"].toolchains[BACKEND]
 
 def config_line(config, files):
-    """THE DEV CONFIG A TEST READS: the script's line exporting `FSLA_DEV_CONFIG` as the directory of `config`, a file of
-    the runfiles (`files` takes it, an input of the test's pass), or none -- an empty directory, the defaults."""
+    """THE DEV CONFIG A TEST READS: the script's line exporting `FSLA_DEV_CONFIG` as the config directory `config` is a
+    file of -- the file's own directory, or its parent where that is `readers/` (the per-reader files: the config directory
+    holds them in that folder) --, a file of the runfiles (`files` takes it, an input of the test's pass), or none -- an
+    empty directory, the defaults."""
     if not config:
         return 'export FSLA_DEV_CONFIG="$TEST_TMPDIR/dev-config"\n'
     path = config.short_path
     where = path[len("../"):] if path.startswith("../") else "_main/" + path
     files.append(config)
-    return 'export FSLA_DEV_CONFIG="$(dirname "$TEST_SRCDIR/%s")"\n' % where
+    parts = where.split("/")[:-1]
+    if parts and parts[-1] == "readers":
+        parts = parts[:-1]
+    return 'export FSLA_DEV_CONFIG="$TEST_SRCDIR/%s"\n' % "/".join(parts)
 
 def device_environment(ctx, files):
-    """A device test's dev config and environment, its backend's: the backend's `host.json` (an input, `files` takes it)
+    """A device test's dev config and environment, its backend's: the backend's config file (an input, `files` takes it)
     or none -- the defaults -- and what the backend exports."""
     own = backend(ctx)
     return config_line(own.config, files) + "".join(["export %s=%s\n" % (k, shell.quote(v)) for k, v in sorted(own.env.items())])
@@ -129,7 +134,7 @@ gpu_backend = rule(
         "env": attr.string_dict(doc = "what the test's script exports: on this machine the sandbox's directory of the " +
                                       "driver's libraries (`LD_LIBRARY_PATH`), on an executor the GPU lock held by its " +
                                       "platform"),
-        "config": attr.label(allow_single_file = [".json"], doc = "the dev config's `host.json` the test reads " +
-                                                                  "(`FSLA_DEV_CONFIG` its directory); none: the defaults"),
+        "config": attr.label(allow_single_file = [".json"], doc = "the dev config's file the test reads " +
+                                                                  "(`FSLA_DEV_CONFIG` its directory, or its parent where that is `readers/`); none: the defaults"),
     },
 )

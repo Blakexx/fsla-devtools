@@ -1,10 +1,10 @@
-"""THE BUILD'S LIMIT: how much of the machine its Bazel servers may take, chosen by `host.build_limit` (never detected).
+"""THE BUILD'S LIMIT: how much of the machine its Bazel servers may take, chosen by `machine.build_limit` (never detected).
 
 **ONE MACHINE MEMORY BUDGET** (`split`; Blake, 2026-12-02: one budget split across the build slice and the desk's
-worker containers): the machine's memory less THE HEADROOM (`host.memory_headroom_gb`, null `HEADROOM_SHARE` of it and
+worker containers): the machine's memory less THE HEADROOM (`machine.memory_headroom_gb`, null `HEADROOM_SHARE` of it and
 at least `HEADROOM_MIN_MB`: the router and its supervisor -- their MemoryLow inside it -- the host agent, the shells and
 agents driving the builds and the kernel), split into THE DESK'S ONE PART (Blake, 2026-12-02: the desk runs one worker,
-all its cores, one memory part; fsla_devtools.graph.router `desk_workers`: `host.router.desk.memory_gb`, null
+all its cores, one memory part; fsla_devtools.graph.router `desk_workers`: `router.router.desk.memory_gb`, null
 `DESK_SHARE` of the budget, its container's limit, which its CPU and GPU actions hold their memory needs against) and
 THE BUILDS, the rest. Every part is a ceiling the kernel holds (the container's `--memory`, the slice's MemoryMax), so
 their sum is under the machine's memory by the headroom and no part can take another's (on 2026-12-02 the slice's
@@ -14,7 +14,7 @@ alone (`OLD_DESK_KEYS`).
 
 **THE BUILDS' BUDGET** (`budget`) is the builds' part: every CPU but `HEADROOM_CPUS`, memory up to the part less
 `MAX_ABOVE_MB` before the kernel throttles (MemoryHigh) and the part itself before it kills (MemoryMax), and swap up to
-THE SWAP CAP (`host.build_swap_gb`, null a third of the machine's swap: MemorySwapMax), so what runs beside the builds
+THE SWAP CAP (`front_door.build_swap_gb`, null a third of the machine's swap: MemorySwapMax), so what runs beside the builds
 keeps its own (the 2026-11-30 OOM: a cargo build beside a dozen Bazel servers filled the machine and its swap, the
 router's start hung in its stores' metadata scan and every build failed for ~5 minutes). A cicc of a unit that parses
 torch's extension header peaks near 2.9 GB, and each compile declares what it takes (fsla's `bazel/cuda.bzl`,
@@ -82,12 +82,12 @@ PARENT = "fsla.slice"
 OVERRIDE = "BUILD_LIMIT_OVERRIDE"
 #: the CPUs the builds leave to the shells and agents driving them
 HEADROOM_CPUS = 2
-#: THE HEADROOM where the machine names none (`host.memory_headroom_gb` null): this share of its memory, at least
+#: THE HEADROOM where the machine names none (`machine.memory_headroom_gb` null): this share of its memory, at least
 #: `HEADROOM_MIN_MB` (measured 2026-12-01 beside the parts: the router's NativeLink 0.26 GB and its slice ~1 GB, an
 #: agent's shell 0.5 GB, the kernel 1.1 GB)
 HEADROOM_SHARE = 1 / 8
 HEADROOM_MIN_MB = 2048
-#: THE DESK'S ONE PART where the desk names none (`host.router.desk.memory_gb` null): this share of the budget
+#: THE DESK'S ONE PART where the desk names none (`router.router.desk.memory_gb` null): this share of the budget
 DESK_SHARE = 1 / 3
 #: the desk's keys of a worker a card, read by an older pin alone (the one worker takes all the cores and one part)
 OLD_DESK_KEYS = ("gpu_cpus", "gpu_memory_gb")
@@ -100,7 +100,7 @@ MIN_WORKER_MB = 1024
 DESK = "desk"
 #: MemoryMax this far above MemoryHigh: the backstop, never reached by a load the throttle keeps up with
 MAX_ABOVE_MB = 1024
-#: THE SWAP CAP's share of the machine's swap where it names none (`host.build_swap_gb`): the router's MemoryLow holds
+#: THE SWAP CAP's share of the machine's swap where it names none (`front_door.build_swap_gb`): the router's MemoryLow holds
 #: only while a reclaim has swap to put the builds' pages in (the kernel breaks it rather than kill once swap is full,
 #: measured), so the builds never take all of it -- they are throttled at MemoryHigh, and only a build is killed, at
 #: MemoryMax with its swap full
@@ -127,7 +127,7 @@ class Budget:
     memory_mb: int  #: MemoryHigh and each server's `--local_resources=memory`
     max_mb: int  #: MemoryMax: the builds' part of the machine's memory budget (`split`)
     reserve_mb: int  #: what the builds leave beside them: the headroom and the desk's part
-    swap_mb: int  #: MemorySwapMax (`host.build_swap_gb`)
+    swap_mb: int  #: MemorySwapMax (`front_door.build_swap_gb`)
 
 
 @dataclass(frozen=True)
@@ -171,24 +171,24 @@ def _units(mb: float) -> int:
 
 
 def split(router: dict | None = None, meminfo: Path = Path("/proc/meminfo")) -> Split:
-    """THE MACHINE'S MEMORY BUDGET SPLIT (the module docstring): the headroom (`host.memory_headroom_gb`, null
+    """THE MACHINE'S MEMORY BUDGET SPLIT (the module docstring): the headroom (`machine.memory_headroom_gb`, null
     `HEADROOM_SHARE` of the machine, at least `HEADROOM_MIN_MB`), the desk's one worker where the desk runs steps
     (`desk.memory_gb`, null `DESK_SHARE` of the budget), whole `UNIT_MB`, and the builds the rest. `router` is the
-    router's settings (`host.router`, read where none is given); its `gpu_memory_gb` is an older pin's (`OLD_DESK_KEYS`),
+    router's settings (`router.router`, read where none is given); its `gpu_memory_gb` is an older pin's (`OLD_DESK_KEYS`),
     never read here."""
     total = _total_mb(meminfo)
-    stated = config.machine("host.memory_headroom_gb")
+    stated = config.machine("machine.memory_headroom_gb")
     headroom = max(HEADROOM_MIN_MB, int(total * HEADROOM_SHARE)) if stated is None else int(stated * 1024)
-    sources = {"headroom": "host.memory_headroom_gb" if stated is not None else
+    sources = {"headroom": "machine.memory_headroom_gb" if stated is not None else
                f"{HEADROOM_SHARE:.3g} of the machine, at least {HEADROOM_MIN_MB}M"}
     budget_mb = total - headroom
-    router = config.machine("host.router") if router is None else router
+    router = config.machine("router.router") if router is None else router
     desk = router["desk"]
     workers: dict[str, int] = {}
     if desk.get("platforms"):
         given = desk.get("memory_gb")
         workers[DESK] = _units(given * 1024 if given else budget_mb * DESK_SHARE)
-        sources[DESK] = "host.router.desk.memory_gb" if given else f"{DESK_SHARE:.3g} of the budget"
+        sources[DESK] = "router.router.desk.memory_gb" if given else f"{DESK_SHARE:.3g} of the budget"
     return Split(machine_mb=total, headroom_mb=headroom, workers=workers, builds_mb=budget_mb - sum(workers.values()),
                  sources=sources)
 
@@ -200,33 +200,33 @@ def budget(*, cpus: int | None = None, meminfo: Path = Path("/proc/meminfo"), pa
     parts = parts or split(meminfo=meminfo)
     high = parts.builds_mb - MAX_ABOVE_MB
     if high < MIN_BUILD_MB:
-        raise SystemExit(f"{config.directory() / 'host.json'}: the machine's memory budget leaves the builds {high} MB "
+        raise SystemExit(f"{config.file('machine')}: the machine's memory budget leaves the builds {high} MB "
                          f"of MemoryHigh, below {MIN_BUILD_MB} MB ({parts.text()}): a smaller memory_headroom_gb or "
-                         "a smaller desk part (host.router.desk memory_gb)")
+                         "a smaller desk part (router.router.desk memory_gb)")
     return Budget(cpus=max(1, (cpus or os.cpu_count() or 4) - HEADROOM_CPUS), memory_mb=high, max_mb=parts.builds_mb,
                   reserve_mb=parts.machine_mb - high, swap_mb=swap_cap(meminfo))
 
 
 def swap_cap(meminfo: Path = Path("/proc/meminfo")) -> int:
-    """The builds' swap in MB: `host.build_swap_gb`, or `SWAP` of the machine's swap; never more than it has."""
+    """The builds' swap in MB: `front_door.build_swap_gb`, or `SWAP` of the machine's swap; never more than it has."""
     have = _total_mb(meminfo, "SwapTotal")
-    stated = config.machine("host.build_swap_gb")
+    stated = config.machine("front_door.build_swap_gb")
     return min(have, int(have * SWAP) if stated is None else int(stated * 1024))
 
 
 def mode() -> str:
-    """`host.build_limit`, refused unless it is one of `MODES`."""
-    value = config.machine("host.build_limit")
+    """`machine.build_limit`, refused unless it is one of `MODES`."""
+    value = config.machine("machine.build_limit")
     if value not in MODES:
-        raise SystemExit(f"{config.directory() / 'host.json'}: build_limit is {value!r}, one of {list(MODES)}")
+        raise SystemExit(f"{config.file('machine')}: build_limit is {value!r}, one of {list(MODES)}")
     return value
 
 
 def resources(b: Budget) -> list[str]:
     """Each server's share, in either mode: the whole budget, and the GPU's shared slots as the resource a device test
-    takes (`resources:gpu:1`; the GPU lock holds the machine to `host.gpu_shared_slots`)."""
+    takes (`resources:gpu:1`; the GPU lock holds the machine to `agent.gpu_shared_slots`)."""
     return [f"--local_resources=cpu={b.cpus}", f"--local_resources=memory={b.memory_mb}",
-            f"--local_resources=gpu={config.machine('host.gpu_shared_slots')}"]
+            f"--local_resources=gpu={config.machine('agent.gpu_shared_slots')}"]
 
 
 def slice_unit(b: Budget) -> str:
@@ -361,9 +361,9 @@ def refuse_busy(workspace: Path, *, proc: Path = Path("/proc"), locks: Path = Pa
         return
     named = ", ".join(f"{s.workspace} (pid {s.pid})" for s in others)
     raise SystemExit(
-        f"front door: refused -- another Bazel server is building on this machine: {named}. host.build_limit is "
+        f"front door: refused -- another Bazel server is building on this machine: {named}. machine.build_limit is "
         f"\"server\", which gives each server the whole machine, so two at once overrun it. Where several checkouts "
-        f"build at once, set \"build_limit\": \"machine\" in {config.directory() / 'host.json'} and run `bazel run "
+        f"build at once, set \"build_limit\": \"machine\" in {config.file('machine')} and run `bazel run "
         f"//:dev_slice` (the slice every server joins; `bazel run //:check` names what it needs); or wait for that "
         f"build, or {OVERRIDE}=\"<why>\".")
 
@@ -403,7 +403,7 @@ def hold(workspace: Path, head: list[str], command: str | None) -> None:
             return
         if not manager_up():
             rows = checks_text()
-            raise SystemExit(f"front door: refused -- host.build_limit is \"machine\" and systemd's user manager does "
+            raise SystemExit(f"front door: refused -- machine.build_limit is \"machine\" and systemd's user manager does "
                              f"not answer, so no server can start in {SLICE}:\n{rows}")
         for s in mine:
             print(f"front door: {workspace.name}'s Bazel server (pid {s.pid}) runs in {s.cgroup or 'no cgroup'}, outside "
@@ -434,7 +434,7 @@ def in_router_slice(cmd: list[str]) -> list[str]:
         return cmd
     if not manager_up():
         rows = checks_text()
-        raise SystemExit(f"router: refused -- host.build_limit is \"machine\" and systemd's user manager does not "
+        raise SystemExit(f"router: refused -- machine.build_limit is \"machine\" and systemd's user manager does not "
                          f"answer, so the router cannot start in {ROUTER_SLICE}:\n{rows}")
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={ROUTER_SLICE}",
             f"--property=MemoryLow={ROUTER_LOW_MB}M", "--", *cmd]
@@ -472,8 +472,8 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
     parts = parts or split()
     red = parts.red()
     rows = [(not red, parts.text() + (f": {'; '.join(red)}" if red else ""),
-             f"a smaller host.memory_headroom_gb, or the desk's one part (host.router.desk memory_gb) smaller where "
-             f"the builds are below their floor and larger where it is, in {config.directory() / 'host.json'}")]
+             f"a smaller machine.memory_headroom_gb, or the desk's one part (router.router.desk memory_gb) smaller where "
+             f"the builds are below their floor and larger where it is, in {config.file('machine')}")]
     if red:
         return rows
     b = b or budget(parts=parts)
@@ -501,8 +501,8 @@ def checks(*, sys_cgroup: Path = Path("/sys/fs/cgroup"), run_systemd: Path = Pat
                  f"({manager}/cgroup.controllers: {' '.join(delegated) or 'absent'})",
                  f"the owner's one-time step: {DELEGATE} holding {DELEGATE_TEXT!r}, then `wsl.exe --shutdown`"))
     rows.append((parts.headroom_mb >= ROUTER_LOW_MB, f"the headroom outside the memory budget ({parts.headroom_mb}M) "
-                 f"covers the router's MemoryLow ({ROUTER_LOW_MB}M)", f"host.memory_headroom_gb at least "
-                 f"{ROUTER_LOW_MB / 1024:g} in {config.directory() / 'host.json'}"))
+                 f"covers the router's MemoryLow ({ROUTER_LOW_MB}M)", f"machine.memory_headroom_gb at least "
+                 f"{ROUTER_LOW_MB / 1024:g} in {config.file('machine')}"))
     current = _read(unit) == slice_unit(b).strip()
     rows.append((current, f"{SLICE} is installed and sized from this machine ({unit})", "bazel run //:dev_slice"))
     for name, text in router_units().items():
@@ -552,8 +552,8 @@ def install(b: Budget | None = None) -> int:
     """`bazel run //:dev_slice`: the slice's unit written from the machine's budget where it differs, the user manager
     reloaded and the slice started -- refused under "server", which uses none."""
     if mode() != "machine":
-        print(f"host.build_limit is \"{mode()}\": no slice is used; set \"build_limit\": \"machine\" in "
-              f"{config.directory() / 'host.json'} first", file=sys.stderr)
+        print(f"machine.build_limit is \"{mode()}\": no slice is used; set \"build_limit\": \"machine\" in "
+              f"{config.file('machine')} first", file=sys.stderr)
         return 1
     b = b or budget()
     for name, text in units(b).items():

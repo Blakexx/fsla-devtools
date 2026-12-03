@@ -27,7 +27,7 @@ bazel build //measure:session --repo_env=FSLA_CANDIDATE=PATH   # builds the cand
 ```
 
 **The build** (the front door's `--bundle NAME [PATH]`). A commit is checked out once under the cache
-(`<host.build_cache>/bundles/checkouts/<sha>`: a shallow fetch of the commit) and built through its own front door
+(`<machine.build_cache>/bundles/checkouts/<sha>`: a shallow fetch of the commit) and built through its own front door
 WITHOUT the machine's fsla-devtools override (`FSLA_GRAPH_OWN_PINS`), so a commit never builds against the machine's own rules,
 its server shut down after; a local checkout is built in place with the override, incrementally. Either way `bazel
 cquery` reads each `_timing_entry` target of `packages` (default `//measure:all`: entries, clock readers and diff
@@ -40,10 +40,10 @@ import paths (`fsla_devtools/` at the commit's own pin), which `environment.cque
 descriptions' mark names; then `exports.BUILD` (one `exported_entry` a target, by the target's own name), `exports.bzl`
 (`ENTRIES`: each target's kind, executor, parameters and cells by name, for a workspace's macros) and `manifest.json`
 (every file's sha256, the source's commit and its uncommitted diff's digest). The bundle's directory is
-`<host.build_cache>/bundles/<sha256 of manifest.json>`, written whole through a rename, so one built twice is stored
+`<machine.build_cache>/bundles/<sha256 of manifest.json>`, written whole through a rename, so one built twice is stored
 once; the workspace's POINTER `.bazel/bundles/<name>.json` names its digest and its source (the commit, the diff's
 digest, the checkout or the remote). The cache is bounded like the disk cache: each build sweeps the least recently
-built or reused bundles past `host.bundles_max_gb` (30 GiB).
+built or reused bundles past `front_door.bundles_max_gb` (30 GiB).
 
 **The front door builds first.** Before any command that reads repositories, it builds the bundle of the checkout a
 command names (`--repo_env=<worktree_env>=PATH`), and a commit's bundle the workspace has none of (no pointer, another

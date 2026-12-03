@@ -2,11 +2,11 @@
 docs/specs/machine/host-agent.md#the-host-agent): every lock of the
 machine -- the GPU lock, the quiet lock and the clock lock, which every action's worker takes for it
 (fsla_devtools.graph.worker: `fsla-host-agent hold`), and the machine's own tools' file locks (`fsla_devtools.locks.host`;
-Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its socket (`host.agent_dir`).
+Blake, 2026-11-29: one agent serves every lock) -- is a request to its one agent over its socket (`agent.agent_dir`).
 
 ON EVERY MACHINE THAT BUILDS (a desk, CI) the front door starts the agent on demand (`ensure`) before a command and holds
 a connection for the command's whole run, so the agent never idles out under a build whose tests will need it; with no
-connection for `host.agent_idle_secs` it exits. It starts as root through one sudoers rule naming only its installed copy
+connection for `agent.agent_idle_secs` it exits. It starts as root through one sudoers rule naming only its installed copy
 (`INSTALLED`, a root-owned copy of `server.py`: `bazel --agent rule` prints the rule and the install), and where that
 rule is not installed (CI, where no privileged operation is offered), as the user from the machine's pinned fsla-devtools
 (`fsla_devtools.services`; this checkout where none is pinned) -- the GPU and
@@ -50,7 +50,7 @@ class Absent(Exception):
 
 
 def directory() -> Path:
-    return Path(config.machine("host.agent_dir"))
+    return Path(config.machine("agent.agent_dir"))
 
 
 def socket_path() -> Path:
@@ -148,8 +148,8 @@ def session() -> Iterator[Connection]:
 def serve_args() -> list[str]:
     """The agent's arguments from the machine config: its idle bound, the shared GPU holders, each card's level."""
     levels = config.machine("clock.levels") or {}
-    return ["serve", "--idle-secs", str(config.machine("host.agent_idle_secs")),
-            "--gpu-slots", str(config.machine("host.gpu_shared_slots")),
+    return ["serve", "--idle-secs", str(config.machine("agent.agent_idle_secs")),
+            "--gpu-slots", str(config.machine("agent.gpu_shared_slots")),
             *(f"--level={card}={mhz}" for card, mhz in sorted(levels.items()))]
 
 
@@ -170,7 +170,7 @@ def installed_current() -> bool | None:
 
 
 def _log():
-    path = Path(config.machine("host.scratch")) / "fsla-host-agent.log"
+    path = Path(config.machine("machine.scratch")) / "fsla-host-agent.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     return open(path, "a")
 
@@ -275,7 +275,7 @@ def ensure() -> Connection:
         except Absent as no:
             if time.monotonic() > deadline:
                 raise SystemExit(f"host agent: started {how}, and nothing answers at {socket_path()} after "
-                                 f"{START_SECS} s ({no}); its log is {Path(config.machine('host.scratch'))}/"
+                                 f"{START_SECS} s ({no}); its log is {Path(config.machine('machine.scratch'))}/"
                                  "fsla-host-agent.log") from None
             time.sleep(0.1)
     if lacking(conn):

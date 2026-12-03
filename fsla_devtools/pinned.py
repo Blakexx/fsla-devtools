@@ -1,10 +1,10 @@
 """THE PINNED RELEASES A MACHINE INSTALLS OUTSIDE THE GRAPH, and the bootstrap: the one step every FSLA repository's
 machine takes before `bazel` exists, run through a repository's front door stub by the machine's own `python3`:
 
-    python3 bazel/bazel --bootstrap             # the pinned bazelisk under host.tools_dir, `bazel` (host.bazel) linked to it
+    python3 bazel/bazel --bootstrap            # the pinned bazelisk in machine.tools_dir, `bazel` linked (front_door.bazel)
     python3 bazel/bazel --bootstrap --bin-dir   # the directory `bazel`'s link is in, for a PATH that lacks it
 
-A release is a pin of `pins/` (`read_pin`), installed in its own versioned folder under `host.tools_dir` (`installed`:
+A release is a pin of `pins/` (`read_pin`), installed in its own versioned folder under `machine.tools_dir` (`installed`:
 its pin's `archive_root`, the binary at `binary_path`), downloaded from its release URL or a mirror and verified
 against the pin's digest, which fixes its bytes (`install`); `ensure` installs one that is missing or reports another
 version (`version`). A repository's own setup installs its developer tools through `ensure` (fsla's `bazel run //:init`
@@ -39,10 +39,10 @@ def read_pin(name: str) -> dict:
 
 
 def installed(name: str) -> Path:
-    """Where a pin's binary is installed: its folder under `host.tools_dir` (`archive_root`, which carries the
+    """Where a pin's binary is installed: its folder under `machine.tools_dir` (`archive_root`, which carries the
     version), the binary in it (`binary_path`)."""
     pin = read_pin(name)
-    return Path(config.machine("host.tools_dir")) / pin["archive_root"] / pin["binary_path"]
+    return Path(config.machine("machine.tools_dir")) / pin["archive_root"] / pin["binary_path"]
 
 
 def _bazelisk(path: str) -> str:
@@ -102,12 +102,12 @@ def _download(urls: list[str], to: Path) -> None:
 
 
 def install(name: str) -> None:
-    """Download the pinned release, verify its sha256, and unpack the whole release under `host.tools_dir` -- its layout
+    """Download the pinned release, verify its sha256, and unpack the whole release under `machine.tools_dir` -- its layout
     is part of the tool. A release is a tarball, a bare binary or one member of a zip (`asset_kind`), installed in its
     pin's folder."""
     pin = read_pin(name)
     root, rel = pin["archive_root"], pin["binary_path"]
-    dest, binary = Path(config.machine("host.tools_dir")), installed(name)
+    dest, binary = Path(config.machine("machine.tools_dir")), installed(name)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"fsla_{name}_") as tmp:
         asset = Path(tmp) / pin["release_asset"]
@@ -146,17 +146,17 @@ def ensure(name: str) -> None:
 
 
 def link_bazel() -> None:
-    """`host.bazel` linked to the pinned bazelisk: `bazel` is the command the docs name, and only the pinned launcher
+    """`front_door.bazel` linked to the pinned bazelisk: `bazel` is the command the docs name, and only the pinned launcher
     reads `.bazeliskrc` and runs a repository's front door. A link it made to another pinned release (under
-    `host.tools_dir`) is replaced; anything else at the path is refused, named, never overwritten."""
-    link, bazelisk = Path(config.machine("host.bazel")), installed("bazelisk")
+    `machine.tools_dir`) is replaced; anything else at the path is refused, named, never overwritten."""
+    link, bazelisk = Path(config.machine("front_door.bazel")), installed("bazelisk")
     if link.is_symlink() and link.resolve() == bazelisk.resolve():
         return
-    tools = Path(config.machine("host.tools_dir")).resolve()
+    tools = Path(config.machine("machine.tools_dir")).resolve()
     if link.exists() or link.is_symlink():
         if not (link.is_symlink() and link.resolve().is_relative_to(tools)):
             raise SystemExit(f"{link} is not the bootstrap's link to a pinned bazelisk ({link.resolve()}): move it, or "
-                             "set host.bazel to a free path on PATH, then python3 bazel/bazel --bootstrap")
+                             "set front_door.bazel to a free path on PATH, then python3 bazel/bazel --bootstrap")
         link.unlink()
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(bazelisk)
@@ -171,7 +171,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--bin-dir", action="store_true", help="print the directory `bazel`'s link is in")
     a = ap.parse_args(argv)
     if a.bin_dir:
-        print(Path(config.machine("host.bazel")).parent)
+        print(Path(config.machine("front_door.bazel")).parent)
         return 0
     ensure("bazelisk")
     link_bazel()

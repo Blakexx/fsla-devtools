@@ -43,7 +43,7 @@ THE RULE, for each step the router asks about (`Placer.place`):
    hand), and a tier it reads up (the fork's survey: a provider whose executors or tiers are down is absent from
    placement).
 2. THE COST of each left (Blake, 2026-11-29: "we are always billing for my time rate, and then sometimes billing the
-   providers rate, and just pick the smallest"): the time value (`host.gpu_time_value_dph`, dollars an hour of waiting,
+   providers rate, and just pick the smallest"): the time value (`router.gpu_time_value_dph`, dollars an hour of waiting,
    a placeholder the developer sets; one command's by `--gpu_urgency`, `TIME_VALUE_HEADER`) times the expected time to
    the result -- the queue's wait (until the slots the step asks free on that executor, and on a desk worker its memory
    too -- counted like slots, in `MEMORY_UNIT_MB` units of the worker's part -- by the expected ends of the
@@ -326,7 +326,7 @@ def time_value(request: dict) -> float:
     with contextlib.suppress(TypeError, ValueError):
         if given is not None and float(given) >= 0:
             return float(given)
-    return float(config.machine("host.gpu_time_value_dph"))
+    return float(config.machine("router.gpu_time_value_dph"))
 
 
 def urgency_flags(rest: list[str]) -> tuple[list[str], list[str]]:
@@ -811,7 +811,7 @@ class Placer:
         self.routing = routing
         self.entries = self._entries(routing)
         #: THE SETTINGS FOLLOW THE MACHINE CONFIG (T118's finding: they reached the placer only on a router restart): the
-        #: file `watch` (the served placer's `host.json`) looked at at most every `_Cached.LOOK_SECS` and, changed, read
+        #: file `watch` (the served placer's router file) looked at at most every `_Cached.LOOK_SECS` and, changed, read
         #: again (`reload`)
         self.watch = watch
         self.watched = (time.monotonic(), self._stamp())
@@ -864,7 +864,7 @@ class Placer:
                                                "inflight": capacity["cpu"] + sum(int(c["slots"]) for c in cards)}
                 continue
             if kind == BUILDBUDDY:
-                capacity = {"gpu": 0, "cpu": int(config.machine("host.remote_jobs") or 80)}
+                capacity = {"gpu": 0, "cpu": int(config.machine("router.remote_jobs") or 80)}
                 entries[entry["scheduler"]] = {**entry, "capacity": capacity}
                 continue
             settings = boxes.filled(boxes.schemas()[kind], entry["settings"])
@@ -911,8 +911,8 @@ class Placer:
         if stamp == held[1]:
             return False
         try:
-            #: read whole first, so a config refused leaves the one in use
-            config.read(config.MACHINE, owns_directory=False)
+            #: read whole first, so a config refused leaves the one in use: the files the router reads, and no other
+            config.read({name: config.MACHINE[name] for name in config.ROUTER_FILES}, owns_directory=False)
             config.reload()
             routing = router.settings()
             entries = self._entries(routing) if routing else None
@@ -1820,7 +1820,7 @@ def socket_path(folder: Path) -> Path:
     path = folder / SOCKET
     if len(str(path)) > SOCKET_MAX:
         raise SystemExit(f"the placer's socket {path} is longer than a Unix socket's {SOCKET_MAX} bytes: a shorter "
-                         "host.build_cache")
+                         "machine.build_cache")
     return path
 
 
@@ -1872,7 +1872,7 @@ def main(argv: list[str]) -> int:
 def serve(routing: dict, folder: Path, refresh_secs: float = 3600.0) -> _Server:
     """The placer on its socket in `folder`, served by threads of this process (the router's supervisor), and its
     providers' prices and books refreshed off the dispatch path (`Placer.refresh`, its first at once)."""
-    placer = Placer(routing, folder, watch=config.directory() / "host.json")
+    placer = Placer(routing, folder, watch=config.file("router"))
     path = socket_path(folder)
     path.unlink(missing_ok=True)
     server = _Server(str(path), _Handler)

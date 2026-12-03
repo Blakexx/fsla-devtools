@@ -33,21 +33,21 @@ executor (the hermetic check's `opt_outs` names none: [the hermetic check](../gr
 tier, which sees no device. Every device test takes `resources:gpu:1`, which only this machine's scheduling reads; a
 box's share of its GPU is its platform's exec property `gpu_slots=N`, never under Bazel's reserved `resources:` prefix:
 Bazel reads a `resources:<name>` exec property as its own resource manager's request, also for a remote action, and
-refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix in `host.gpu_platforms`.
+refuses one it tracks no resource for, so `platforms.invalid` refuses the prefix in `router.gpu_platforms`.
 
 <a id="the-local-sandbox"></a>**This machine's own platform's actions run in Bazel's linux-sandbox here, which mounts
 the host agent's directory and, for a device test, the device and nothing else of the host** -- under the router's
 desk's worker (the default) the one such action is the results store's step, which writes this machine's store; a
 device test there only where the desk runs no step (`fsla_devtools.graph.platforms.sandbox_lines`,
-written into the workspace rc; the driver where `host.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
-front door refuses one no entry names): the host agent's directory (`host.agent_dir`, `/var/tmp/fsla-agent`) at itself
+written into the workspace rc; the driver where `machine.devices` names a device). The mounts, each a `host:` entry of `bazel/hermetic.json`'s `mounts` with why (the
+front door refuses one no entry names): the host agent's directory (`agent.agent_dir`, `/var/tmp/fsla-agent`) at itself
 on every machine, whose socket is the sandbox's one lock input -- the one way a CPU tier's shard takes the quiet lock and
 a device test the GPU lock and the clock lock, beside every other holder (a measurement holding one exclusively keeps it
 waiting; no writable path is added for it: the agent's directory, root's under the sudoers rule, is not a test's to
-write); under WSL (`host.wsl_lib`) the driver's libraries `/usr/lib/wsl/lib`, the
+write); under WSL (`front_door.wsl_lib`) the driver's libraries `/usr/lib/wsl/lib`, the
 driver store beside them `/usr/lib/wsl/drivers` (WSL's libcuda opens the store's own: without it CUDA finds no driver)
 and `/dev/dxg`; on Linux every `/dev/nvidia*` and the driver's user-space libraries -- the files of
-`/usr/lib/x86_64-linux-gnu` named for the version `host.devices` gives (`libcuda.so.<driver>`,
+`/usr/lib/x86_64-linux-gnu` named for the version `machine.devices` gives (`libcuda.so.<driver>`,
 `libnvidia-<part>.so.<driver>`) and the links naming them -- each onto an empty placeholder of the same name the front
 door makes in `/var/tmp/fsla-driver` (Bazel 9.3.1 mounts only onto a path the machine has, and a file mounted at its own
 path in the loader's directory fails, "Invalid cross-device link"); and, where the dev config
@@ -81,7 +81,7 @@ No compiler, header or library of the machine is read, and a changed toolchain o
 action's digest (and this machine's action cache) holds them, so a pass is the platform's and never replayed for
 another: every GPU platform carries its architecture and grants (the routing properties, `gpu_arch` and each grant
 `= granted`) beside its own (a pool's `Pool`, its image, its resources), and `local` also this machine's devices
-(`gpu_devices`: `host.devices` as the config names them, each card's name, UUID, driver, compute capability and
+(`gpu_devices`: `machine.devices` as the config names them, each card's name, UUID, driver, compute capability and
 memory), so a pass on the desk's card is keyed on that card and driver, and one on a pool on that pool. No device test
 reads `@host_gpu`'s identity file. Bazel's host platform carries none of them, so no action without a GPU moves.
 
@@ -91,22 +91,22 @@ its needs in `NEEDS`' order joined by `+`: `sm_86+gpu_exclusive`), and every dev
 its own: a suite (`//:lane`) or a pattern skips a test none serves (`SKIPPED`), and a run that names it is refused by
 Bazel: `Target //tests:unit_cuda is incompatible ... didn't satisfy constraint @@fsla_devtools+//platforms:no_platform_serves_sm_90a`.
 The front door adds to that refusal (it reads the build's stderr, passing it through) what to do: this machine's platforms, the
-`host.gpu_platforms` and router executors keys that add one (`fsla_devtools.graph.platforms.unserved_hint`).
+`router.gpu_platforms` and router executors keys that add one (`fsla_devtools.graph.platforms.unserved_hint`).
 The table below says which key adds a platform; a provider's is registered whatever box is up, since the router places
 each step and starts a box on demand ([placement](placement.md#placement)). Unset -- no front door, or a build by its own pins --
 the machine serves none.
 
 The machine declares its platforms, written by the front door from the dev config (`fsla_devtools.graph.platforms`):
-the repository `@host_platforms` (`--inject_repository`, a directory under `host.build_cache` named by its content)
+the repository `@host_platforms` (`--inject_repository`, a directory under `machine.build_cache` named by its content)
 and their order (`--extra_execution_platforms`), Bazel taking the first a test's needs allow (the hermetic check alone
 appends the analysis-only `//platforms:analysis_<arch>` after them, for its reading: [the hermetic
 check](../graph/build-graph.md#the-hermetic-check)):
 
 | platform | from | what it is |
 |---|---|---|
-| Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`host.remote_exec_properties`) do not move |
-| `local` | `host.devices`, `host.device_grants` | under a router whose desk runs steps, no device (each card is the router's: [the desk's cards](router.md#the-desk-s-cards)), so its cards may be of several architectures; else this machine's device: the architecture of its compute capability, the grants `host.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; its exec properties its architecture, grants and devices (`gpu_devices`), which key only the device tests that run on it |
-| the need sets of the desk's cards no entry declares, then each entry of `host.gpu_platforms` | the dev config, registered while the router serves an executor (with none, Bazel would run the test on this machine's device): the cards' need sets first (`router.desk_platforms`), so a test whose needs a desk card serves (`gpu_device`) resolves onto the card at 0 and never onto a box Bazel would ask to be started, then the entries in the config's order | ONE PLATFORM PER NEED SET, never a provider's: `{"name", "arch", "backend": "executor", "grants", "exec_properties", "card"?}` -- its architecture, its result-changing grants, a card model where a measurement names one -- e.g. `{"gpu_slots": "1"}` for a providers' platform or `{"Pool": "h100", "use-self-hosted-executors": "true"}` for a BuildBuddy pool's, and the routing properties (`gpu_arch`, each grant, a providers' `gpu_image`, `gpu_card`: [the router](router.md#the-router)), which no entry names itself, nor `gpu_devices` |
+| Bazel's host platform | always first | every action that needs no GPU, as before: its execution configuration, its cache keys and the executor's default properties (`router.remote_exec_properties`) do not move |
+| `local` | `machine.devices`, `machine.device_grants` | under a router whose desk runs steps, no device (each card is the router's: [the desk's cards](router.md#the-desk-s-cards)), so its cards may be of several architectures; else this machine's device: the architecture of its compute capability, the grants `machine.device_grants` declares (a list of the vocabulary above, trusted and never probed, as any provider's are: a wrong one fails where a test uses it; default `gpu_exclusive`, the GPU lock, with a device and none without; a list with no device is refused), backend `local`; its exec properties its architecture, grants and devices (`gpu_devices`), which key only the device tests that run on it |
+| the need sets of the desk's cards no entry declares, then each entry of `router.gpu_platforms` | the dev config, registered while the router serves an executor (with none, Bazel would run the test on this machine's device): the cards' need sets first (`router.desk_platforms`), so a test whose needs a desk card serves (`gpu_device`) resolves onto the card at 0 and never onto a box Bazel would ask to be started, then the entries in the config's order | ONE PLATFORM PER NEED SET, never a provider's: `{"name", "arch", "backend": "executor", "grants", "exec_properties", "card"?}` -- its architecture, its result-changing grants, a card model where a measurement names one -- e.g. `{"gpu_slots": "1"}` for a providers' platform or `{"Pool": "h100", "use-self-hosted-executors": "true"}` for a BuildBuddy pool's, and the routing properties (`gpu_arch`, each grant, a providers' `gpu_image`, `gpu_card`: [the router](router.md#the-router)), which no entry names itself, nor `gpu_devices` |
 
 No repository names a GPU provider; switching one is a dev config change. A build by a commit's own pins (`OWN_PINS`)
 registers none: an older pin has no `//platforms`.
