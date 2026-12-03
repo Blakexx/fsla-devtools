@@ -32,6 +32,21 @@ client: `Volume.listdir`) name the archives it holds whole, so a start whose arc
 the session's end drops the marker of an archive the sweep evicted a blob of. The warm-up's sandbox is booked as its
 own session (its cores and memory at `cpu_dph` and `mem_dph`), refused like a start past the book's ceiling or caps.
 
+THE BAKED IMAGE (T430, Blake 2026-12-03): a cold sandbox's first action staged the environment's inputs from the Volume
+onto its empty disk, each executable input written again as NativeLink's executable variant (T416: 60 s of a 94 s cold
+session). The warm-up's sandbox therefore also copies every blob of the archives it warms from the Volume onto its own
+disk at the worker's store (`BAKE_ROOT`/cas) with its variant beside it (`BAKE_ROOT`/cas.exec/d2/<sha256>-<size>, mode
+0o555: `fsla_devtools.graph.bake_store`), and Modal's filesystem snapshot of that sandbox is the image the GPU sandbox
+starts from: the thin image plus the store, so the worker finds its blobs indexed and its variants kept (the pinned
+NativeLink keeps a variant whose name is a digest, whose length and mode are right and whose blob it indexed, and drops
+any other) and an executable input is a hardlink of a variant, not a copy. THE KEY (`warmup.bake_key`): the digests of
+the archives, the thin image's spec and the bake's form; an image is kept for its key in `modal-baked.json` beside the
+log, used only for the current key, and not past `BAKED_TTL_DAYS` (Modal drops a snapshot at 30 days; a dropped or
+unreadable image starts the sandbox from the thin one). A stale variant therefore cannot serve: another archive set or
+pin is another key and another image, and within an image the worker's own startup check drops a variant that is not
+its blob's whole bytes. Costs: the image holds the blobs and their variants (twice the archives' bytes on its layer),
+the Volume nothing more, the warm-up's sandbox the bake and the snapshot (once for a key, billed as the warm-up).
+
 THE IDLE END: with no action in flight and none started for the idle hold it is given at start
 (fsla_devtools.graph.gpu.start: the median of the provider's last cold starts of a sandbox on the warm Volume,
 `COLD_START_SECS` until three exist, clamped and bounded), the sandbox ends its session itself and stops; its tunnel
@@ -52,6 +67,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -131,6 +147,11 @@ WARM_MEMORY_GIB = 8
 WARM_MINUTES = 20
 WARM_MARKS = "/warm"
 WARM_AT = "/tmp/fsla-warm"
+#: THE BAKED IMAGE (`Modal.warm`): the warm-up sandbox's own store at `BAKE_ROOT` (the GPU sandbox's `gpu.BOX_ROOT`), its
+#: filesystem snapshot kept five days short of its retention (a snapshot's ttl is 30 days), the snapshot's own cap
+BAKE_ROOT = "/var/lib/fsla-box"
+BAKED_TTL_DAYS = 25
+SNAPSHOT_SECS = 1200
 
 #: THE WORKER'S COMMANDS (fsla_devtools.graph.gpu's): no systemd in a sandbox
 WORKER = {
@@ -379,6 +400,8 @@ class Modal:
         self.rate: float | None = None
         #: the real price `price` last read (None until it reads one, and where it only estimates)
         self.price_read: Price | None = None
+        #: the image the GPU sandbox starts from: the warm-up's baked one (`warm`), None for the thin image
+        self.image_id: str | None = None
 
     # -- the calls -------------------------------------------------------------------------------------------------
 
@@ -476,26 +499,67 @@ class Modal:
         return Billed(round(sum(i["dollars"] for i in items), 4), end,
                       f"Modal's hourly billing report of app {self.s['app']} from {start}", items=items)
 
+    # -- the baked image ---------------------------------------------------------------------------------------------
+
+    def baked_file(self) -> Path:
+        """This machine's record of the images a warm-up baked (`warmup.bake_key` -> {image, at})."""
+        return Path(self.s["log"]).with_name("modal-baked.json")
+
+    def baked_image(self, key: str, now: float | None = None) -> str | None:
+        """The image baked for `key` that Modal still holds (younger than `BAKED_TTL_DAYS`), else None."""
+        try:
+            found = json.loads(self.baked_file().read_text()).get(key)
+        except (OSError, ValueError):
+            return None
+        if isinstance(found, dict) and (now or time.time()) - found.get("at", 0) < BAKED_TTL_DAYS * 86400:
+            return found.get("image")
+        return None
+
+    def record_baked(self, key: str, image: str) -> None:
+        """`image` recorded as baked for `key`, each record older than its ttl dropped."""
+        path = self.baked_file()
+        try:
+            held = json.loads(path.read_text())
+        except (OSError, ValueError):
+            held = {}
+        now = time.time()
+        held = {k: v for k, v in held.items() if isinstance(v, dict) and now - v.get("at", 0) < BAKED_TTL_DAYS * 86400}
+        held[key] = {"image": image, "at": round(now, 1)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(held, indent=1) + "\n")
+        tmp.replace(path)
+
     def warm(self, held: dict, book, command: str | None = None) -> dict:
-        """THE WARM-UP of the Volume (the module docstring): the archives its markers do not name stored by a sandbox
-        of cores alone, booked as its own session; the warm-up's report (`warm_store`), or `{"error"}`."""
+        """THE WARM-UP of the Volume and the BAKED IMAGE (the module docstring): the archives its markers do not name
+        stored by a sandbox of cores alone, booked as its own session, and -- where no image is baked for these
+        archives (`warmup.bake_key`) -- their blobs and executable variants copied onto that sandbox's disk and its
+        filesystem snapshot kept as the image the GPU sandbox starts from; the warm-up's report (`warm_store`), or
+        `{"error"}`."""
         from fsla_devtools.graph import warmup
 
+        self.image_id = None
+        key = warmup.bake_key(held, image_spec())
+        have = self.baked_image(key)
         code, reply, err = self.call("warmed", {"volume": self.s["volume"], "path": WARM_MARKS}, timeout=120)
         if code != 0:
             return {"error": f"the Volume's markers were not read (exit {code}): {err.strip()[-200:]}"}
         marked = set(reply.get("marks", []))
         todo = [a for a in held["archives"] if a["sha256"] not in marked]
-        if not todo:
+        if not todo and have:
+            self.image_id = have
             return {"archives": len(held["archives"]), "skipped": len(held["archives"]), "fetched": 0, "failed": 0,
-                    "by": "the Volume's markers"}
+                    "by": "the Volume's markers", "baked": "the image of an earlier warm-up"}
         rate = WARM_CPU * self.s["cpu_dph"] + WARM_MEMORY_GIB * self.s["mem_dph"]
         try:
             book.refuse(round(rate * WARM_MINUTES / 60.0, 4), **self.limits())
         except SystemExit as refused:
             return {"error": f"the warm-up's sandbox is refused: {refused}"}
         program = (warmup.program({"archives": todo}, f"{MOUNT}/cas", self.s["cache_max_gb"] * 1024**3, WARM_AT)
-                   + f"sync {MOUNT}\n")
+                   if todo else "")
+        #: the bake follows the Volume's warm-up in the one sandbox; its files (the program's) are removed after it, and
+        #: the Volume's `sync` comes before the bake's
+        program += f"sync {MOUNT}\n" + warmup.bake_program(held, f"{MOUNT}/cas", f"{BAKE_ROOT}/cas", WARM_AT)
         #: named as a box is (`boxes.box_name`), for its start's command
         name = box_name(self.kind, "warm-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S"), command)
         #: the program in a file the client reads (its text is longer than an argument may be)
@@ -505,16 +569,26 @@ class Modal:
             code, reply, err = self.call("warm", {
                 "app": self.s["app"], "name": name, "image": image_spec(), "cpu": WARM_CPU,
                 "memory_mib": WARM_MEMORY_GIB * 1024, "timeout_s": WARM_MINUTES * 60, "volume": self.s["volume"],
-                "mount": MOUNT, "program_file": text.name}, timeout=WARM_MINUTES * 60 + 120)
-        minutes = min(float(reply.get("secs", WARM_MINUTES * 60)) / 60.0, WARM_MINUTES + 1)
+                "mount": MOUNT, "program_file": text.name, "snapshot": True},
+                timeout=WARM_MINUTES * 60 + SNAPSHOT_SECS + 120)
+        minutes = min(float(reply.get("secs", WARM_MINUTES * 60)) / 60.0, WARM_MINUTES + SNAPSHOT_SECS / 60 + 1)
         book.record({"vm": reply.get("id", "?"), "name": name, "purpose": "warm-up", "minutes": round(minutes, 1),
                      "running_minutes": round(minutes, 1), "dollars": round(rate * minutes / 60.0, 4)})
         found = warmup.report(reply.get("out", "")) if code == 0 else None
         if not found:
+            #: the Volume's warm-up reports nothing where every archive was marked: the bake's line stands
+            found = {"archives": len(held["archives"]), "skipped": 0,
+                     "fetched": 0, "failed": 0} if code == 0 and not todo and reply.get("returncode") == 0 else None
+        if not found:
             return {"error": f"the warm-up's sandbox gave no report (exit {code}, its exit {reply.get('returncode')}): "
                              f"{(reply.get('err') or err).strip()[-300:]}"}
+        bake = warmup.baked(reply.get("out", ""))
+        if reply.get("image_id") and bake is not None:
+            self.record_baked(key, reply["image_id"])
+            self.image_id = reply["image_id"]
         return {**found, "archives": len(held["archives"]), "skipped": found.get("skipped", 0) + len(marked & {
-            a["sha256"] for a in held["archives"]})}
+            a["sha256"] for a in held["archives"]}), "baked": bake, "snapshot_secs": reply.get("snapshot_secs"),
+            "image": self.image_id}
 
     def limits(self) -> dict:
         """The start's own cap and the calendar month's (fsla_devtools.graph.boxes.Book.refuse)."""
@@ -538,7 +612,7 @@ class Modal:
             "app": self.s["app"], "name": name, "image": image_spec(),
             "gpu": None if self.s["gpu"] == "none" else self.s["gpu"], "cpu": self.s["cpu"],
             "memory_mib": self.s["memory_gib"] * 1024, "timeout_s": minutes * 60, "volume": self.s["volume"],
-            "mount": MOUNT, "pubkey": pub,
+            "mount": MOUNT, "pubkey": pub, **({"baked_image": self.image_id} if self.image_id else {}),
             **({"buildbuddy": {"endpoint": self.direct["endpoint"], "key_file": self.direct["key_file"],
                                "env": KEY_ENV}} if self.direct else {})})
         if code != 0 or not reply.get("id"):

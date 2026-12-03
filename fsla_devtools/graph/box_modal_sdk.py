@@ -2,12 +2,14 @@
 (`settings["python"]`, `python -I box_modal_sdk.py VERB JSON`): this file imports `modal`, which reads its token from
 its own config; nothing in devtools does. Each call prints one JSON object on stdout and nothing else there.
 
-- `create {app, name, image, gpu, cpu, memory_mib, timeout_s, volume, mount, pubkey[, buildbuddy]}` -> `{id, app_id,
-  host, port}`: a Sandbox of the thin image (`image`: the pinned devbox_base by its digest, openssh-server added without
-  upgrading any of its packages, the pinned NativeLink under /opt/fsla-box), the Volume (v2) at `mount`, sshd on an
-  unencrypted port taking `pubkey` for root, its outbound network cut but for its loopback, ended by Modal at
-  `timeout_s`; with `buildbuddy` (`{endpoint, key_file, env}`: the providers' read-only key, the presence rule's last
-  tier) the key file read here into Modal's secret, the sandbox's `env` variable, and the endpoint's addresses let out;
+- `create {app, name, image, gpu, cpu, memory_mib, timeout_s, volume, mount, pubkey[, buildbuddy, baked_image]}` ->
+  `{id, app_id, host, port}`: a Sandbox of the thin image (`image`: the pinned devbox_base by its digest,
+  openssh-server added without upgrading any of its packages, the pinned NativeLink under /opt/fsla-box) or, with
+  `baked_image`, the warm-up's snapshot of it holding the worker's store (`warm`; the thin image where Modal no longer
+  holds it), the Volume (v2) at `mount`, sshd on an unencrypted port taking `pubkey` for root, its outbound network cut
+  but for its loopback, ended by Modal at `timeout_s`; with `buildbuddy` (`{endpoint, key_file, env}`: the providers'
+  read-only key, the presence rule's last tier) the key file read here into Modal's secret, the sandbox's `env`
+  variable, and the endpoint's addresses let out;
 - `status {id, app}` -> `{poll, listed, host, port}`: the sandbox's exit code (null while it runs) by its id, and whether
   the app's listing of running sandboxes names it -- two independent reads;
 - `terminate {id}` -> `{terminated}`;
@@ -15,9 +17,10 @@ its own config; nothing in devtools does. Each call prints one JSON object on st
 - `stop_app {name}` -> `{stopped}`: the app by its name stopped, its sandboxes with it;
 - `warmed {volume, path}` -> `{marks}`: the warm-up's markers in the Volume's folder `path`, each an archive's sha256
   (none where the folder is not there);
-- `warm {app, name, image, cpu, memory_mib, timeout_s, volume, mount, program_file}` -> `{id, returncode, out, err,
-  secs}`: the warm-up's sandbox (fsla_devtools.graph.box_modal: cores alone, the Volume at `mount`, its network open),
-  the program in `program_file` run by bash from its stdin, waited for; its streams' tails;
+- `warm {app, name, image, cpu, memory_mib, timeout_s, volume, mount, program_file[, snapshot]}` -> `{id, returncode,
+  out, err, secs[, image_id, snapshot_secs]}`: the warm-up's sandbox (fsla_devtools.graph.box_modal: cores alone, the
+  Volume at `mount`, its network open), the program in `program_file` run in it by bash from its stdin, waited for; its
+  streams' tails; with `snapshot` and the program's success, the sandbox's filesystem snapshot as an image (its id);
 - `rates {}` -> `{rates}`: the workspace's current rates (`Workspace.billing.rates()`), each a decimal string by its
   key;
 - `billing {app, start}` -> `{app_id, end, items}`: the workspace's hourly cost report (`Workspace.billing.report`)
@@ -28,6 +31,7 @@ its own config; nothing in devtools does. Each call prints one JSON object on st
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 
@@ -63,6 +67,14 @@ def image(spec: dict):
     )
 
 
+def baked_image(a: dict):
+    """The baked image (`a["baked_image"]`, a warm-up's filesystem snapshot: the thin image with the worker's store on
+    its disk) by its id, None where the start names none."""
+    import modal
+
+    return modal.Image.from_id(a["baked_image"]) if a.get("baked_image") else None
+
+
 def addresses(endpoint: str) -> set[str]:
     """The IPv4 addresses of a grpc(s):// endpoint's host, the sandbox's only way out but its loopback."""
     import socket
@@ -94,11 +106,20 @@ def create(a: dict) -> dict:
         found = addresses(bb["endpoint"])
         allowed += sorted({f"{ip}/32" for ip in found})
         named = hosts(bb["endpoint"], found)
-    sb = modal.Sandbox.create(
-        "bash", "-c", BOOT, "boot", a["pubkey"], named, app=app, name=a["name"], image=image(a["image"]), gpu=a["gpu"] or None,
-        cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume},
-        unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=allowed, secrets=secrets)
-    del secrets
+
+    def make(picture):
+        return modal.Sandbox.create(
+            "bash", "-c", BOOT, "boot", a["pubkey"], named, app=app, name=a["name"], image=picture, gpu=a["gpu"] or None,
+            cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume},
+            unencrypted_ports=[SSH_PORT], outbound_cidr_allowlist=allowed, secrets=secrets)
+
+    try:
+        sb = make(baked_image(a) or image(a["image"]))
+    except modal.exception.Error:
+        #: an image Modal dropped (its ttl) or cannot start: the sandbox is made from the thin one
+        if not a.get("baked_image"):
+            raise
+        sb = make(image(a["image"]))
     tunnel = sb.tunnels()[SSH_PORT]
     return {"id": sb.object_id, "app_id": app.app_id, "host": tunnel.unencrypted_host, "port": tunnel.unencrypted_port}
 
@@ -168,15 +189,29 @@ def warm(a: dict) -> dict:
     began = time.time()
     app = modal.App.lookup(a["app"], create_if_missing=True)
     volume = modal.Volume.from_name(a["volume"], create_if_missing=True, version=2)
-    sb = modal.Sandbox.create("bash", "-s", app=app, name=a["name"], image=image(a["image"]), cpu=a["cpu"],
-                              memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume})
-    with open(a["program_file"], "rb") as f:
-        sb.stdin.write(f.read())
-    sb.stdin.write_eof()
-    sb.stdin.drain()
-    sb.wait(raise_on_termination=False)
-    return {"id": sb.object_id, "returncode": sb.returncode, "out": sb.stdout.read()[-4000:],
-            "err": sb.stderr.read()[-2000:], "secs": round(time.time() - began, 1)}
+    #: the sandbox idles and the program runs in it (`exec`), so the sandbox is still there to snapshot when it ends
+    sb = modal.Sandbox.create("sleep", str(a["timeout_s"]), app=app, name=a["name"], image=image(a["image"]),
+                              cpu=a["cpu"], memory=a["memory_mib"], timeout=a["timeout_s"], volumes={a["mount"]: volume})
+    out = {"id": sb.object_id}
+    try:
+        proc = sb.exec("bash", "-s")
+        with open(a["program_file"], "rb") as f:
+            proc.stdin.write(f.read())
+        proc.stdin.write_eof()
+        proc.stdin.drain()
+        proc.wait()
+        out.update(returncode=proc.returncode, out=proc.stdout.read()[-4000:], err=proc.stderr.read()[-2000:])
+        #: THE BAKED IMAGE: the sandbox's filesystem (the thin image and the store the bake wrote on its disk; the
+        #: Volume is no part of it) as an image of its own, which the GPU sandbox's start is made from
+        if a.get("snapshot") and proc.returncode == 0:
+            snapped = time.time()
+            out["image_id"] = sb.snapshot_filesystem(timeout=a.get("snapshot_timeout_s", 1200)).object_id
+            out["snapshot_secs"] = round(time.time() - snapped, 1)
+    finally:
+        with contextlib.suppress(Exception):  # the sandbox ends at its own timeout anyway
+            sb.terminate()
+    out["secs"] = round(time.time() - began, 1)
+    return out
 
 
 def rates(a: dict) -> dict:

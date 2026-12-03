@@ -888,11 +888,15 @@ def warm(kind: str, provider: object, settings: dict, book: boxes.Book, address:
     ended = time.time()
     out = {"began": round(began, 1), "ended": round(ended, 1), "secs": round(ended - began, 1),
            **{k: found[k] for k in ("archives", "skipped", "fetched", "failed", "bound", "fetched_bytes",
-                                     "blobs_written", "bytes_written", "bytes_after", "error", "by") if k in found}}
+                                     "blobs_written", "bytes_written", "bytes_after", "error", "by", "baked", "snapshot_secs",
+                                     "image") if k in found}}
     said = (f"error: {found['error']}" if "error" in found else
             f"{found.get('fetched', 0)} of {found.get('archives', 0)} archives fetched "
             f"({found.get('fetched_bytes', 0) / 1e6:.0f} MB from their origins), {found.get('skipped', 0)} held, "
-            f"{found.get('failed', 0)} failed; {found.get('bytes_written', 0) / 1e6:.0f} MB stored")
+            f"{found.get('failed', 0)} failed; {found.get('bytes_written', 0) / 1e6:.0f} MB stored"
+            + (f"; image {found['image']} holds {found['baked']['baked']} blobs baked with their executable variants "
+               f"({found['baked']['secs']} s, snapshot {found.get('snapshot_secs')} s)"
+               if isinstance(found.get("baked"), dict) and found.get("image") else ""))
     print(f"gpu: the {kind} provider's warm-up, {out['secs']:.0f} s: {said}", file=sys.stderr)
     return out
 

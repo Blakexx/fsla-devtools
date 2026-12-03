@@ -60,7 +60,9 @@ elif verb == "warmed":
     out = {"marks": state.get("marks", [])}
 elif verb == "warm":
     out = {"id": "sb-warm", "returncode": 0, "secs": 60, "err": "", "out": json.dumps({
-        "archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 7, "bytes_written": 9})}
+        "archives": 1, "skipped": 0, "fetched": 1, "failed": 0, "fetched_bytes": 7, "bytes_written": 9}) + "\n" + json.dumps({
+        "bake": {"baked": 3, "bytes": 30, "missing": 0, "unmarked": 0, "secs": 1.0}}), "image_id": "im-baked",
+        "snapshot_secs": 5.0}
 elif verb == "apps":
     out = {"apps": [{"app_id": "ap-" + n, "name": n} for n in state.get("apps", [])]}
 elif verb == "stop_app":
@@ -326,6 +328,53 @@ class FakeModule(unittest.TestCase):
         #: A0: the sandbox names BuildBuddy at its addresses itself, no resolver asked
         self.assertEqual(made["args"][-1], "192.0.2.10 bb.example\n")
 
+    def test_a_baked_image_makes_the_sandbox_and_one_modal_cannot_start_falls_back_to_the_thin_image(self):
+        made = []
+
+        class Error(Exception):
+            pass
+
+        class Image:
+            def __init__(self, what):
+                self.what = what
+
+            @staticmethod
+            def from_registry(ref):
+                return Image("thin")
+
+            @staticmethod
+            def from_id(i):
+                return Image(i)
+
+            def run_commands(self, *commands):
+                return self
+
+        class Sandbox:
+            object_id = "sb-9"
+
+            @staticmethod
+            def create(*args, **kw):
+                made.append(kw["image"].what)
+                if kw["image"].what == "im-gone":
+                    raise Error("image not found")
+                return Sandbox()
+
+            def tunnels(self, timeout=50):
+                return {22: types.SimpleNamespace(unencrypted_host="h", unencrypted_port=7)}
+
+        fake = types.SimpleNamespace(
+            App=types.SimpleNamespace(lookup=lambda name, create_if_missing: types.SimpleNamespace(app_id="ap-9")),
+            Volume=types.SimpleNamespace(from_name=lambda name, create_if_missing, version: "v"),
+            Image=Image, Sandbox=Sandbox, exception=types.SimpleNamespace(Error=Error))
+        arg = {"app": "a", "name": "n", "image": box_modal.image_spec(), "gpu": None, "cpu": 4, "memory_mib": 1024,
+               "timeout_s": 900, "volume": "v", "mount": "/vol", "pubkey": "k"}
+        with mock.patch.dict(sys.modules, {"modal": fake}):
+            box_modal_sdk.create({**arg, "baked_image": "im-ok"})
+            box_modal_sdk.create({**arg, "baked_image": "im-gone"})
+            box_modal_sdk.create(arg)
+        self.assertEqual(made, ["im-ok", "im-gone", "thin", "thin"])
+
+
 
 class SandboxAgent(unittest.TestCase):
     """Blake, 2026-11-29: one host agent serves every lock, on every machine that builds -- the sandbox too: its quiet
@@ -552,6 +601,52 @@ class Lifecycle(_Modal):
         warm = gpu.read_state("modal")["start"]["warm"]
         self.assertEqual((warm["fetched"], warm["archives"]), (1, 1))
         self.assertEqual(json.loads(self.book.read_text())["sessions"][-1]["purpose"], "warm-up")
+
+    def record(self, *shas):
+        from fsla_devtools.graph import warmup
+
+        folder = warmup.folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ws.json").write_text(json.dumps({"workspace": "/ws", "locks": "x", "archives": [
+            {"sha256": sha, "urls": ["https://x/c.whl"], "kind": "zip", "name": "c"} for sha in shas]}))
+
+    def created(self):
+        return [a for v, a in self.calls() if v == "create"]
+
+    def test_the_warm_up_s_snapshot_is_the_image_the_sandbox_is_made_from_and_a_later_start_reuses_it(self):
+        self.record("cd" * 32)
+        self.assertEqual(gpu.start(15), 0)
+        warm = [a for v, a in self.calls() if v == "warm"][0]
+        #: the sandbox is snapshotted, and its program bakes the store where the GPU sandbox keeps its own
+        self.assertTrue(warm["snapshot"])
+        self.assertEqual(self.created()[0]["baked_image"], "im-baked")
+        self.assertEqual(gpu.read_state("modal")["start"]["warm"]["baked"]["baked"], 3)
+        with mock.patch.object(gpu, "close_tunnel"):
+            gpu.destroy()
+        #: the Volume's markers name the archive and the image is recorded: no warm-up sandbox, the same image
+        (self.sdk / "state.json").write_text(json.dumps({"marks": ["cd" * 32]}))
+        self.assertEqual(gpu.start(15), 0)
+        self.assertEqual([v for v, _ in self.calls() if v == "warm"], ["warm"])
+        self.assertEqual(self.created()[1]["baked_image"], "im-baked")
+
+    def test_other_archives_are_another_key_and_a_dropped_image_is_baked_again(self):
+        self.record("cd" * 32)
+        self.assertEqual(gpu.start(15), 0)
+        with mock.patch.object(gpu, "close_tunnel"):
+            gpu.destroy()
+        self.record("cd" * 32, "ef" * 32)
+        (self.sdk / "state.json").write_text(json.dumps({"marks": ["cd" * 32, "ef" * 32]}))
+        self.assertEqual(gpu.start(15), 0)
+        #: every archive marked, but none baked for this set: the warm-up's sandbox runs, to bake
+        self.assertEqual([v for v, _ in self.calls() if v == "warm"], ["warm", "warm"])
+        #: an image past its ttl is not used
+        p = self.provider()
+        key = next(iter(json.loads(p.baked_file().read_text())))
+        self.assertEqual(p.baked_image(key), "im-baked")
+        self.assertIsNone(p.baked_image(key, now=time.time() + 26 * 86400))
+
+    def test_the_bake_s_store_is_where_the_worker_keeps_its_own(self):
+        self.assertEqual(box_modal.BAKE_ROOT, gpu.BOX_ROOT)
 
     def test_a_sandbox_s_worst_case_is_its_cap_and_a_minute_and_it_is_booked_no_longer(self):
         p = self.provider()
