@@ -19,8 +19,9 @@ a record read whole and folded. A line is a JSON object with `t` (epoch seconds)
   to date), and `end` (its session booked: `minutes`, `running_minutes`, `dollars`, `gone` once the provider's two
   reads agree it is; `by` `poll` where the router's poll (`fsla_devtools.graph.boxpoll`) found the provider no longer
   listing a box the log had up, and `estimated` where its dollars are the provider's rate over its minutes, not a
-  billed figure). A `start` the poll writes for a box the provider lists and the log never knew carries `found`: the
-  box was not started by the router's commands, and `bazel --gpu boxes` flags it.
+  billed figure), or `by` `stopped_expiry` (with `reason`) where the router destroyed a stopped box that was extra or the
+  provider's last past its `stopped_keep_secs` (T415). A `start` the poll writes for a box the provider lists and the log never
+  knew carries `found`: the box was not started by the router's commands, and `bazel --gpu boxes` flags it.
 
 `current(records, now)` folds the box events to the boxes not ended, with their state and idle time;
 `bazel --gpu boxes` prints them, and the machine's box watch reads that.
@@ -180,6 +181,7 @@ def current(records: list[dict], now: float | None = None) -> list[dict]:
                 b["state"], b["idle_since"] = "busy", None
             elif what == "stop":
                 b["state"], b["idle_since"], b["dollars"] = "stopped", None, r.get("dollars")
+                b["stopped_at"] = r["t"]
             elif what == "end" and r.get("gone", True):
                 del boxes[key]
     out = []
@@ -203,6 +205,8 @@ def report(as_json: bool = False, now: float | None = None) -> int:
         idle = f", idle {b['idle_secs']:.0f} s of its hold {b['hold']} s" + (" -- PAST ITS HOLD" if b["past_hold"] else "") \
             if "idle_secs" in b else ""
         print(f"gpu: {b['provider']} box {b['box']} ({b['name']}): {b['state']}{idle}"
+              + (f"; stopped {(time.time() - b['stopped_at']) / 3600:.1f} h ago" if b["state"] == "stopped"
+                 and b.get("stopped_at") else "")
               + ("; FOUND BY THE POLL, started by no command of the router's" if b.get("found") else "") + "; started "
               f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime(b['started']))} by command {b.get('command')} (pid "
               f"{b.get('pid')})" + (f"; ${b['dollars']:.2f} so far" if b.get("dollars") is not None else ""))

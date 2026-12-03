@@ -83,6 +83,36 @@ def reconcile(records: list[dict], listed: dict[str, list[dict] | None], now: fl
     return out
 
 
+def expired(records: list[dict], listed: dict[str, list[dict] | None], now: float, *,
+            holder: Callable[[str, str], str | None], extra: Callable[[str, str], bool],
+            keep: Callable[[str], float | None], seen: dict[tuple[str, str], float]) -> list[tuple[str, str, str]]:
+    """THE SCALER'S DOWN (T415, Blake 2026-12-03): the stopped boxes to destroy, each `(kind, box, name)`: listed STOPPED by
+    its provider, named by this machine's state (`holder(kind, box)`: its name; a box that is no state's is never touched)
+    and either EXTRA (`extra(kind, name)`: the provider has another box before it, `gpu.is_extra`: destroyed at once, as
+    the minder destroys an extra box whose idle hold ended) or the provider's last, stopped longer than `keep(kind)`
+    seconds (`stopped_keep_secs`; None: never). A box is stopped since its `stop` event in the log; one the log does not
+    know stopped (its idle guard powered it off, an image saved from it) since the poll first saw it so (`seen`, kept
+    between calls, dropped when the box is no longer listed stopped). A running box is never in it."""
+    stopped_at = {(b["provider"], b["box"]): b["stopped_at"] for b in boxlog.current(records, now)
+                  if b["state"] == "stopped" and b.get("stopped_at")}
+    out = []
+    for kind, found in listed.items():
+        if found is None:
+            continue
+        here = {i["id"] for i in found if i.get("state") == "STOPPED"}
+        for gone in [k for k in seen if k[0] == kind and k[1] not in here]:
+            del seen[gone]
+        for box in sorted(here):
+            since = stopped_at.get((kind, box), seen.setdefault((kind, box), now))
+            name = holder(kind, box)
+            if not name:
+                continue
+            limit = keep(kind)
+            if extra(kind, name) or (limit is not None and now - since > limit):
+                out.append((kind, box, name))
+    return out
+
+
 class BoxPoll:
     """The poll of the router's providers (`once`), each kind served by the router, and its thread (`start`)."""
 
@@ -90,6 +120,10 @@ class BoxPoll:
         self.kinds = kinds
         self.strikes: dict[tuple[str, str], int] = {}
         self.cache: dict[str, tuple[dict, object]] = {}
+        #: the destroy of a box stopped past its limit (`gpu.destroy`); a seam for tests
+        self.destroyer: Callable[..., int] | None = None
+        #: the boxes first seen listed STOPPED, by the poll's clock (`expired`)
+        self.stopped_seen: dict[tuple[str, str], float] = {}
 
     def provider(self, kind: str):
         from fsla_devtools.graph import boxes, gpu
@@ -169,7 +203,30 @@ class BoxPoll:
             boxlog.event(what, kind, box, name, **e)
             print(f"router: the poll recorded the {'FOUND start' if e.get('found') else what} of {kind} box {box} "
                   f"({name})", flush=True)
+        self.destroy_expired(listed, now, holder)
         return events
+
+    def destroy_expired(self, listed: dict[str, list[dict] | None], now: float,
+                        holder: Callable[[str, str], str | None]) -> list[str]:
+        """The stopped extra boxes, and the provider's last past its keep, destroyed (`expired`): each by `gpu.destroy`,
+        which books it, writes its `end` (`by` `stopped_expiry`) and leaves the box's image alone.
+        A failing destroy is
+        tried again at the next poll. Returns the names destroyed."""
+        from fsla_devtools.graph import gpu
+
+        done = []
+        for kind, box, name in expired(boxlog.read(), listed, now, holder=holder, extra=lambda k, n: gpu.is_extra(n),
+                                       keep=lambda k: self.provider(k)[0].get("stopped_keep_secs"),
+                                       seen=self.stopped_seen):
+            print(f"router: the {kind} box {box} ({name}) is stopped and extra, or past its keep: destroying it",
+                  flush=True)
+            try:
+                if (self.destroyer or gpu.destroy)(name, expired="stopped: extra, or past its keep") == 0:
+                    done.append(name)
+                    self.stopped_seen.pop((kind, box), None)
+            except (SystemExit, Exception) as error:  # noqa: BLE001 -- never fails the poll; tried again at the next
+                print(f"router: the destroy of the {kind} box {box} failed: {error}", file=sys.stderr, flush=True)
+        return done
 
     def run(self, stop: threading.Event) -> None:
         while not stop.wait(POLL_SECS):
@@ -184,4 +241,4 @@ class BoxPoll:
         return stop
 
 
-__all__ = ["BoxPoll", "POLL_SECS", "UNKNOWN_POLLS", "reconcile"]
+__all__ = ["BoxPoll", "POLL_SECS", "UNKNOWN_POLLS", "expired", "reconcile"]
