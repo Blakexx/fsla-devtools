@@ -87,9 +87,11 @@ def modal_phases(cold: dict) -> list[tuple[str, float]]:
     Volume's warm-up of `warm_secs` inside it), billing to the worker registered, the registered worker to the first
     step begun (its input staging from the Volume into the sandbox's disk, the action's queue)."""
     return [
-        ("modal: ask -> sandbox billing (create + warm-up sandbox if archives missing)", cold["billing_begins"] - cold["asked"]),
+        ("modal: ask -> sandbox billing (create; warm-up sandbox if archives missing)",
+         cold["billing_begins"] - cold["asked"]),
         ("  of which the Volume warm-up (markers read, or the warm-up sandbox)", cold.get("warm_secs", 0.0)),
-        ("modal: billing -> worker registered (boot, sshd, setup script, tunnel)", cold["worker_ready"] - cold["billing_begins"]),
+        ("modal: billing -> worker registered (boot, sshd, setup script, tunnel)",
+         cold["worker_ready"] - cold["billing_begins"]),
         ("modal: worker registered -> first step begun", cold["first_step"] - cold["worker_ready"]),
     ]
 
