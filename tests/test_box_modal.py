@@ -375,7 +375,6 @@ class FakeModule(unittest.TestCase):
         self.assertEqual(made, ["im-ok", "im-gone", "thin", "thin"])
 
 
-
 class SandboxAgent(unittest.TestCase):
     """Blake, 2026-11-29: one host agent serves every lock, on every machine that builds -- the sandbox too: its quiet
     lock held by every action, exclusive for a quiet host's step, so a quiet host is the sandbox's guarantee."""
