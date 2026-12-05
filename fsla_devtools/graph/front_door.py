@@ -413,6 +413,28 @@ def _run(argv: list[str], err=None, command: str | None = None) -> tuple[int, st
     return code, keep.decode(errors="replace")
 
 
+#: THE STORE STEP'S LINE for a sample it stored now (fsla_devtools.results.store_step), its label the first word after it
+STORED = re.compile(r"^stored: (@\S+) sample ", re.M)
+
+
+def stored_labels(text: str) -> list[str]:
+    """The labels a build's output says the store step stored now, each once, in order."""
+    return list(dict.fromkeys(STORED.findall(text)))
+
+
+def after_store(labels: list[str]) -> None:
+    """A STORE LANDS WHAT IT STORES (Blake, 2026-12-05): after a build that stored samples, the machine's landing
+    (`front_door.after_store`, handed the labels) runs; with none configured, or nothing stored, nothing runs. Its failure
+    is reported, never the build's: the samples stay in the store's checkout for the next landing."""
+    command = config.machine("front_door.after_store") if labels else None
+    if not command:
+        return
+    sys.stderr.write(f"front door: landing {len(labels)} stored sample(s): {' '.join(command)}\n")
+    code = subprocess.run([*command, *labels], check=False).returncode
+    if code:
+        sys.stderr.write(f"front door: the landing exited {code}: the samples stay in the store's checkout\n")
+
+
 def building(head: list[str], command: str, rest: list[str], announce: str | None = None,
              restart: Callable[[list[str]], list[str]] | None = None) -> int:
     """A build or test command, to its end (`_run`: a device test no platform serves is refused with the hint, and a
@@ -425,6 +447,7 @@ def building(head: list[str], command: str, rest: list[str], announce: str | Non
     the lost box's rounds -- at most `epochs.RESTARTS` times (`fsla_devtools.graph.epochs`)."""
     for attempt in range(epochs.RESTARTS + 1):
         code, text = _run([*head, command, *rest], command=announce)
+        after_store(stored_labels(text))
         keys = epochs.stale_keys(text) if code and restart else []
         if not keys or attempt == epochs.RESTARTS:
             return code

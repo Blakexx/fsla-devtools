@@ -206,6 +206,11 @@ _HOST: dict[str, Key] = {
                               "placement weighs against a provider's price (a placeholder: set it to what your "
                               "time is worth); one command's by the front door's `--gpu_urgency=batch` (0: the "
                               "cheapest money alone) or `--gpu_urgency=<dollars an hour>`"),
+    #: A STORE LANDS WHAT IT STORES (Blake, 2026-12-05): the machine's own landing of a stored sample, which the front door
+    #: runs after a build that stored one -- devtools names no repository and no process of its own
+    "after_store": Key("argv?", None, "the command the front door runs after a build or test that stored a sample, "
+                       "handed the labels it stored (the machine's landing: commit, push, the data pins moved); null: "
+                       "nothing runs, the samples stay in the store's checkout"),
     #: THE BUNDLE CACHE IS BOUNDED like the disk cache (fsla_devtools.graph.bundle): it sits outside Bazel
     "bundles_max_gb": Key("int", 30, "the bound of the bundle cache (`build_cache`'s `bundles/`, the commits' "
                           "checkouts aside) in GiB: each bundle build sweeps the least recently built or reused first"),
@@ -257,7 +262,7 @@ OWNERS: dict[str, tuple[str, ...]] = {
                    "server_heap_max_free_percent", "server_heap_min_free_percent", "repo_contents_cache_gc_max_age",
                    "repo_contents_max_gb", "bundles_max_gb", "bazel", "repositories", "worktree_cap",
                    "bazel_output_roots", "free_floor_gb", "downloads_max_age_days", "watched_filesystems",
-                   "windows_system32", "wsl_lib"),
+                   "windows_system32", "wsl_lib", "after_store"),
     "router": ("remote", "router", "container_runtime", "remote_jobs", "remote_upload", "remote_exec_properties",
                "gpu_platforms", "gpu_time_value_dph"),
 }
