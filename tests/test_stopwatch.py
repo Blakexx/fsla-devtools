@@ -1,18 +1,22 @@
-"""THE STOPWATCHES (`fsla_devtools.timing.stopwatch`, docs/specs/measurement/timing.md#stopwatches): the direct form times the
-call between two events each time; the replay form warms the call on a side stream, captures it once and times each replay;
-a call the capture refuses is refused by name. `torch` is a stand-in that logs what is done, so no test needs a GPU."""
+"""THE STOPWATCH (`fsla_devtools.timing.stopwatch`, docs/specs/measurement/timing.md#the-stopwatch): each timed call runs under
+activity tracing between two events and gives its host time (the events) and its GPU time (the union of its kernels' device
+spans); a call that launches no kernel is refused by name. `torch` is a stand-in that logs what is done, so no test needs a
+GPU."""
+import os
 import sys
 import types
 import unittest
 from contextlib import contextmanager
+from unittest import mock
 
 
-def fake_torch(log, capture_fails=False):
-    cuda = types.SimpleNamespace()
+def fake_torch(log, spans):
+    """A torch whose profiler's events are CUDA kernels over `spans` (microseconds) and one host event."""
+    cuda = types.SimpleNamespace(synchronize=lambda: None)
 
     class Event:
         def __init__(self, enable_timing):
-            self.t = None
+            pass
 
         def record(self):
             log.append("record")
@@ -20,90 +24,88 @@ def fake_torch(log, capture_fails=False):
         def elapsed_time(self, end):
             return 0.25
 
-    class Graph:
-        def replay(self):
-            log.append("replay")
+    cuda.Event = Event
+    device = types.SimpleNamespace(CUDA="cuda", CPU="cpu")
+
+    def event(kind, a, b, parent=None):
+        return types.SimpleNamespace(name=kind, device_type=kind, time_range=types.SimpleNamespace(start=a, end=b),
+                                     cpu_parent=parent)
+
+    class Profile:
+        def events(self):
+            outer = event("cpu", -40.0, 18.0)
+            return [outer, event("cpu", -30.0, -20.0, parent=outer)] + [event("cuda", a, b) for a, b in spans]
 
     @contextmanager
-    def graph(g):
-        log.append("capture")
-        if capture_fails:
-            raise RuntimeError("operation not permitted when stream is capturing")
-        yield
+    def profile(activities):
+        log.append("trace " + "+".join(activities))
+        yield Profile()
 
-    @contextmanager
-    def stream(s):
-        log.append("side")
-        yield
-
-    class Stream:
-        def wait_stream(self, other):
-            pass
-
-    cuda.Event, cuda.CUDAGraph, cuda.graph, cuda.stream, cuda.Stream = Event, Graph, graph, stream, Stream
-    cuda.synchronize = lambda: None
-    cuda.current_stream = lambda: Stream()
-    return types.SimpleNamespace(cuda=cuda)
+    profiler = types.ModuleType("torch.profiler")
+    profiler.profile, profiler.ProfilerActivity = profile, types.SimpleNamespace(CUDA="cuda", CPU="cpu")
+    autograd = types.ModuleType("torch.autograd")
+    autograd.DeviceType = device
+    torch = types.ModuleType("torch")
+    torch.cuda, torch.profiler, torch.autograd = cuda, profiler, autograd
+    return {"torch": torch, "torch.profiler": profiler, "torch.autograd": autograd}
 
 
 class Stopwatch(unittest.TestCase):
     def setUp(self):
         self.log = []
-        self.saved = sys.modules.get("torch")
-        self.addCleanup(lambda: sys.modules.__setitem__("torch", self.saved) if self.saved else sys.modules.pop("torch", None))
+        saved = {k: sys.modules.get(k) for k in ("torch", "torch.profiler", "torch.autograd")}
+
+        def restore():
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.addCleanup(restore)
+
+    def use(self, spans):
+        sys.modules.update(fake_torch(self.log, spans))
 
     def call(self):
         self.log.append("call")
 
-    def test_the_direct_form_times_the_call_itself(self):
+    def test_a_call_gives_its_host_time_and_its_kernels_busy_time(self):
+        # two kernels overlapping by 2 us and a third after a 10 us gap: busy 6 + 4 = 10 us, the overlap once, the gap never
+        self.use([(0.0, 5.0), (3.0, 6.0), (16.0, 20.0)])
         from fsla_devtools.timing import stopwatch
 
-        sys.modules["torch"] = fake_torch(self.log)
-        timed, instrument = stopwatch.stopwatch("events", self.call)
-        self.assertEqual((timed(), instrument), (0.25, "cuda_events"))
-        self.assertEqual(self.log, ["record", "call", "record"])
+        timed, instrument = stopwatch.stopwatch(self.call)
+        host, gpu, ran, ops = timed()
+        self.assertEqual((host, gpu, instrument, ops), (0.25, 0.010, stopwatch.INSTRUMENT, []))
+        self.assertEqual(self.log, ["trace cuda", "record", "call", "record"])
+        # the host window is [0, 250] us; the latest kernel end lands at its end, the others keep their distance from it
+        self.assertEqual(ran, [("cuda", 230.0, 235.0), ("cuda", 233.0, 236.0), ("cuda", 246.0, 250.0)])
 
-    def test_the_replay_form_captures_once_and_times_each_replay(self):
+    def test_a_call_that_launches_no_kernel_has_no_gpu_time(self):
+        self.use([])
         from fsla_devtools.timing import stopwatch
 
-        sys.modules["torch"] = fake_torch(self.log)
-        timed, instrument = stopwatch.stopwatch("graph_replay", self.call)
-        self.assertEqual(self.log, ["side"] + ["call"] * stopwatch.WARM_CALLS + ["capture", "call"])
-        self.log.clear()
-        self.assertEqual((timed(), timed(), instrument), (0.25, 0.25, "cuda_graph_replay"))
-        self.assertEqual(self.log, ["record", "replay", "record"] * 2)       # the call itself never runs again
+        timed, _ = stopwatch.stopwatch(self.call)
+        with self.assertRaisesRegex(stopwatch.StopwatchError, "launched no kernel"):
+            timed()
 
-    def test_the_replay_holds_the_call_and_so_everything_the_call_holds(self):
-        # a graph holds raw device addresses: the call's own state (its tensors) must live as long as the replay can run
-        import gc
-        import weakref
-
+    def test_a_session_that_traces_the_host_gets_its_top_level_operations_in_the_same_window(self):
+        self.use([(0.0, 5.0), (3.0, 6.0), (16.0, 20.0)])
         from fsla_devtools.timing import stopwatch
 
-        sys.modules["torch"] = fake_torch(self.log)
+        with mock.patch.dict(os.environ, {stopwatch.TRACE: "cuda,cpu"}):
+            timed, _ = stopwatch.stopwatch(self.call)
+        _, _, ran, ops = timed()
+        # the host's one top-level operation (its child is not its own window), moved by the kernels' shift (230 us)
+        self.assertEqual((self.log[0], ops), ("trace cuda+cpu", [("cpu", 190.0, 248.0)]))
+        with mock.patch.dict(os.environ, {stopwatch.TRACE: "cpu"}), self.assertRaisesRegex(stopwatch.StopwatchError, "traces"):
+            stopwatch.stopwatch(self.call)
 
-        class Call:
-            def __call__(self):
-                pass
-
-        call = Call()
-        alive = weakref.ref(call)
-        timed, _ = stopwatch.stopwatch("graph_replay", call)
-        del call
-        gc.collect()
-        self.assertIsNotNone(alive())
-        del timed
-        gc.collect()
-        self.assertIsNone(alive())
-
-    def test_a_call_the_capture_refuses_and_an_unknown_form_are_refused_by_name(self):
+    def test_busy_counts_overlap_once_and_gaps_not_at_all(self):
         from fsla_devtools.timing import stopwatch
 
-        sys.modules["torch"] = fake_torch(self.log, capture_fails=True)
-        with self.assertRaisesRegex(stopwatch.StopwatchError, "cannot be captured into a CUDA graph"):
-            stopwatch.stopwatch("graph_replay", self.call)
-        with self.assertRaisesRegex(stopwatch.StopwatchError, "no stopwatch 'eager'"):
-            stopwatch.stopwatch("eager", self.call)
+        self.assertEqual(stopwatch.busy([(10, 12), (0, 4), (2, 6), (5, 7)]), 9)
+        self.assertEqual(stopwatch.busy([]), 0)
 
 
 if __name__ == "__main__":

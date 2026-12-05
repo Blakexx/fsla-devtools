@@ -1,85 +1,113 @@
-"""THE STOPWATCHES a timing entry's executor times its call with (docs/specs/measurement/timing.md#stopwatches): each turns the
-entry's zero-argument call into the timed callable a `Timed` holds (one call, its time in milliseconds) and names its
-instrument, which the session records. The session, its interleaving, rounds and store are the same whichever stopwatch an
-entry uses.
+"""THE STOPWATCH a timing entry's executor times its call with (docs/specs/measurement/timing.md#the-stopwatch): one path for
+every entry, kernel or op (Blake, 2026-12-05: "one time path and accept a small us pertub in our host side time"). Each timed
+call runs under CUDA activity tracing (CUPTI, through torch's profiler) and gives two times, in milliseconds:
 
-- `events(call)`, instrument `cuda_events`: two CUDA events around one call on the current stream. The span is the stream's:
-  where the host issues the call slower than the device runs it, the device waits inside the span and the time holds that
-  wait -- the call as a caller pays it.
-- `graph_replay(call)`, instrument `cuda_graph_replay`: the call captured once into a CUDA graph (after `WARM_CALLS` eager
-  calls on a side stream, as capture needs), and each timed call two events around one replay. The host's work of the call
-  is done once at capture, so the time is the device's: the launches the call makes, at the addresses the capture saw. A
-  call whose work cannot be captured (a host synchronization, an allocation outside the capture's pool, a launch the graph
-  refuses) is refused at capture, named.
+- HOST: two CUDA events around the call on the current stream. Where the host issues the call slower than the device runs
+  it, the device waits inside the span and the time holds that wait: the call as a caller pays it, plus the few
+  microseconds the tracing adds to each launch's issue.
+- GPU: the time the device ran the call's kernels, from the activity records' device timestamps: the union of the kernels'
+  spans, so overlapping kernels count once and the device's idle time between them, waiting on the host, not at all.
+- THE BREAKDOWN: the call's host window is [0, host]; the end event fires as the last kernel ends, so each kernel's
+  window, from its device timestamps, is placed in it with the latest kernel end at `host`. Where no kernel runs inside the
+  window, the device waits on the host; where two run at once, they overlap.
+
+WHAT IS TRACED is the session's choice (`TRACE`, from `device_session(trace = ...)`; Blake, 2026-12-05): the kernels only, by
+default; or the kernels and the host's operations (`cpu`): each top-level host operation's window (an operator, a runtime
+call) placed in the same window, which says what the host did while the device waited, at more host-time overhead.
+
+A call that launches no kernel has no GPU time, refused named.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
 
-#: the eager calls on a side stream before the capture (the caching allocator's and the libraries' first-call work done
-#: outside it)
-WARM_CALLS = 3
-#: each stopwatch's instrument, as the session records it
-INSTRUMENTS = {"events": "cuda_events", "graph_replay": "cuda_graph_replay"}
+#: the stopwatch's instrument, as the session records it
+INSTRUMENT = "cuda_events+activity"
+#: the variable the session tells its workers what to trace in (`cuda`, or `cuda,cpu`)
+TRACE = "FSLA_TIMING_TRACE"
+#: what may be traced: the kernels always, the host's operations by choice
+TRACES = ("cuda", "cpu")
+
+
+def traced() -> tuple[str, ...]:
+    """What the session asked to trace (`TRACE`), the kernels where it asked nothing; refused where it names another."""
+    import os
+
+    asked = tuple(t for t in os.environ.get(TRACE, "cuda").split(",") if t)
+    if "cuda" not in asked or set(asked) - set(TRACES):
+        raise StopwatchError(f"{TRACE}={','.join(asked)!r}: a session traces `cuda` and, by choice, `cpu`")
+    return asked
 
 
 class StopwatchError(RuntimeError):
-    """A call a stopwatch cannot time, in words."""
+    """A call the stopwatch cannot time, in words."""
 
 
-def _span(run: Callable[[], object]) -> float:
-    import torch
-
-    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-    torch.cuda.synchronize()
-    start.record()
-    run()
-    end.record()
-    torch.cuda.synchronize()
-    return start.elapsed_time(end)
-
-
-def events(call: Callable[[], object]) -> Callable[[], float]:
-    """The direct stopwatch: each timed call is `call` itself between two CUDA events."""
-    return lambda: _span(call)
+def busy(spans: list[tuple[float, float]]) -> float:
+    """The union of `spans` (start, end), its length: the time something in them ran."""
+    total, reach = 0.0, None
+    for start, end in sorted(spans):
+        if reach is None or start > reach:
+            total += end - start
+            reach = end
+        elif end > reach:
+            total += end - reach
+            reach = end
+    return total
 
 
-class _Replay:
-    """A captured call's timed replay. A CUDA graph holds raw device addresses, never the tensors behind them: the replay holds
-    the call too, and so everything the call holds (its inputs, its workspace), for as long as the graph can run -- freed
-    behind the graph, those bytes stay valid only until the caching allocator returns them to the device, and a replay after
-    that reads freed memory."""
+def kernels(events) -> list[tuple[str, float, float]]:
+    """The CUDA kernels among a profile's events: (name, device start, device end, microseconds), in the order they start."""
+    from torch.autograd import DeviceType
 
-    def __init__(self, graph, call: Callable[[], object]):
-        self.graph, self.call = graph, call
-
-    def __call__(self) -> float:
-        return _span(self.graph.replay)
+    return sorted(((e.name, e.time_range.start, e.time_range.end) for e in events
+                   if e.device_type == DeviceType.CUDA and e.time_range.end > e.time_range.start), key=lambda k: k[1])
 
 
-def graph_replay(call: Callable[[], object]) -> Callable[[], float]:
-    """The replay stopwatch: `call` captured once into a CUDA graph, each timed call one replay between two CUDA events."""
-    import torch
+def host_ops(events) -> list[tuple[str, float, float]]:
+    """The host's top-level operations among a profile's events (an operator or a runtime call no other contains): (name,
+    start, end, microseconds), in the order they start."""
+    from torch.autograd import DeviceType
 
-    side = torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):
-        for _ in range(WARM_CALLS):
-            call()
-    torch.cuda.current_stream().wait_stream(side)
-    torch.cuda.synchronize()
-    graph = torch.cuda.CUDAGraph()
-    try:
-        with torch.cuda.graph(graph):
-            call()
-    except RuntimeError as e:
-        raise StopwatchError(f"the call cannot be captured into a CUDA graph, so it has no replay form: {e}") from e
-    torch.cuda.synchronize()
-    return _Replay(graph, call)
+    return sorted(((e.name, e.time_range.start, e.time_range.end) for e in events
+                   if e.device_type == DeviceType.CPU and getattr(e, "cpu_parent", None) is None), key=lambda k: k[1])
 
 
-def stopwatch(form: str, call: Callable[[], object]) -> tuple[Callable[[], float], str]:
-    """The timed callable of `call` under the stopwatch `form` (`events`, `graph_replay`) and its instrument's name."""
-    if form not in INSTRUMENTS:
-        raise StopwatchError(f"no stopwatch {form!r}: the forms are {sorted(INSTRUMENTS)}")
-    return (events if form == "events" else graph_replay)(call), INSTRUMENTS[form]
+def placed(windows: list[tuple[str, float, float]], shift: float) -> list[tuple[str, float, float]]:
+    """`windows` moved by `shift` microseconds into the call's host window."""
+    return [(name, start + shift, end + shift) for name, start, end in windows]
+
+
+class Traced:
+    """`call` timed under activity tracing: each timed call returns (host ms, GPU ms, its kernels' windows and, where the
+    session traces the host, its host operations' windows, both in [0, host] microseconds)."""
+
+    def __init__(self, call: Callable[[], object]):
+        self.call, self.trace = call, traced()
+
+    def __call__(self) -> tuple[float, float, list, list]:
+        import torch
+        from torch.profiler import ProfilerActivity, profile
+
+        start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        torch.cuda.synchronize()
+        activities = [ProfilerActivity.CUDA] + ([ProfilerActivity.CPU] if "cpu" in self.trace else [])
+        with profile(activities=activities) as prof:
+            start.record()
+            self.call()
+            end.record()
+            torch.cuda.synchronize()
+        events = prof.events()
+        ran = kernels(events)
+        if not ran:
+            raise StopwatchError("the call launched no kernel the activity records saw: it has no GPU time")
+        host_ms = start.elapsed_time(end)
+        #: the end event fires as the last kernel ends: the latest kernel end is the host window's end
+        shift = host_ms * 1000.0 - max(end_us for _, _, end_us in ran)
+        ops = placed(host_ops(events), shift) if "cpu" in self.trace else []
+        return host_ms, busy([(a, b) for _, a, b in ran]) / 1000.0, placed(ran, shift), ops
+
+
+def stopwatch(call: Callable[[], object]) -> tuple[Traced, str]:
+    """The timed callable of `call` and its instrument's name."""
+    return Traced(call), INSTRUMENT

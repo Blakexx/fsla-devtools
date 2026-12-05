@@ -194,7 +194,10 @@ class Session(SessionCase):
         self.assertEqual((doc["processes_per_bundle"], semantics["processes_per_bundle"]), (2, 2))
         members = {m["owner"]: m for m in doc["members"]}
         self.assertEqual(members["//measure:fair"]["pooled"],
-                         {"ms": 1.0, "processes": [1.0, 1.0], "calls": [3, 3], "spread_ms": 0.0})
+                         {"ms": 1.0, "gpu_ms": 0.5, "processes": [1.0, 1.0], "calls": [3, 3], "spread_ms": 0.0,
+                          "breakdown": {"host_us": 1000.0, "kernels": [{"name": "k", "start_us": 500.0, "end_us": 1000.0}],
+                                        "calls": 6, "others": 0, "overlap_us": 0.0, "idle_us": 500.0,
+                                        "ops": []}})
         self.assertEqual(members["//measure:biased"]["pooled"]["processes"], [1.0, 2.0])
         self.assertEqual(members["//measure:biased"]["pooled"]["spread_ms"], 1.0)
         #: each process its own: the two medians are two process ids
@@ -203,7 +206,11 @@ class Session(SessionCase):
         self.assertEqual(sorted({s["process"] for s in doc["samples"]}), [0, 1])
         self.assertEqual(len(doc["samples"]), 3 * 2 * 3)
         doc, _semantics, _provenance = self.measure(self.manifest([fair]), run="run-2")
-        self.assertEqual(doc["members"][0]["pooled"], {"ms": 1.0, "processes": [1.0], "calls": [6], "spread_ms": None})
+        kernel = {"name": "k", "start_us": 500.0, "end_us": 1000.0}
+        self.assertEqual(doc["members"][0]["pooled"], {
+            "ms": 1.0, "gpu_ms": 0.5, "processes": [1.0], "calls": [6], "spread_ms": None,
+            "breakdown": {"host_us": 1000.0, "kernels": [kernel], "calls": 6, "others": 0, "overlap_us": 0.0,
+                          "idle_us": 500.0, "ops": []}})
 
     def test_a_member_that_cannot_set_up_in_one_of_its_processes_is_its_failure_the_process_named(self):
         os.environ["FAKE_BIAS_DIR"] = str(self.tmp)
@@ -281,7 +288,11 @@ class Rounds(SessionCase):
         self.assertEqual(doc["clock"]["before"], doc["per_action"][0]["clock"]["before"])
         self.assertAlmostEqual(doc["split"]["wall_s"], sum(r["split"]["wall_s"] for r in doc["per_action"]), places=6)
         fast = {m["owner"]: m for m in doc["members"]}["//measure:fast"]
-        self.assertEqual(fast["pooled"], {"ms": 4.0, "processes": [4.0, 4.0], "calls": [5, 4], "spread_ms": 0.0})
+        self.assertEqual(fast["pooled"], {"ms": 4.0, "gpu_ms": 2.0, "processes": [4.0, 4.0], "calls": [5, 4], "spread_ms": 0.0,
+                                          "breakdown": {"host_us": 4000.0, "kernels": [{"name": "k", "start_us": 2000.0,
+                                                                                         "end_us": 4000.0}],
+                                                        "calls": 9, "others": 0, "overlap_us": 0.0, "idle_us": 2000.0,
+                                                        "ops": []}})
         self.assertEqual([b["ms"] for b in fast["by_round"]], [4.0, 4.0, 4.0])
         self.assertEqual([sum(b["calls"]) for b in fast["by_round"]], [3, 3, 3])
         sample = json.loads((out / "sample.json").read_text())
@@ -524,6 +535,21 @@ class Show(unittest.TestCase):
         self.assertEqual(got[0], "//m:k on c: 11.50 us median of 4 calls; rounds 11.00-12.00 us (8.7% spread)")
         self.assertEqual(got[1], "//m:j on c: failed: refused")
         self.assertEqual(got[2], "clock 1.980-1.970 GHz, unlocked; box GPU-1; 2 rounds x 2 reps")
+
+
+class Breakdown(unittest.TestCase):
+    def test_the_median_call_its_kernels_their_overlap_and_the_devices_idle_time(self):
+        call = lambda ms, ks: {"ms": ms, "kernels": ks}  # noqa: E731
+        samples = [call(0.100, [["plan", 10.0, 30.0], ["carry", 25.0, 100.0]]),
+                   call(0.102, [["plan", 12.0, 32.0], ["carry", 27.0, 102.0]]),
+                   call(0.300, [["plan", 10.0, 30.0]])]                       # another count of kernels: left out
+        b = session.breakdown(samples)
+        self.assertEqual((b["calls"], b["others"], [k["name"] for k in b["kernels"]]), (2, 1, ["plan", "carry"]))
+        self.assertEqual((b["kernels"][0]["start_us"], b["kernels"][1]["end_us"]), (11.0, 101.0))
+        # plan 11-31 and carry 26-101: they overlap 5 us; the host window 0-101 has 11 us before plan starts, idle
+        self.assertAlmostEqual(b["overlap_us"], 5.0)
+        self.assertAlmostEqual(b["idle_us"], 11.0)
+        self.assertIsNone(session.breakdown([call(0.1, [])]))
 
 
 if __name__ == "__main__":

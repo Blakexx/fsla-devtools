@@ -8,7 +8,7 @@ The protocol is JSON lines on the process's original stdout; what an executor pr
     {"op": "ping"}                                        ->  {"pong": true}
     {"op": "setup", "id", "executor", "cell", "params", "binds"}
                                      ->  {"ready": {"built", "instrument", "draw", "loaded"}} | {"failed": WHY}
-    {"op": "call", "id"}                                  ->  {"ms": MS, "reset_s": S} | {"failed": WHY}
+    {"op": "call", "id"}                                  ->  {"ms", "gpu_ms", "kernels", "ops", "reset_s"} | {"failed": WHY}
     {"op": "drop", "id"}                                  ->  {"dropped": true}
     {"op": "memory", "executor", "cell", "params", "calls"} ->  {"memory": {...}} | {"failed": WHY}
     {"op": "clock", "executor"}                           ->  {"ghz": GHZ | null}
@@ -129,7 +129,9 @@ def serve() -> None:
                         timed.reset()
                         reset_s = time.perf_counter() - began
                     called.add(request["id"])
-                    reply = {"ms": float(timed.call()), "reset_s": reset_s}
+                    host_ms, gpu_ms, ran, ops = timed.call()
+                    reply = {"ms": float(host_ms), "gpu_ms": float(gpu_ms), "kernels": [list(k) for k in ran],
+                             "ops": [list(o) for o in ops], "reset_s": reset_s}
                 except Exception:  # noqa: BLE001 -- the entry's domain failure: this entry stops, the session goes on
                     reply = {"failed": traceback.format_exc()[-3000:]}
             elif op == "drop":

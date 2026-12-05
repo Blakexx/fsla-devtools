@@ -9,9 +9,15 @@ import time
 from fsla_devtools.timing import Timed
 
 
+def both(ms: float) -> tuple[float, float, list, list]:
+    """A call's times, the stopwatch's: its host time, its GPU time (here half of it), its kernels' windows in [0, host]
+    microseconds (here one kernel over the host window's second half) and its host operations' (none traced)."""
+    return ms, ms / 2, [("k", ms * 500, ms * 1000)], []
+
+
 def fixed(cell, params) -> Timed:
     ms = params["ms"] * cell.tokens
-    return Timed(call=lambda: ms, built={"ms": ms, "held": os.environ.get("FSLA_GPU_LOCK_HELD"), "pid": os.getpid()},
+    return Timed(call=lambda: both(ms), built={"ms": ms, "held": os.environ.get("FSLA_GPU_LOCK_HELD"), "pid": os.getpid()},
                  instrument="fixed")
 
 
@@ -20,10 +26,10 @@ def counted_reset(cell, params) -> Timed:
     change once and none ran before the first call, 1 where one also ran before the first, below 0 where none ran."""
     state = {"calls": 0, "resets": 0}
 
-    def call() -> float:
+    def call() -> tuple[float, float, list, list]:
         ms = float(state["resets"] - state["calls"])
         state["calls"] += 1
-        return ms
+        return both(ms)
 
     def reset() -> None:
         state["resets"] += 1
@@ -35,7 +41,7 @@ def counted_reset(cell, params) -> Timed:
 
 def pid(cell, params) -> Timed:
     """A call whose time is its process's id: the processes of a bundle, each told apart by its median."""
-    return Timed(call=lambda: float(os.getpid()), built={}, instrument="fixed")
+    return Timed(call=lambda: both(float(os.getpid())), built={}, instrument="fixed")
 
 
 def biased(cell, params) -> Timed:
@@ -46,12 +52,12 @@ def biased(cell, params) -> Timed:
             ms = 1.0
     except FileExistsError:
         ms = 2.0
-    return Timed(call=lambda: ms, built={"pid": os.getpid()}, instrument="fixed")
+    return Timed(call=lambda: both(ms), built={"pid": os.getpid()}, instrument="fixed")
 
 
 def breaks(cell, params) -> Timed:
     """An entry that builds and then fails a call: a domain failure the session records while the rest are timed."""
-    def call() -> float:
+    def call() -> tuple[float, float, list, list]:
         raise RuntimeError(f"{cell.name}: this launch cannot run here")
 
     return Timed(call=call, built={}, instrument="fixed")
@@ -68,19 +74,19 @@ def once(cell, params) -> Timed:
             pass
     except FileExistsError:
         raise LookupError(f"{cell.name}: built once already") from None
-    return Timed(call=lambda: 1.0, built={}, instrument="fixed")
+    return Timed(call=lambda: both(1.0), built={}, instrument="fixed")
 
 
 def probe(cell, params) -> Timed:
     """What a worker runs under: the locks its session holds (the markers it inherited) and its priority."""
     nice = os.nice(0)
-    return Timed(call=lambda: 1.0, built={"gpu": os.environ.get("FSLA_GPU_LOCK_HELD"),
+    return Timed(call=lambda: both(1.0), built={"gpu": os.environ.get("FSLA_GPU_LOCK_HELD"),
                                           "host": os.environ.get("FSLA_QUIET_HELD"), "nice": nice},
                  instrument="fixed")
 
 
 def other_clock(cell, params) -> Timed:
-    return Timed(call=lambda: 1.0, built={}, instrument="another")
+    return Timed(call=lambda: both(1.0), built={}, instrument="another")
 
 
 def clock() -> float:

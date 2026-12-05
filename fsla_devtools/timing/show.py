@@ -32,9 +32,24 @@ def lines(session: dict) -> list[str]:
             rounds.setdefault(s["round"], []).append(s["ms"])
         per_round = [statistics.median(v) * 1000 for _, v in sorted(rounds.items())]
         median = statistics.median([s["ms"] for s in samples]) * 1000 if samples else float("nan")
+        gpu = statistics.median([s["gpu_ms"] for s in samples]) * 1000 if samples and "gpu_ms" in samples[0] else None
         spread = (max(per_round) - min(per_round)) / median if per_round and median else 0.0
-        out.append(f"{name}: {median:.2f} us median of {len(samples)} calls; "
-                   f"rounds {min(per_round):.2f}-{max(per_round):.2f} us ({spread:.1%} spread)")
+        rounds_text = f"rounds {min(per_round):.2f}-{max(per_round):.2f} us ({spread:.1%} spread)"
+        if gpu is None:
+            out.append(f"{name}: {median:.2f} us median of {len(samples)} calls; {rounds_text}")
+            continue
+        out.append(f"{name}: GPU {gpu:.2f} us, host {median:.2f} us, medians of {len(samples)} calls; host {rounds_text}")
+        b = (m.get("pooled") or {}).get("breakdown")
+        if b:
+            out.append(f"  the median call: host window 0-{b['host_us']:.2f} us; kernels busy "
+                       f"{b['host_us'] - b['idle_us']:.2f} us, overlapping {b['overlap_us']:.2f} us, "
+                       f"the device idle on the host {b['idle_us']:.2f} us")
+            out += [f"    {k['start_us']:9.2f} - {k['end_us']:9.2f} us  ({k['end_us'] - k['start_us']:.2f} us)  "
+                    f"{k['name'][:80]}" for k in b["kernels"]]
+            if b.get("ops"):
+                out.append("  the host's operations:")
+                out += [f"    {o['start_us']:9.2f} - {o['end_us']:9.2f} us  ({o['end_us'] - o['start_us']:.2f} us)  "
+                        f"{o['name'][:80]}" for o in b["ops"]]
     clock = session.get("clock") or {}
     before, after = clock.get("before"), clock.get("after")
     at = f"{before:.3f}-{after:.3f} GHz" if before and after else "not read"

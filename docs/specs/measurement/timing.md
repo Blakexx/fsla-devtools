@@ -50,9 +50,7 @@ fails, naming the first refusal. It writes its output and its SAMPLE DIRECTORY's
 output: the semantics are what ran (each entry's executor, parameters, cells, bundle digest and environment, the timing
 parameters, the clock it ran at, the machine's devices), the provenance each bundle's stamp and the host it ran on; the
 target's store step stores that sample, and a second build stores nothing (the store holds its run). The target is
-`manual` and is compatible only where the machine serves its needs and mounts a store. A second form of an entry (one
-call captured once and replayed) is another executor over the same bundle and cells, declared as its own target, so its
-label is never its eager twin's.
+`manual` and is compatible only where the machine serves its needs and mounts a store. 
 
 THE PRIMITIVE IS ONE ACTION OF `rounds` x `reps` (Blake, 2026-12-03: the number of setups is not tied to the statistics; a round's setup is 45-65 s for about 11 s of measuring): the session program starts its processes, sets up and warms each member once, then times `rounds` rounds of `reps` reps, every rep in a fresh seeded order, a ratio per round, on one box. `device_session(rounds, reps, actions = k)` states the form: `actions = k` (default 1) SPLITS THE ROUNDS OVER k INDEPENDENT ACTIONS (Blake, 2026-12-02: a spot box lost under one long action loses all of it), `<name>.action<i>`, each the primitive on `rounds / k` rounds from its `first_round` (`k` divides `rounds`; all the same `reps`), cached on its own, so an unchanged action is never rerun for another's sake (a box lost restarts the session together, below). A SESSION PAYS k SETUPS, whatever `rounds` is: k = 1, one (8 rounds in one action); k = 2, two (4 rounds an action). k = 1 is the one action itself: its record is the primitive's, with no assembly. At k above one the session's target assembles the actions' sample directories (`fsla_devtools/timing/rounds.py`) and stores the result once. An action times every entry in each of its rounds, interleaved in one set of processes on one box, so a round's ratio between two members is a same-box ratio. THE ACTIONS RUN ON ONE BOX (Blake, 2026-12-03: each action declares the session's label as its
 [affinity key](../router/router.md#affinity), so the router places them all on one box and, a box lost, restarts the session together on one new box): each action's record names its `box` (the machine's cards) and the assembly REFUSES actions from more than one box, or one that names none, naming each action's box -- nothing is stored, so the actions a lost box finished can never be mixed with its replacement's. A refusal of mixed boxes names the session, and the front door runs the build again with the session's actions keyed anew (an epoch in their action keys: [the rerun](../router/router.md#affinity)), so no hand rerun is needed. The assembled record keeps what the verdict reads (`rounds`, each sample's `round`,
@@ -75,16 +73,18 @@ calls, the resets), so a session's cost is read from the record, and a reset res
 caching allocator's peak over its calls (each after the reset of the call before), what stayed allocated and what it
 holds outside the allocator, stored at its own label.
 
-<a id="stopwatches"></a>THE STOPWATCHES (`fsla_devtools/timing/stopwatch.py`; Blake, 2026-11-26 and 2026-12-05: "devtools should
-expose a time_graph_replay ... hooked into the same time wrapper"): an executor times its call with one of devtools' stopwatches,
-named in its `Timed`'s `instrument`. `events` (`cuda_events`) is the call between two CUDA events: the call as a caller pays it,
-the host's issuing included where the device waits on it. `graph_replay` (`cuda_graph_replay`) captures the call once into a CUDA
-graph, after warm calls on a side stream, and times each replay between two events: the device's time of the launches the call
-makes, the host's work done once at capture; a call the capture refuses is refused by name. A graph holds raw device
-addresses, never the tensors behind them, so the replay holds the call and everything it holds for as long as it can run:
-freed behind the graph, those bytes stay valid only until the caching allocator returns them to the device (the entry
-worker empties the cache after each set-up), and a replay after that reads freed memory. A replay entry is its own target
-beside the direct one, so its label is never the direct one's; a session holds one stopwatch.
+<a id="the-stopwatch"></a><a id="stopwatches"></a>THE STOPWATCH (`fsla_devtools/timing/stopwatch.py`; Blake, 2026-12-05: "one
+time path and accept a small us pertub in our host side time"): every entry, kernel or op, is timed one way, named
+`cuda_events+activity` in its `Timed`'s `instrument`. Each timed call runs under CUDA activity tracing (torch's profiler,
+`ProfilerActivity.CUDA`: the device's own start and end of each kernel, its name with it; the host's work is never traced)
+between two CUDA events, and gives three things: its HOST time, the events' span (the call as a caller pays it, the device's
+waits on the host's issuing included, plus the few microseconds the tracing adds to each launch's issue); its GPU time, the
+union of its kernels' device spans (overlapping kernels counted once, the device's idle time not at all); and its
+BREAKDOWN, each kernel's window placed in the call's host window [0, host] -- the end event fires as the last kernel ends,
+so the latest kernel end is placed at the window's end -- where no kernel runs inside the window being the device waiting on
+the host. A member's pooled record holds the medians of both times and the median call's breakdown (each kernel's median
+start and end, over the calls that ran the most common number of kernels; the time two or more ran at once; the device's
+idle time). A call that launches no kernel is refused by name.
 
 THE ITERATIVE RUN AND ITS STORE (`device_session(split_store = True)`, a timing session of one action; Blake, 2026-12-05: "2
 ok, and the gate runs on the store"): `bazel build :<name>` measures the session as a device action and the build PRINTS its

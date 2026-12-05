@@ -2,8 +2,9 @@
 `bazel/defs.bzl`'s `timing_entry` and `exported_entry` targets): a session, each entry's calls spread over the processes
 of its bundle and pooled, and the memory pass.
 
-An ENTRY EXECUTOR, in the bundle, is `executor(cell, params) -> Timed`: `call()` runs one launch and returns its elapsed
-milliseconds by the stopwatch `instrument` names; `built` describes what it built; `reset()`, when the launch changes
+An ENTRY EXECUTOR, in the bundle, is `executor(cell, params) -> Timed`: `call()` runs one launch and returns its host
+and GPU milliseconds and its kernels' windows, by the stopwatch `instrument` names (`stopwatch.py`); `built` describes
+what it built; `reset()`, when the launch changes
 what the next call reads (a carried state, a decode step), restores ONLY WHAT A CALL CHANGED -- the bytes the launch
 wrote back to what the first call saw, never a fresh draw, build or allocation of the rest -- untimed, run before every
 call that follows a call (never before the first: the set-up is what the first call sees), its time the record's
@@ -28,7 +29,7 @@ def interpreter(root: Path, venv: str) -> str:
 
 @dataclass(frozen=True)
 class Timed:
-    call: Callable[[], float]
+    call: Callable[[], tuple[float, float, list, list]]
     built: dict
     instrument: str
     reset: Callable[[], None] | None = None
