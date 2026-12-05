@@ -43,10 +43,12 @@ def lay_out(files: list[tuple[str, str]], tree: Path) -> None:
 
 
 def run(files: list[tuple[str, str]], tool: str, args: list[str], out: Path, *, python: str, device: bool,
-        cc: str | None = None, python_include: str | None = None) -> dict:
+        cc: str | None = None, python_include: str | None = None, keep: Path | None = None) -> dict:
     """The tool run over `files` in a fresh tree, its JSON written to `out` and returned; `cc` and `python_include` (paths
-    from the action's directory) its JIT's compiler and headers."""
+    from the action's directory) its JIT's compiler and headers; `keep`, a directory the tool writes what it keeps beside its
+    JSON into (`--dir`, an action's second output)."""
     out = out.absolute()
+    keep = keep.absolute() if keep else None
     out.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="instrument-") as scratch:
         tree = Path(scratch) / "tree"
@@ -60,11 +62,14 @@ def run(files: list[tuple[str, str]], tool: str, args: list[str], out: Path, *, 
             env["CC"] = str(Path(cc).absolute())
         if python_include:
             env["CPATH"] = str(Path(python_include).absolute())
-        done = subprocess.run([python, tool, *args, "--json", str(out)], cwd=tree, env=env, check=False)
+        kept = ["--dir", str(keep)] if keep else []
+        done = subprocess.run([python, tool, *args, *kept, "--json", str(out)], cwd=tree, env=env, check=False)
     if done.returncode:
         raise SystemExit(f"instrument: {tool} exited {done.returncode}")
     if not out.is_file():
         raise SystemExit(f"instrument: {tool} exited 0 and wrote no JSON to the path after --json")
+    if keep and not keep.is_dir():
+        raise SystemExit(f"instrument: {tool} exited 0 and left no directory at the path after --dir")
     return json.loads(out.read_text())
 
 
@@ -82,10 +87,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--device", action="store_true", help="the tool sees the machine's devices")
     ap.add_argument("--cc", help="the compiler the tool's JIT is handed (`CC`)")
     ap.add_argument("--python-include", help="the directory of the interpreter's headers the JIT compiles against (`CPATH`)")
+    ap.add_argument("--dir", type=Path, help="a directory the tool writes what it keeps into, handed to it as `--dir`")
     ap.add_argument("args", nargs="*", help="the tool's arguments, after --")
     a = ap.parse_args(argv)
     output = run(read_files(a.files), a.tool, a.args, a.out, python=sys.executable, device=a.device, cc=a.cc,
-                 python_include=a.python_include)
+                 python_include=a.python_include, keep=a.dir)
     if isinstance(output, dict) and REFUSED in output:
         print(f"instrument: {a.tool} refused: {output[REFUSED]}")
     return 0

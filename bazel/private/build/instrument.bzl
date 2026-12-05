@@ -32,7 +32,7 @@ def tree_path(f):
 def tree_entry(f):
     return [tree_path(f), f.path]
 
-def run_instrument(ctx, tool, args, files, placed, inputs, device = None, jit = None):
+def run_instrument(ctx, tool, args, files, placed, inputs, device = None, jit = None, keep = False):
     """An instrument's providers and the action that runs it -- a DEVICE ACTION where `device` is the platform's backend
     (`device_backend`): in the `device` exec group, with its environment and config, the tool seeing the device; `jit`
     (device.bzl's `device_jit`) the compiler and headers a device tool's JIT is handed, as a device test's is."""
@@ -53,6 +53,10 @@ def run_instrument(ctx, tool, args, files, placed, inputs, device = None, jit = 
     run = ctx.actions.args()
     run.add_all(["-I", "-m", "fsla_devtools.instrument", "--files", files_list, "--tool", tree_path(tool)])
     run.add("--out", output)
+    #: THE KEPT DIRECTORY (`keep_dir`): what the tool keeps beside its JSON, a second output
+    kept = ctx.actions.declare_directory(ctx.label.name + ".dir") if keep else None
+    if kept:
+        run.add("--dir", kept.path)
     if device:
         run.add("--device")
     if jit:
@@ -66,13 +70,13 @@ def run_instrument(ctx, tool, args, files, placed, inputs, device = None, jit = 
         arguments = [run],
         inputs = depset([files_list, env.key] + [f for _path, f in placed] + (device.inputs if device else []),
                         transitive = [files] + (jit.files if jit else [])),
-        outputs = [output],
+        outputs = [output] + ([kept] if kept else []),
         env = device.env if device else None,
         exec_group = DEVICE if device else None,
         mnemonic = "DeviceInstrument" if device else "Instrument",
         progress_message = "Running %{label}'s tool",
     )
-    return [DefaultInfo(files = depset([output])), InstrumentInfo(tool = tree_path(tool), args = args, files = files,
+    return [DefaultInfo(files = depset([output] + ([kept] if kept else []))), InstrumentInfo(tool = tree_path(tool), args = args, files = files,
                                                                   placed = placed, inputs = inputs, output = output,
                                                                   name = tree_path(output))]
 
@@ -82,7 +86,8 @@ def _instrument_impl(ctx):
     device = hasattr(ctx.attr, "needs")
     return run_instrument(ctx, ctx.file.tool, args, depset([ctx.file.tool] + ctx.files.data), [],
                           [(label_owner(t.label), t.files) for t in targets],
-                          device_backend(ctx) if device else None, device_jit(ctx) if device else None)
+                          device_backend(ctx) if device else None, device_jit(ctx) if device else None,
+                          ctx.attr.keep_dir)
 
 _ATTRS = {
     "tool": attr.label(mandatory = True, allow_single_file = [".py"], doc = "the tool, run as `TOOL ARGS... --json " +
@@ -90,6 +95,8 @@ _ATTRS = {
     "arguments": attr.string_list(doc = "its arguments, `$(rootpath ...)` of `tool` and `data` expanded to the tree's " +
                                         "paths"),
     "data": attr.label_list(allow_files = True, doc = "the files it reads, laid out at their paths in its tree"),
+    "keep_dir": attr.bool(doc = "the tool also keeps a directory, `<name>.dir`: handed to it as `--dir DIR` before " +
+                                "`--json OUT`, a second output"),
     "venv": VENV_ATTR,
 }
 
