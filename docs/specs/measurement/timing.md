@@ -75,6 +75,13 @@ calls, the resets), so a session's cost is read from the record, and a reset res
 caching allocator's peak over its calls (each after the reset of the call before), what stayed allocated and what it
 holds outside the allocator, stored at its own label.
 
+THE ITERATIVE RUN AND ITS STORE (`device_session(split_store = True)`, a timing session of one action; Blake, 2026-12-05: "2
+ok, and the gate runs on the store"): `bazel build :<name>` measures the session as a device action and the build PRINTS its
+times (`fsla_devtools/timing/show.py`: each member's median over its calls, its rounds' spread, the clock and the box), kept as
+`<name>.txt` and stored nowhere, so a tree with uncommitted changes is measured -- a kernel's loop of change and measure; `bazel
+build :<name>.store` stores that same action's sample at the session's label through the store step, which refuses
+uncommitted changes as every store does, and a project's gate reads the stored sample.
+
 <a id="device-sessions"></a>(The device session is the one form: the `bazel run` session forms are gone, and no
 allowlist's `runs` names a session's program -- [bazel run](../graph/build-graph.md#bazel-run).)
 

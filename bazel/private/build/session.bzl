@@ -177,9 +177,49 @@ _session_rounds = rule(
     },
 )
 
+def _session_show_impl(ctx):
+    measured = ctx.file.measured
+    shown = ctx.actions.declare_file(ctx.label.name + ".txt")
+    env = environment(ctx)
+    ctx.actions.run_shell(
+        command = '"$1" -I -m fsla_devtools.timing.show "$2" | tee "$3"',
+        arguments = [env.tool.executable.path, measured.path, shown.path],
+        tools = [env.tool],
+        inputs = [measured, env.key],
+        outputs = [shown],
+        mnemonic = "SessionShow",
+        progress_message = "%{label}'s times",
+    )
+    return [DefaultInfo(files = depset([shown]))]
+
+#: THE ITERATIVE RUN'S TIMES (`split_store`): the session action's sample directory printed by the build
+#: (`fsla_devtools.timing.show`: each member's median, its rounds' spread, the clock and the box) and kept as `<name>.txt`;
+#: nothing stored, so a tree with uncommitted changes is measured
+_session_show = rule(
+    implementation = _session_show_impl,
+    attrs = {
+        "measured": attr.label(mandatory = True, allow_single_file = True, doc = "the session action (`_device_action`)"),
+        "venv": VENV_ATTR,
+    },
+)
+
+def _session_store_impl(ctx):
+    return [DefaultInfo(files = depset([store_action(ctx, [ctx.file.measured])]))]
+
+#: THE ITERATIVE RUN STORED (`split_store`'s `<name>.store`): the same action's sample directory stored at the session's label
+#: by the store step, which refuses a tree with uncommitted changes
+_session_store = rule(
+    implementation = _session_store_impl,
+    exec_groups = STORE_EXEC_GROUPS,
+    attrs = STORE_ATTRS | {
+        "measured": attr.label(mandatory = True, allow_single_file = True, doc = "the session action (`_device_action`)"),
+        "venv": VENV_ATTR,
+    },
+)
+
 def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", processes_per_bundle = 1,
                    memory = False, calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None,
-                   actions = 1, **kwargs):
+                   actions = 1, split_store = False, **kwargs):
     """A SESSION OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
     runs by hand): `bazel build` measures it on the first platform its `needs` route it to (gpu.bzl's `NEEDS`; the
     measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
@@ -204,7 +244,12 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     Or a MEMORY PASS (`memory`: each member alone, the caching allocator's peak over `calls` and what
     it holds outside it), one action. `workspace` the repository's module name (`native.module_name()` by default): the
     first part of the stored label, `@<workspace>//<package>:<name>`. A machine that serves no platform for the needs,
-    or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures."""
+    or mounts no store, refuses it by name; it is `manual`, so only a build naming it measures.
+
+    `split_store` (one action, a timing session; Blake, 2026-12-05: the iterative run prints, the store is its own target):
+    `bazel build :<name>` measures and PRINTS the times (`fsla_devtools.timing.show`), storing nothing, so a tree with
+    uncommitted changes is measured; `bazel build :<name>.store` stores that same action's sample at the session's label,
+    refusing uncommitted changes as every store does."""
     routing = device_routing(name, needs, timeout_s, clock_mhz)
     stored = store_routing(kwargs)
     compatible = routing["target_compatible_with"] + stored["target_compatible_with"]
@@ -213,6 +258,19 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
                    workspace = workspace or native.module_name(), venv = venv, tags = ["manual"])
     if actions < 1 or rounds < actions or rounds % actions:
         fail("%s: actions (%d) divides rounds (%d), each action at least one round" % (name, actions, rounds))
+    if split_store:
+        if memory or actions != 1:
+            fail("%s: split_store is a timing session of one action" % name)
+        key = "@%s//%s:%s" % (workspace or native.module_name(), native.package_name(), name)
+        _session_program(name = name + ".program", entries = entries, rounds = rounds, **program)
+        _device_action(name = name + ".measured", session = ":%s.program" % name, venv = venv, affinity = key,
+                       tags = ["manual"], **device_routing(name, needs, timeout_s, clock_mhz, affinity = key))
+        _session_show(name = name, measured = ":%s.measured" % name, venv = venv, tags = ["manual"],
+                      target_compatible_with = routing["target_compatible_with"])
+        _session_store(name = name + ".store", measured = ":%s.measured" % name, venv = venv, **(stored | {
+            "target_compatible_with": compatible,
+        }))
+        return
     if memory or actions == 1:
         _session_program(name = name + ".program", entries = entries, rounds = rounds, **program)
         _device_session(name = name, session = ":%s.program" % name, venv = venv, **(routing | stored | {

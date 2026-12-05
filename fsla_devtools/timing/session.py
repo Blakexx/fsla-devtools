@@ -467,7 +467,7 @@ def main(argv: list[str]) -> int:
     #: the host it ran on is the platform's, never the machine that stores it
     write_sample(scratch, label=manifest["label"], semantics=semantics, output=name, run=run, timing=True,
                  provenance={"host": platform.node(), **provenance}, extra={"summary": summary})
-    print(f"measured on the platform: {manifest['label']} run {run}, stored by the target's store step")
+    print(f"measured on the platform: {manifest['label']} run {run}; its sample is stored only by a store target")
     return 0
 
 

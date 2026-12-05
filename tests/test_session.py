@@ -509,5 +509,22 @@ class DeviceAction(SessionCase):
         self.assertIn("already stored", stored.stdout)
 
 
+class Show(unittest.TestCase):
+    """THE ITERATIVE RUN'S TIMES (`fsla_devtools.timing.show`, `device_session(split_store = True)`'s printout): each member's
+    median over its calls and its rounds' spread, a failed member named with its error, then the clock and the box."""
+
+    def test_a_sessions_times_are_printed_member_by_member(self):
+        from fsla_devtools.timing import show
+
+        samples = [{"member": "m0", "round": r, "ms": ms} for r, ms in ((0, 0.010), (0, 0.012), (1, 0.011), (1, 0.013))]
+        got = show.lines({"members": [{"id": "m0", "owner": "//m:k", "cell": "c", "status": "ok"},
+                                      {"id": "m1", "owner": "//m:j", "cell": "c", "status": "failed", "error": "refused"}],
+                          "samples": samples, "clock": {"before": 1.98, "after": 1.97, "locked": False},
+                          "box": "GPU-1", "rounds": 2, "reps": 2})
+        self.assertEqual(got[0], "//m:k on c: 11.50 us median of 4 calls; rounds 11.00-12.00 us (8.7% spread)")
+        self.assertEqual(got[1], "//m:j on c: failed: refused")
+        self.assertEqual(got[2], "clock 1.980-1.970 GHz, unlocked; box GPU-1; 2 rounds x 2 reps")
+
+
 if __name__ == "__main__":
     unittest.main()
