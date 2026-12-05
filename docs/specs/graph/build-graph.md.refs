@@ -14,7 +14,7 @@
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "0aa44e5c6db50bc1", "target": "docs/specs/measurement/diff.md#the-diff"}
 {"pinned_at": "527a8669fa30", "reviewed": true, "sha256": "342badaa3e84f0a5", "target": "docs/specs/measurement/instruments.md#instruments"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "596929e5572090c4", "target": "docs/specs/measurement/instruments.md#the-store-step"}
-{"pinned_at": "4fc68a9a7ec8", "reviewed": true, "sha256": "e62597143dbf2f3a", "target": "docs/specs/measurement/timing.md#timing"}
+{"pinned_at": "b79a12792753", "reviewed": true, "sha256": "727dd6252d8f0b5a", "target": "docs/specs/measurement/timing.md#timing"}
 {"pinned_at": "7b9a2c7e839f", "reviewed": true, "sha256": "46afaeb6e6ac4887", "target": "docs/specs/process/declarations-and-tripwire.md#the-declarations-and-the-tripwire"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "8eb8a59c9e1932e0", "target": "docs/specs/router/gpu-routing.md#gpu-routing"}
 {"pinned_at": "b12577c1ca25", "reviewed": true, "sha256": "db21daa758402010", "target": "docs/specs/router/gpu-routing.md#the-local-sandbox"}

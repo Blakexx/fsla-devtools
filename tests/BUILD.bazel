@@ -35,9 +35,13 @@ tree_test(
         "//fsla_devtools/graph:files",
         "//fsla_devtools/locks:files",
         "//fsla_devtools/results:files",
+        "//fsla_devtools/cells:files",
         "//fsla_devtools/timing:files",
         "//tests:device_session.py",
+        #: the memory pass's cases are the session tests' (`SessionCase`), which run on their fake agent and fake entries
         "//tests:test_session.py",
+        "//tests:fake_agent.py",
+        "//tests:fakes",
     ],
     git = True,
     needs = ["gpu_device"],

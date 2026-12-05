@@ -63,6 +63,7 @@ def _session_program_impl(ctx):
         "reps": ctx.attr.reps,
         "warmup": ctx.attr.warmup,
         "processes_per_bundle": ctx.attr.processes_per_bundle,
+        "trace": ctx.attr.trace,
         "label": label,
         "entries": [rlocation(ctx, e[TimingEntryInfo].description) for e in ctx.attr.entries],
         "clock": rlocation(ctx, ctx.attr.clock[TimingEntryInfo].description) if ctx.attr.clock else None,
@@ -81,6 +82,7 @@ _session_program = rule(
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
         "processes_per_bundle": attr.int(default = 1, doc = "the processes of each bundle an entry's calls are spread over"),
+        "trace": attr.string_list(default = ["cuda"], doc = "what a timed call traces: the kernels, and by choice the host (`cpu`)"),
         "memory": attr.bool(),
         "calls": attr.int(default = 5),
         "claim": attr.string(),
@@ -219,7 +221,7 @@ _session_store = rule(
 
 def device_session(name, entries, needs, venv, workspace = None, clock = None, claim = "", processes_per_bundle = 1,
                    memory = False, calls = 5, rounds = 8, reps = 11, warmup = 10, timeout_s = 1800, clock_mhz = None,
-                   actions = 1, split_store = False, **kwargs):
+                   actions = 1, split_store = False, trace = ["cuda"], **kwargs):
     """A SESSION OR A MEMORY PASS over `entries`, always a DEVICE ACTION (Blake, 2026-11-29: no session
     runs by hand): `bazel build` measures it on the first platform its `needs` route it to (gpu.bzl's `NEEDS`; the
     measurements' rule: timing `[arch, "gpu_exclusive"]`, counters add `gpu_counters`, a locked clock `gpu_clock_lock`,
@@ -249,11 +251,14 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     `split_store` (one action, a timing session; Blake, 2026-12-05: the iterative run prints, the store is its own target):
     `bazel build :<name>` measures and PRINTS the times (`fsla_devtools.timing.show`), storing nothing, so a tree with
     uncommitted changes is measured; `bazel build :<name>.store` stores that same action's sample at the session's label,
-    refusing uncommitted changes as every store does."""
+    refusing uncommitted changes as every store does.
+
+    `trace` (Blake, 2026-12-05): what each timed call traces (fsla_devtools/timing/stopwatch.py): `["cuda"]`, the kernels'
+    windows, by default; `["cuda", "cpu"]` adds the host's operations' windows, at more host-time overhead."""
     routing = device_routing(name, needs, timeout_s, clock_mhz)
     stored = store_routing(kwargs)
     compatible = routing["target_compatible_with"] + stored["target_compatible_with"]
-    program = dict(clock = clock, claim = claim, processes_per_bundle = processes_per_bundle, memory = memory,
+    program = dict(clock = clock, claim = claim, processes_per_bundle = processes_per_bundle, memory = memory, trace = trace,
                    calls = calls, reps = reps, warmup = warmup, stored_as = name,
                    workspace = workspace or native.module_name(), venv = venv, tags = ["manual"])
     if actions < 1 or rounds < actions or rounds % actions:
