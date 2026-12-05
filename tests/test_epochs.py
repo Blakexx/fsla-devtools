@@ -94,6 +94,38 @@ class Rerun(unittest.TestCase):
         self.assertEqual((code, text, out.getvalue()), (1, "a\nb\n", b"a\nb\n"))
 
 
+class AfterStore(unittest.TestCase):
+    """A STORE LANDS WHAT IT STORES: after a build that stored samples, the machine's `front_door.after_store` runs, handed the
+    labels the store step stored now; nothing runs with none configured or nothing stored, and its failure is not the
+    build's."""
+
+    def build(self, output: str, command):
+        ran = []
+
+        def fake_run(argv, check=False):
+            ran.append(argv)
+            return mock.Mock(returncode=3 if "fail" in argv[0] else 0)
+
+        with mock.patch.object(front_door, "_run", lambda argv, err=None, command=None: (0, output)), \
+                mock.patch.object(front_door.config, "machine", lambda key: command), \
+                mock.patch.object(front_door.subprocess, "run", fake_run), mock.patch.object(sys, "stderr", io.StringIO()):
+            code = front_door.building(["bazel"], "build", ["//x"])
+        return code, ran
+
+    def test_the_landing_runs_once_with_the_labels_stored_now(self):
+        output = ("stored: @fsla//a:time sample r1\nalready stored: @fsla//b:time (held)\n"
+                  "stored: @fsla//c:time sample r2 (a failure)\nstored: @fsla//a:time sample r1\n")
+        self.assertEqual(front_door.stored_labels(output), ["@fsla//a:time", "@fsla//c:time"])
+        self.assertEqual(self.build(output, ["land"]), (0, [["land", "@fsla//a:time", "@fsla//c:time"]]))
+
+    def test_nothing_runs_with_nothing_stored_or_no_landing_configured(self):
+        self.assertEqual(self.build("INFO: Build completed\n", ["land"]), (0, []))
+        self.assertEqual(self.build("stored: @fsla//a:time sample r1\n", None), (0, []))
+
+    def test_a_failed_landing_is_not_the_builds_failure(self):
+        self.assertEqual(self.build("stored: @fsla//a:time sample r1\n", ["fail"])[0], 0)
+
+
 class WorkspaceRc(unittest.TestCase):
     def test_the_workspace_rc_carries_its_epochs_and_only_when_it_has_some(self):
         with tempfile.TemporaryDirectory() as tmp:
