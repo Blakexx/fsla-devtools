@@ -122,11 +122,12 @@ _instrument_device = rule(
     doc = _DOC,
 )
 
-def instrument(name, needs = [], timeout_s = 1800, **kwargs):
+def instrument(name, needs = [], timeout_s = 1800, clock_mhz = None, **kwargs):
     """AN INSTRUMENT: a tool's JSON over the files it reads. One on the device declares its `needs` (gpu.bzl's `NEEDS`)
     and states its `timeout_s`, and is routed as a device test is (device.bzl), its output keyed on the platform it ran
-    on; a machine none of whose platforms serves them refuses it by name."""
+    on; a machine none of whose platforms serves them refuses it by name. Under `gpu_clock_lock`, `clock_mhz` is the clock
+    level its worker locks (none: the card's default lock), as a device session's."""
     if needs:
-        _instrument_device(name = name, needs = needs, **(device_routing(name, needs, timeout_s) | kwargs))
+        _instrument_device(name = name, needs = needs, **(device_routing(name, needs, timeout_s, clock_mhz) | kwargs))
     else:
         _instrument(name = name, **kwargs)
