@@ -12,7 +12,7 @@ from unittest import mock
 
 def fake_torch(log, spans):
     """A torch whose profiler's events are CUDA kernels over `spans` (microseconds) and one host event."""
-    cuda = types.SimpleNamespace(synchronize=lambda: None)
+    cuda = types.SimpleNamespace(synchronize=lambda: None, _sleep=lambda cycles: log.append("warm"))
 
     class Event:
         def __init__(self, enable_timing):
@@ -34,7 +34,8 @@ def fake_torch(log, spans):
     class Profile:
         def events(self):
             outer = event("cpu", -40.0, 18.0)
-            return [outer, event("cpu", -30.0, -20.0, parent=outer)] + [event("cuda", a, b) for a, b in spans]
+            warm = [event("cuda", -100.0, -99.0)] if spans else []
+            return [outer, event("cpu", -30.0, -20.0, parent=outer)] + warm + [event("cuda", a, b) for a, b in spans]
 
     @contextmanager
     def profile(activities):
@@ -77,7 +78,8 @@ class Stopwatch(unittest.TestCase):
         timed, instrument = stopwatch.stopwatch(self.call)
         host, gpu, ran, ops = timed()
         self.assertEqual((host, gpu, instrument, ops), (0.25, 0.010, stopwatch.INSTRUMENT, []))
-        self.assertEqual(self.log, ["trace cuda", "record", "call", "record"])
+        # the warm launch runs inside the tracing before the window opens, and its kernel is not the call's
+        self.assertEqual(self.log, ["trace cuda", "warm", "record", "call", "record"])
         # the host window is [0, 250] us; the latest kernel end lands at its end, the others keep their distance from it
         self.assertEqual(ran, [("cuda", 230.0, 235.0), ("cuda", 233.0, 236.0), ("cuda", 246.0, 250.0)])
 

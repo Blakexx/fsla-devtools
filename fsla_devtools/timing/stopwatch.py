@@ -3,10 +3,13 @@ every entry, kernel or op (Blake, 2026-12-05: "one time path and accept a small 
 call runs under CUDA activity tracing (CUPTI, through torch's profiler) and gives two times, in milliseconds:
 
 - HOST: two CUDA events around the call on the current stream. Where the host issues the call slower than the device runs
-  it, the device waits inside the span and the time holds that wait: the call as a caller pays it, plus the few
-  microseconds the tracing adds to each launch's issue.
+  it, the device waits inside the span and the time holds that wait: the call as a caller pays it, plus what the tracing
+  adds to each of the call's runtime calls (about 32 us on the planning launch's call, half of its own host work;
+  accepted, Blake 2026-12-05: "dont we only care about gpu time anyway").
 - GPU: the time the device ran the call's kernels, from the activity records' device timestamps: the union of the kernels'
   spans, so overlapping kernels count once and the device's idle time between them, waiting on the host, not at all.
+- THE WARM LAUNCH: the tracer sets itself up at a session's first launch, a few hundred microseconds; one launch inside the
+  tracing, finished before the window opens, takes it out of the host time, and is dropped from the records.
 - THE BREAKDOWN: the call's host window is [0, host]; the end event fires as the last kernel ends, so each kernel's
   window, from its device timestamps, is placed in it with the latest kernel end at `host`. Where no kernel runs inside the
   window, the device waits on the host; where two run at once, they overlap.
@@ -93,12 +96,16 @@ class Traced:
         torch.cuda.synchronize()
         activities = [ProfilerActivity.CUDA] + ([ProfilerActivity.CPU] if "cpu" in self.trace else [])
         with profile(activities=activities) as prof:
+            #: THE WARM LAUNCH: the tracer sets itself up at a session's first launch; one launch, finished before the window
+            #: opens, takes that set-up out of the call's host time (its kernel is the first the records hold, dropped below)
+            torch.cuda._sleep(1)
+            torch.cuda.synchronize()
             start.record()
             self.call()
             end.record()
             torch.cuda.synchronize()
         events = prof.events()
-        ran = kernels(events)
+        ran = kernels(events)[1:]
         if not ran:
             raise StopwatchError("the call launched no kernel the activity records saw: it has no GPU time")
         host_ms = start.elapsed_time(end)
