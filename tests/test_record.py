@@ -36,6 +36,12 @@ if how == "refuse":
 if how == "count":
     out.write_text(json.dumps({"data": Path("data.txt").read_text()}))
     sys.exit(0)
+if how == "keep":
+    kept = Path(sys.argv[sys.argv.index("--dir") + 1])
+    kept.mkdir(parents=True, exist_ok=True)
+    (kept / "kept.txt").write_text("kept")
+    out.write_text(json.dumps({"kept": str(kept)}))
+    sys.exit(0)
 out.write_text(json.dumps({"here": str(Path(__file__).resolve().parent), "data": Path("data.txt").read_text(),
                            "devices": os.environ.get("CUDA_VISIBLE_DEVICES"), "home": os.environ.get("HOME"),
                            "marker": os.environ.get("RECORD_TEST_MARKER"), "cc": os.environ.get("CC"),
@@ -73,6 +79,15 @@ class InstrumentRun(Base):
         self.assertEqual(out["devices"], "")
         self.assertNotEqual(out["home"], os.environ.get("HOME"))
         self.assertIsNone(out["marker"])
+
+    def test_a_tool_keeps_a_directory_beside_its_json_where_it_is_handed_one(self) -> None:
+        kept = self.dir / "kept"
+        out = instrument.run(self.files, "tool.py", ["keep"], self.dir / "out.json", python=sys.executable, device=False,
+                             keep=kept)
+        self.assertEqual((Path(out["kept"]), (kept / "kept.txt").read_text()), (kept, "kept"))
+        with self.assertRaisesRegex(SystemExit, "left no directory at the path after --dir"):
+            instrument.run(self.files, "tool.py", ["count"], self.dir / "out.json", python=sys.executable, device=False,
+                           keep=self.dir / "never")
 
     def test_a_device_instrument_runs_in_the_runs_environment(self) -> None:
         os.environ["RECORD_TEST_MARKER"] = "seen"
