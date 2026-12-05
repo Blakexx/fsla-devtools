@@ -82,7 +82,10 @@ _session_program = rule(
         "reps": attr.int(default = 11, doc = "odd, so a round's median is a sample"),
         "warmup": attr.int(default = 10, doc = "calls of each member discarded first; at least the program's floor"),
         "processes_per_bundle": attr.int(default = 1, doc = "the processes of each bundle an entry's calls are spread over"),
-        "trace": attr.string_list(default = ["cuda"], doc = "what a timed call traces: the kernels, and by choice the host (`cpu`)"),
+        "trace": attr.string_list(
+            default = ["cuda"],
+            doc = "what a timed call traces: nothing, the kernels, or the kernels and the host",
+        ),
         "memory": attr.bool(),
         "calls": attr.int(default = 5),
         "claim": attr.string(),
@@ -253,8 +256,10 @@ def device_session(name, entries, needs, venv, workspace = None, clock = None, c
     uncommitted changes is measured; `bazel build :<name>.store` stores that same action's sample at the session's label,
     refusing uncommitted changes as every store does.
 
-    `trace` (Blake, 2026-12-05): what each timed call traces (fsla_devtools/timing/stopwatch.py): `["cuda"]`, the kernels'
-    windows, by default; `["cuda", "cpu"]` adds the host's operations' windows, at more host-time overhead."""
+    `trace` (Blake, 2026-12-05): what each timed call traces (fsla_devtools/timing/stopwatch.py): `["cuda"]`, the
+    kernels' windows, by default; `["cuda", "cpu"]` adds the host's operations' windows, at more host-time overhead;
+    `[]` traces nothing, the end-to-end time alone with no tracing cost (no GPU time, no breakdown): what a comparison
+    reports."""
     routing = device_routing(name, needs, timeout_s, clock_mhz)
     stored = store_routing(kwargs)
     compatible = routing["target_compatible_with"] + stored["target_compatible_with"]

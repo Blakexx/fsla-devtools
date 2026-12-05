@@ -225,7 +225,8 @@ def pooled(samples: list[dict], processes: int) -> dict:
     medians = [statistics.median(ms) for ms in by if ms]
     out = {"breakdown": breakdown(samples)}
     return {"ms": statistics.median([s["ms"] for s in samples]) if samples else None,
-            "gpu_ms": statistics.median([s["gpu_ms"] for s in samples]) if samples else None, "processes": medians,
+            "gpu_ms": statistics.median(gpu) if (gpu := [s["gpu_ms"] for s in samples if s.get("gpu_ms") is not None])
+            else None, "processes": medians,
             "calls": [len(ms) for ms in by], "spread_ms": max(medians) - min(medians) if len(medians) > 1 else None, **out}
 
 
@@ -371,9 +372,9 @@ def measure(manifest: dict, runfiles: Path, *, run: str, scratch: Path, read_dev
     first_round = p.get("first_round", 0)
     processes = p.get("processes_per_bundle", 1)
     check_shape(p["rounds"], p["reps"], p["warmup"], p["session"], processes)
-    trace = p.get("trace") or ["cuda"]
-    if "cuda" not in trace or set(trace) - set(stopwatch.TRACES):
-        raise Refused(f"{p['session']} traces {trace}: a session traces `cuda` and, by choice, `cpu`")
+    trace = p.get("trace", ["cuda"])
+    if (trace and "cuda" not in trace) or set(trace) - set(stopwatch.TRACES):
+        raise Refused(f"{p['session']} traces {trace}: a session traces nothing, `cuda`, or `cuda` and `cpu`")
     entries = [_read(runfiles, path) for path in p["entries"]]
     reader = _read(runfiles, p["clock"]) if p.get("clock") else None
     bundles = {e["owner"]: _read(runfiles, e["bundle"]["manifest"]) for e in [*entries, *([reader] if reader else [])]}
