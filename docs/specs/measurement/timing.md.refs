@@ -10,3 +10,4 @@
 {"pinned_at": "3ef807fa7c7f", "reviewed": true, "sha256": "", "target": "fsla_devtools/timing/rounds.py"}
 {"pinned_at": "a81c747ead73", "reviewed": true, "sha256": "", "target": "fsla_devtools/timing/session.py"}
 {"pinned_at": "d6e8428fc92d", "reviewed": true, "sha256": "", "target": "fsla_devtools/timing/show.py"}
+{"pinned_at": "4fc68a9a7ec8", "reviewed": true, "sha256": "", "target": "fsla_devtools/timing/stopwatch.py"}

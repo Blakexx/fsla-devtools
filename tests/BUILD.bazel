@@ -567,6 +567,18 @@ tree_test(
 )
 
 tree_test(
+    name = "test_stopwatch",
+    size = "small",
+    cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_stopwatch.py"],
+    data = [
+        "//fsla_devtools:files",
+        "//fsla_devtools/graph:files",
+        "//fsla_devtools/timing:files",
+        "//tests:test_stopwatch.py",
+    ],
+)
+
+tree_test(
     name = "test_siblings",
     size = "medium",
     cmd = ["python3", "-m", "fsla_devtools.graph.suite", "-s", "tests", "-p", "test_siblings.py"],

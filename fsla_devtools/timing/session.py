@@ -201,7 +201,13 @@ def interleave(members: list[Member], *, rounds: int, reps: int, warmup: int, se
     finally:
         for member, process in set_up:
             if member.workers[process].alive:
-                member.workers[process].ask({"op": "drop", "id": member.at(process)}, "drop")
+                try:
+                    member.workers[process].ask({"op": "drop", "id": member.at(process)}, "drop")
+                except RuntimeError as e:
+                    #: a drop fails on a fault a call left behind (a device error is sticky): the members' own errors name it
+                    failed = [f"{m.record['id']} ({m.record.get('owner')}): {m.record.get('error')}"
+                              for m in members if m.record.get("error")]
+                    raise RuntimeError(f"{e}\nthe members' errors before it:\n" + ("\n".join(failed) or "none")) from e
     for member in members:
         if member.record.get("status") == "ok":
             member.record["pooled"] = pooled([s for s in samples if s["member"] == member.record["id"]],

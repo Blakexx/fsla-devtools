@@ -75,6 +75,17 @@ calls, the resets), so a session's cost is read from the record, and a reset res
 caching allocator's peak over its calls (each after the reset of the call before), what stayed allocated and what it
 holds outside the allocator, stored at its own label.
 
+<a id="stopwatches"></a>THE STOPWATCHES (`fsla_devtools/timing/stopwatch.py`; Blake, 2026-11-26 and 2026-12-05: "devtools should
+expose a time_graph_replay ... hooked into the same time wrapper"): an executor times its call with one of devtools' stopwatches,
+named in its `Timed`'s `instrument`. `events` (`cuda_events`) is the call between two CUDA events: the call as a caller pays it,
+the host's issuing included where the device waits on it. `graph_replay` (`cuda_graph_replay`) captures the call once into a CUDA
+graph, after warm calls on a side stream, and times each replay between two events: the device's time of the launches the call
+makes, the host's work done once at capture; a call the capture refuses is refused by name. A graph holds raw device
+addresses, never the tensors behind them, so the replay holds the call and everything it holds for as long as it can run:
+freed behind the graph, those bytes stay valid only until the caching allocator returns them to the device (the entry
+worker empties the cache after each set-up), and a replay after that reads freed memory. A replay entry is its own target
+beside the direct one, so its label is never the direct one's; a session holds one stopwatch.
+
 THE ITERATIVE RUN AND ITS STORE (`device_session(split_store = True)`, a timing session of one action; Blake, 2026-12-05: "2
 ok, and the gate runs on the store"): `bazel build :<name>` measures the session as a device action and the build PRINTS its
 times (`fsla_devtools/timing/show.py`: each member's median over its calls, its rounds' spread, the clock and the box), kept as
