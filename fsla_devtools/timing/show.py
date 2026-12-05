@@ -32,7 +32,8 @@ def lines(session: dict) -> list[str]:
             rounds.setdefault(s["round"], []).append(s["ms"])
         per_round = [statistics.median(v) * 1000 for _, v in sorted(rounds.items())]
         median = statistics.median([s["ms"] for s in samples]) * 1000 if samples else float("nan")
-        gpu = statistics.median([s["gpu_ms"] for s in samples]) * 1000 if samples and "gpu_ms" in samples[0] else None
+        traced = [s["gpu_ms"] for s in samples if s.get("gpu_ms") is not None]
+        gpu = statistics.median(traced) * 1000 if traced else None
         spread = (max(per_round) - min(per_round)) / median if per_round and median else 0.0
         rounds_text = f"rounds {min(per_round):.2f}-{max(per_round):.2f} us ({spread:.1%} spread)"
         if gpu is None:

@@ -130,7 +130,8 @@ def serve() -> None:
                         reset_s = time.perf_counter() - began
                     called.add(request["id"])
                     host_ms, gpu_ms, ran, ops = timed.call()
-                    reply = {"ms": float(host_ms), "gpu_ms": float(gpu_ms), "kernels": [list(k) for k in ran],
+                    reply = {"ms": float(host_ms), "gpu_ms": None if gpu_ms is None else float(gpu_ms),
+                             "kernels": [list(k) for k in ran],
                              "ops": [list(o) for o in ops], "reset_s": reset_s}
                 except Exception:  # noqa: BLE001 -- the entry's domain failure: this entry stops, the session goes on
                     reply = {"failed": traceback.format_exc()[-3000:]}

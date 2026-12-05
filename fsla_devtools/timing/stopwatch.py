@@ -16,7 +16,9 @@ call runs under CUDA activity tracing (CUPTI, through torch's profiler) and give
 
 WHAT IS TRACED is the session's choice (`TRACE`, from `device_session(trace = ...)`; Blake, 2026-12-05): the kernels only, by
 default; or the kernels and the host's operations (`cpu`): each top-level host operation's window (an operator, a runtime
-call) placed in the same window, which says what the host did while the device waited, at more host-time overhead.
+call) placed in the same window, which says what the host did while the device waited, at more host-time overhead; or
+NOTHING (`[]`): the two events alone, the end-to-end time with no tracing cost and no GPU time or breakdown -- what a
+comparison against another kernel or library reports.
 
 A call that launches no kernel has no GPU time, refused named.
 """
@@ -33,12 +35,13 @@ TRACES = ("cuda", "cpu")
 
 
 def traced() -> tuple[str, ...]:
-    """What the session asked to trace (`TRACE`), the kernels where it asked nothing; refused where it names another."""
+    """What the session asked to trace (`TRACE`): the kernels where it is unset, nothing where it is empty; refused where it
+    names another, or the host without the kernels."""
     import os
 
     asked = tuple(t for t in os.environ.get(TRACE, "cuda").split(",") if t)
-    if "cuda" not in asked or set(asked) - set(TRACES):
-        raise StopwatchError(f"{TRACE}={','.join(asked)!r}: a session traces `cuda` and, by choice, `cpu`")
+    if (asked and "cuda" not in asked) or set(asked) - set(TRACES):
+        raise StopwatchError(f"{TRACE}={','.join(asked)!r}: a session traces nothing, `cuda`, or `cuda` and `cpu`")
     return asked
 
 
@@ -88,12 +91,19 @@ class Traced:
     def __init__(self, call: Callable[[], object]):
         self.call, self.trace = call, traced()
 
-    def __call__(self) -> tuple[float, float, list, list]:
+    def __call__(self) -> tuple[float, float | None, list, list]:
         import torch
-        from torch.profiler import ProfilerActivity, profile
 
         start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         torch.cuda.synchronize()
+        if not self.trace:
+            start.record()
+            self.call()
+            end.record()
+            torch.cuda.synchronize()
+            return start.elapsed_time(end), None, [], []
+        from torch.profiler import ProfilerActivity, profile
+
         activities = [ProfilerActivity.CUDA] + ([ProfilerActivity.CPU] if "cpu" in self.trace else [])
         with profile(activities=activities) as prof:
             #: THE WARM LAUNCH: the tracer sets itself up at a session's first launch; one launch, finished before the window

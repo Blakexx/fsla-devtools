@@ -103,6 +103,15 @@ class Stopwatch(unittest.TestCase):
         with mock.patch.dict(os.environ, {stopwatch.TRACE: "cpu"}), self.assertRaisesRegex(stopwatch.StopwatchError, "traces"):
             stopwatch.stopwatch(self.call)
 
+    def test_a_session_that_traces_nothing_gets_the_end_to_end_time_alone(self):
+        self.use([(0.0, 5.0)])
+        from fsla_devtools.timing import stopwatch
+
+        with mock.patch.dict(os.environ, {stopwatch.TRACE: ""}):
+            timed, _ = stopwatch.stopwatch(self.call)
+        self.assertEqual(timed(), (0.25, None, [], []))
+        self.assertEqual(self.log, ["record", "call", "record"])
+
     def test_busy_counts_overlap_once_and_gaps_not_at_all(self):
         from fsla_devtools.timing import stopwatch
 
